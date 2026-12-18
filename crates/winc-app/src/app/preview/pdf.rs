@@ -163,6 +163,8 @@ fn open_document(
 pub(crate) enum PdfTool {
     /// 显示或隐藏缩略图栏。
     Thumbnails,
+    /// 深色主题下切换页面按主题重着色或保留原本的颜色；浅色主题下不显示。
+    OriginalColors,
     /// 缩小一档。
     ZoomOut,
     /// 当前倍数，点击后还原为适应宽度。
@@ -966,10 +968,23 @@ impl App {
         self.request_redraw();
     }
 
+    /// 切换深色主题下 PDF 页面按主题重着色还是保留原本的颜色，并记入状态文件。
+    ///
+    /// 已渲染的位图在下一帧绘制时由 [`PdfPreview::sync_dark_theme`] 按新的选择清空并重新渲染。
+    pub(in crate::app) fn toggle_pdf_original_colors(&mut self) {
+        self.update_state(move |state| state.pdf_original_colors = !state.pdf_original_colors);
+        self.flash(match self.state.pdf_original_colors {
+            true => winc_i18n::t!("preview-pdf-original-colors-on"),
+            false => winc_i18n::t!("preview-pdf-original-colors-off"),
+        });
+        self.request_redraw();
+    }
+
     /// 处理点击右下角工具栏上的按钮 `tool`。
     pub(in crate::app) fn press_pdf_tool(&mut self, tool: PdfTool) {
         match tool {
             PdfTool::Thumbnails => self.toggle_pdf_thumbnails(),
+            PdfTool::OriginalColors => self.toggle_pdf_original_colors(),
             PdfTool::ZoomOut => drop(self.zoom_pdf(Some(false), None)),
             PdfTool::ZoomReset => drop(self.zoom_pdf(None, None)),
             PdfTool::ZoomIn => drop(self.zoom_pdf(Some(true), None)),

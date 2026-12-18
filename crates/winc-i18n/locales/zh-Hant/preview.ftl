@@ -131,6 +131,10 @@ preview-epub-chapter-damaged = 無法讀取「{ $name }」：檔案已損壞
 preview-pdf-needs-poppler = 安裝 poppler-utils 後才能預覽 PDF
 preview-pdf-invalid = 不是有效的 PDF 檔案
 preview-pdf-zoom = PDF 縮放 { $zoom }%
+preview-pdf-original-colors = 以原本的顏色顯示 PDF
+preview-pdf-theme-colors = PDF 跟隨主題配色
+preview-pdf-original-colors-on = PDF 以原本的顏色顯示
+preview-pdf-original-colors-off = PDF 跟隨主題配色
 preview-synctex-missing = PDF 旁沒有 SyncTeX 對照，請用 -synctex=1 編譯
 preview-synctex-not-found = 沒有找到對應的位置
 preview-synctex-no-pdf = 請先開啟編譯出的 PDF

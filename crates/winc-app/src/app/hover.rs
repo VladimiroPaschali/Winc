@@ -207,6 +207,7 @@ impl Hover {
                 | Hover::TabList
                 | Hover::Preview(_)
                 | Hover::GifToggle
+                | Hover::PdfTool(preview::pdf::PdfTool::OriginalColors)
                 | Hover::Browser
                 | Hover::RunFile
                 | Hover::PluginButton(..)
