@@ -229,6 +229,14 @@ fn button_tip(app: &App) -> Option<(Rect, String)> {
             }
             .to_owned(),
         ),
+        Hover::PdfTool(tool @ crate::app::preview::pdf::PdfTool::OriginalColors) => (
+            app.hits.pdf_tools.iter().find(|(_, t)| *t == tool)?.0,
+            match app.state.pdf_original_colors {
+                true => t!("preview-pdf-theme-colors"),
+                false => t!("preview-pdf-original-colors"),
+            }
+            .to_owned(),
+        ),
         Hover::Browser => (app.layout.browser, t!("preview-browser-open").to_owned()),
         Hover::RunFile => (
             app.layout.run_file,

@@ -11,9 +11,14 @@ use crate::app::preview::pdf::{GAP, PdfTool, ZOOM_RANGE};
 use crate::app::{App, Hover};
 use crate::theme::{Palette, RADIUS_POPUP};
 
-/// 页面与缩略图的占位底色：深色主题贴合编辑器底色，浅色主题保持纸张纯白。
-fn page_bg(p: &Palette) -> cpui_render::Color {
-    if p.dark {
+/// 页面是否按深色主题重着色：深色主题下默认重着色，工具栏上可改为保留页面原本的颜色。
+fn recolored(app: &App) -> bool {
+    app.palette.dark && !app.state.pdf_original_colors
+}
+
+/// 页面与缩略图的占位底色：重着色时贴合编辑器底色，否则保持纸张纯白。
+fn page_bg(p: &Palette, recolored: bool) -> cpui_render::Color {
+    if recolored {
         p.editor_bg
     } else {
         cpui_render::Color::hex(0xffffff)
@@ -43,10 +48,11 @@ pub(in crate::view) fn draw(app: &mut App, frame: &mut Frame<'_>, area: Rect) {
     let Some(Ok(pages)) = app.preview.pdf.pages.clone() else {
         return;
     };
-    let (border, bg) = (p.border, page_bg(p));
+    let recolor = recolored(app);
+    let (border, bg) = (p.border, page_bg(p, recolor));
     app.preview
         .pdf
-        .sync_dark_theme(p.dark.then_some((p.editor_bg, p.text)));
+        .sync_dark_theme(recolor.then_some((p.editor_bg, p.text)));
     let scale = frame.scale();
     // 位图按物理像素对齐：位置和大小都取整到物理像素，绘制时不经插值，线条和文字保持清晰。
     let snap = |v: f32| (v * scale).round() / scale;
@@ -162,7 +168,7 @@ fn draw_strip(
             p.accent,
             p.text,
             p.text_muted,
-            page_bg(p),
+            page_bg(p, recolored(app)),
         )
     };
     frame.surface_clipped(strip, 0.0, sidebar_bg, visible);
@@ -256,7 +262,7 @@ fn draw_failure(app: &App, frame: &mut Frame<'_>, page: Rect, reason: &str) {
     let tw = frame.measure(Font::ui(size), &text);
     let row = Rect::new(page.x, page.y + page.h / 2.0 - 12.0, page.w, 24.0);
     let baseline = crate::view::ui_baseline(app, row, size);
-    let color = if app.palette.dark {
+    let color = if recolored(app) {
         app.palette.text_muted
     } else {
         cpui_render::Color::hex(FAILURE_TEXT)
@@ -279,14 +285,19 @@ const INSET: f32 = 16.0;
 /// 工具栏按钮与工具栏边缘、按钮与分隔线之间的间距（逻辑像素）。
 const TOOL_PAD: f32 = 4.0;
 
-/// 在正文区域 `body` 的右下角画工具栏：缩略图栏的开关、缩小、当前倍数（点击后还原）和放大。
-/// 工具栏按显示状态淡入、淡出，显示时按钮的位置记入 `Hits::pdf_tools`。
+/// 在正文区域 `body` 的右下角画工具栏：缩略图栏的开关、深色主题下保留原本颜色的开关、缩小、
+/// 当前倍数（点击后还原）和放大。工具栏按显示状态淡入、淡出，显示时按钮的位置记入
+/// `Hits::pdf_tools`。
 ///
-/// `strip` 为缩略图栏是否显示，没有缩略图栏可用时为 `None`，此时没有开关。
+/// `strip` 为缩略图栏是否显示，没有缩略图栏可用时为 `None`，此时没有缩略图栏的开关。
 fn draw_toolbar(app: &mut App, frame: &mut Frame<'_>, body: Rect, strip: Option<bool>) {
     // 开关与缩放按钮之间以竖线分隔。
     let gap = TOOL_PAD * 2.0 + 1.0;
-    let toggle = if strip.is_some() { BUTTON + gap } else { 0.0 };
+    let toggles = usize::from(strip.is_some()) + usize::from(app.palette.dark);
+    let toggle = match toggles {
+        0 => 0.0,
+        n => n as f32 * BUTTON + gap,
+    };
     let inner = toggle + BUTTON * 2.0 + PERCENT;
     let (w, h) = (inner + TOOL_PAD * 2.0, BUTTON + TOOL_PAD * 2.0);
     // 位置取整：图标和文字各自对齐到整像素，外框不在整像素上时两者会上下错开。
@@ -326,12 +337,16 @@ fn paint_toolbar(
         frame.rect_clipped(line, 0.0, p.separator, body);
     };
     let zoom = app.preview.pdf.zoom;
+    let original = app.state.pdf_original_colors;
     let tools = [
         (PdfTool::Thumbnails, BUTTON, strip.is_some()),
+        (PdfTool::OriginalColors, BUTTON, p.dark),
         (PdfTool::ZoomOut, BUTTON, true),
         (PdfTool::ZoomReset, PERCENT, true),
         (PdfTool::ZoomIn, BUTTON, true),
     ];
+    // 开关的个数：最后一个开关之后画分隔线。
+    let mut toggles = tools[..2].iter().filter(|(_, _, present)| *present).count();
     for (tool, w, present) in tools {
         if !present {
             continue;
@@ -353,6 +368,11 @@ fn paint_toolbar(
             PdfTool::Thumbnails => {
                 crate::icons::sidebar(frame, center, strip == Some(true), p.text_muted, body);
             }
+            // 保留原本颜色时用强调色，表示开关已打开。
+            PdfTool::OriginalColors => {
+                let color = if original { p.accent } else { p.text_muted };
+                crate::icons::appearance(frame, center, color, body);
+            }
             PdfTool::ZoomOut => crate::icons::minus(frame, center, 10.0, faded(ZOOM_RANGE.0), body),
             PdfTool::ZoomIn => crate::icons::plus(frame, center, 10.0, faded(ZOOM_RANGE.1), body),
             PdfTool::ZoomReset => {
@@ -367,9 +387,12 @@ fn paint_toolbar(
             app.hits.pdf_tools.push((r, tool));
         }
         x += w;
-        if tool == PdfTool::Thumbnails {
-            separator(frame, x);
-            x += gap;
+        if matches!(tool, PdfTool::Thumbnails | PdfTool::OriginalColors) {
+            toggles -= 1;
+            if toggles == 0 {
+                separator(frame, x);
+                x += gap;
+            }
         }
     }
 }
