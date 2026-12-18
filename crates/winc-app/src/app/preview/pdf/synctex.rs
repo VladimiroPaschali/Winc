@@ -291,6 +291,8 @@ impl App {
     /// 在 PDF 以外的窗格中打开文件 `file` 的第 `line` 行（从 1 起）：已经在其他窗格中显示它时用
     /// 那个窗格，否则用相邻的窗格；没有拆分时向右拆分。
     fn show_source_beside(&mut self, file: &Path, line: usize) {
+        // 双击时开始的拖选属于 PDF 所在的窗格，换到源码的窗格前结束它。
+        self.pointer.drag = crate::app::Drag::None;
         let pdf = self.editor.active().map(|d| d.id);
         let showing = |pane: &&winc_editor::panes::PaneTabs| {
             (pane.active.and_then(|id| self.editor.document(id)))

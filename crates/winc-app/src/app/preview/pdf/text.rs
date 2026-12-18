@@ -23,6 +23,10 @@ pub(crate) type Boundary = (usize, usize);
 const DRAG_SCROLL: f32 = 60.0;
 /// 选区底色的不透明度：底色画在页面位图之上，文字仍然可见。
 pub(crate) const SELECTION_ALPHA: f32 = 0.4;
+/// 最多保留多少页的文字：超过时只留下视口附近和选中范围内的页，其余的用到时再取。
+const KEEP_TEXT_PAGES: usize = 48;
+/// 文字线程的栈大小：解释嵌套很深的内容流时递归较深。
+const TEXT_STACK: usize = 16 << 20;
 
 impl PdfPreview {
     /// 选中的范围，起点在前；没有选择或选择为空时为 `None`。
@@ -107,13 +111,21 @@ impl App {
         self.pdf_focused() && self.preview.pdf.selected().is_some()
     }
 
-    /// 请求第 `pages` 页的文字（绘制时传入视口附近的页）；第一次请求时启动文字线程。
+    /// 请求第 `pages` 页的文字（绘制时传入视口附近的页）；第一次请求时启动文字线程。保留的页
+    /// 超过 [`KEEP_TEXT_PAGES`] 时丢掉 `pages` 和选中范围以外的页。
     pub(crate) fn request_pdf_text(&mut self, pages: impl IntoIterator<Item = usize>) {
         if self.active_pdf_path().is_none() {
             return;
         }
+        let pages: Vec<usize> = pages.into_iter().collect();
         let proxy = self.link.proxy.clone();
         let pdf = &mut self.preview.pdf;
+        if pdf.text.len() > KEEP_TEXT_PAGES {
+            let selected = pdf.selected().map(|(from, to)| from.0..=to.0);
+            pdf.text.retain(|page, _| {
+                pages.contains(page) || selected.as_ref().is_some_and(|r| r.contains(page))
+            });
+        }
         for page in pages {
             if pdf.text.contains_key(&page) || pdf.text_requested.contains(&page) {
                 continue;
@@ -282,6 +294,7 @@ fn start_text_thread(
     let (requests, queue) = mpsc::channel::<usize>();
     let spawned = std::thread::Builder::new()
         .name("winc-pdf-text".to_owned())
+        .stack_size(TEXT_STACK)
         .spawn(move || {
             let bytes = match bytes {
                 Some(bytes) => bytes,
