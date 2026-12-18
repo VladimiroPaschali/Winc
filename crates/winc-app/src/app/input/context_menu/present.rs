@@ -472,6 +472,7 @@ impl App {
                 ]
                 .into_iter()
                 .filter(|&kind| active && self.lsp_navigation_available(kind));
+                let latex = active && self.can_show_latex_line_in_pdf();
                 let mut menu = editor_menu(
                     (editable, editable || doc.can_format_large()),
                     !doc.selection.is_empty(),
@@ -481,6 +482,11 @@ impl App {
                     in_repo,
                     navigation,
                 );
+                // LaTeX 源码：第一组是「在 PDF 中显示」（右键处的这一行，见 `SyncTeX`）。
+                if latex {
+                    let show = MenuEntry::Item(MenuCommand::LatexShowInPdf, true);
+                    menu.splice(0..0, [show, MenuEntry::Separator]);
+                }
                 // 光标在链接上时第一项是「打开链接」。
                 if self.link_at_caret().is_some() {
                     menu.insert(0, MenuEntry::Item(MenuCommand::OpenLink, true));

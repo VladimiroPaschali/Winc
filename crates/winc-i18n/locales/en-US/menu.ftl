@@ -299,6 +299,7 @@ menu-recent-unpin = Unpin
 
 menu-customize-snippet = Customize Snippet
 menu-customize-snippet-project = Customize in Project
+menu-latex-show-in-pdf = Show in PDF
 ## Block handle menu
 
 menu-md-block-copy = Copy
