@@ -371,6 +371,8 @@ pub enum MenuCommand {
     /// 远端的文件树：把这一项（多选时选中的各项）下载到本机的一个目录。
     Download,
     GoToDefinition,
+    /// LaTeX 源码：在显示 PDF 的窗格中滚到这一行对应的位置（`SyncTeX`）。
+    LatexShowInPdf,
     /// 转到当前文档的语言服务器支持的符号位置。
     LspNavigate(NavigationKind),
     /// 打开光标处的链接。
@@ -949,6 +951,7 @@ impl MenuCommand {
             MenuCommand::GitOpenFile => Action::ChangesOpenSource,
             MenuCommand::GitRollbackFile => Action::ChangesRollback,
             MenuCommand::GoToDefinition => Action::GoToDefinition,
+            MenuCommand::LatexShowInPdf => Action::LatexShowInPdf,
             MenuCommand::LspNavigate(kind) => navigation_action(kind),
             MenuCommand::OpenLink => Action::OpenLink,
             MenuCommand::FindReferences => Action::FindReferences,
