@@ -137,6 +137,7 @@ impl Action {
             MarkdownImage => t!("cmd-markdown-image"),
             MarkdownFocusMode => t!("cmd-markdown-focus-mode"),
             LatexFocusMode => t!("cmd-latex-focus-mode"),
+            LatexShowInPdf => t!("cmd-latex-show-in-pdf"),
             MarkdownTypewriterMode => t!("cmd-markdown-typewriter-mode"),
             MarkdownPastePlain => t!("cmd-markdown-paste-plain"),
             DeleteLine => t!("cmd-delete-line"),

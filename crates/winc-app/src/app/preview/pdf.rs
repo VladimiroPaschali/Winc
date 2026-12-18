@@ -21,6 +21,7 @@ use winit::keyboard::{Key, NamedKey};
 use crate::app::animation::{Clock, PDF_MOTION};
 use crate::app::{App, UserEvent};
 
+pub(crate) mod synctex;
 mod tools;
 
 /// 方向键每次滚动的距离（逻辑像素）：约为正文三行的高度。
@@ -286,6 +287,9 @@ pub(crate) struct PdfPreview {
     pub current: usize,
     /// 右下角工具栏的显示状态。
     pub(crate) tools: tools::Tools,
+    /// 待跳到的位置（`SyncTeX`）：PDF 的路径、页号（从 0 起）和页内纵向的位置（bp）。该文件排好
+    /// 版后滚过去；换文档、重新打开时保留，直到显示的是这个文件。
+    jump: Option<(PathBuf, usize, f32)>,
 }
 
 impl Default for PdfPreview {
@@ -325,6 +329,7 @@ impl Default for PdfPreview {
             strip_height: 0.0,
             current: 0,
             tools: tools::Tools::default(),
+            jump: None,
         }
     }
 }
@@ -468,6 +473,13 @@ impl PdfPreview {
         }
         if let Some(m) = motion {
             self.hold(&rects, m.page, m.at, m.anchor);
+        }
+        // 跳转的位置优先于恢复的阅读位置。
+        if let Some((_, page, v)) =
+            (self.jump).take_if(|(path, _, _)| self.path.as_ref() == Some(path))
+            && let (Some(rect), Some(size)) = (rects.get(page), pages.get(page))
+        {
+            self.scroll = rect.y + v / size.height.max(1.0) as f32 * rect.h - GAP;
         }
         self.scroll = self.scroll.clamp(0.0, self.max_scroll());
         self.scroll_x = self.scroll_x.clamp(0.0, (content - width).max(0.0));

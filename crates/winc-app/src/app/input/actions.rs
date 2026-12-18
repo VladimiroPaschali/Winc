@@ -322,6 +322,7 @@ impl App {
             MarkdownImage => self.markdown_link(true),
             MarkdownFocusMode => self.settings_toggle(crate::layout::Setting::MarkdownFocus),
             LatexFocusMode => self.settings_toggle(crate::layout::Setting::LatexFocus),
+            LatexShowInPdf => self.show_latex_line_in_pdf(),
             MarkdownPastePlain => self.paste_plain(),
             MarkdownTypewriterMode => {
                 self.settings_toggle(crate::layout::Setting::MarkdownTypewriter);
@@ -1013,6 +1014,7 @@ impl App {
             Action::LatexFocusMode if !self.writes_source(winc_editor::PreviewKind::Latex) => {
                 return false;
             }
+            Action::LatexShowInPdf if !self.can_show_latex_line_in_pdf() => return false,
             action if action.markdown_only() && !self.markdown_keys() => return false,
             Action::EditRunConfigurations if self.editor.root().is_none() => return false,
             // 只在 `.http` 请求文件中可用；其余文件中同一个键执行其他命令。

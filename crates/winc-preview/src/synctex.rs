@@ -68,8 +68,7 @@ impl Synctex {
                     && let Ok(tag) = tag.parse()
                     && !path.is_empty()
                 {
-                    let path = Path::new(path.strip_prefix("./").unwrap_or(path));
-                    out.inputs.push((tag, normalize(&dir.join(path))));
+                    out.inputs.push((tag, input_path(dir, path)));
                 }
                 continue;
             }
@@ -172,6 +171,15 @@ fn record(body: &str) -> Option<(u32, u32, f64, f64)> {
         h.parse().ok()?,
         v.parse().ok()?,
     ))
+}
+
+/// 按工作目录 `dir` 解析 `Input:` 中的路径 `path`。
+///
+/// `dir` 是远端主机上的目录（虚拟路径）时，TeX 写下的是远端的 POSIX 路径：按远端的写法解析为同一
+/// 主机上的虚拟路径（见 [`winc_backend::resolve`]），才能与编辑器中打开的文件比对。
+fn input_path(dir: &Path, path: &str) -> PathBuf {
+    let path = path.strip_prefix("./").unwrap_or(path);
+    winc_backend::resolve(dir, path).unwrap_or_else(|| normalize(&dir.join(path)))
 }
 
 /// 去掉路径里的 `.` 和 `..`，使 `Input:` 中的 `/./` 等写法与编辑器路径一致。

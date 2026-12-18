@@ -96,3 +96,25 @@ fn non_utf8_paths_in_synctex_are_decoded_and_normalized() {
         Some(0)
     );
 }
+
+/// 远端主机上编译出的对照写的是远端的绝对路径：解析后与编辑器中打开的虚拟路径一致（含 Windows
+/// 上需要转义的名字），两个方向的跳转都能对上。
+#[test]
+fn inputs_written_on_a_remote_host_match_the_opened_files() {
+    let target = winc_backend::Target::new("user@scirocco").unwrap();
+    let remote = |path: &str| winc_backend::virtual_path(&target, path.as_bytes());
+    let text = SAMPLE.replace("Input:1:./main.tex", "Input:1:/home/u/paper:v2/./main.tex");
+    let s = Synctex::parse(&text, &remote("/home/u/paper:v2"));
+    assert_eq!(
+        s.inverse(0, 10.0, 41.0),
+        Some((remote("/home/u/paper:v2/main.tex"), 12))
+    );
+    assert!(
+        s.forward(&remote("/home/u/paper:v2/main.tex"), 12)
+            .is_some()
+    );
+    assert!(
+        s.forward(&remote("/home/u/paper:v2/chapters/intro.tex"), 3)
+            .is_some()
+    );
+}

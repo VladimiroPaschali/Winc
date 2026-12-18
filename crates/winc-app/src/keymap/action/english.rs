@@ -129,6 +129,7 @@ impl Action {
             MarkdownImage => "Markdown: Insert Image",
             MarkdownFocusMode => "Markdown: Toggle Focus Mode",
             LatexFocusMode => "LaTeX: Toggle Focus Mode",
+            LatexShowInPdf => "LaTeX: Show in PDF",
             MarkdownTypewriterMode => "Markdown: Toggle Typewriter Mode",
             MarkdownPastePlain => "Markdown: Paste as Plain Text",
             DeleteLine => "Delete Line",

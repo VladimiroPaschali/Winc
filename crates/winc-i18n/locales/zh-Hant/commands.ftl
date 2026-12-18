@@ -126,6 +126,7 @@ cmd-markdown-link = Markdown：插入連結
 cmd-markdown-image = Markdown：插入圖片
 cmd-markdown-focus-mode = Markdown：切換專注模式
 cmd-latex-focus-mode = LaTeX：切換專注模式
+cmd-latex-show-in-pdf = LaTeX：在 PDF 中顯示
 cmd-markdown-typewriter-mode = Markdown：切換打字機模式
 cmd-markdown-paste-plain = Markdown：貼上為純文字
 cmd-delete-line = 刪除行

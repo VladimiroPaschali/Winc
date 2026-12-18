@@ -192,6 +192,8 @@ pub enum Action {
     MarkdownFocusMode,
     /// LaTeX 中切换专注模式。
     LatexFocusMode,
+    /// LaTeX 中在显示 PDF 的窗格里滚到光标所在行对应的位置（`SyncTeX`）。
+    LatexShowInPdf,
     /// Markdown 中切换打字机模式。
     MarkdownTypewriterMode,
     /// Markdown 中粘贴为纯文本。

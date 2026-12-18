@@ -154,6 +154,7 @@ pub const ACTIONS: &[Action] = {
         MarkdownImage,
         MarkdownFocusMode,
         LatexFocusMode,
+        LatexShowInPdf,
         MarkdownTypewriterMode,
         MarkdownPastePlain,
         DeleteLine,

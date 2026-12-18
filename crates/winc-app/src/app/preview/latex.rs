@@ -728,7 +728,7 @@ impl App {
     }
 
     /// 在源码中显示文件 `file` 的第 `line` 行（从 1 起）。
-    fn show_source_line(&mut self, file: &Path, line: usize) {
+    pub(in crate::app) fn show_source_line(&mut self, file: &Path, line: usize) {
         let line = line.saturating_sub(1);
         let here = self.editor.active().and_then(|d| d.path.as_deref()) == Some(file);
         let go = move |app: &mut App| {

@@ -131,6 +131,9 @@ preview-epub-chapter-damaged = Can’t read “{ $name }”: the file is damaged
 preview-pdf-needs-poppler = Install poppler-utils to preview PDF files
 preview-pdf-invalid = Not a valid PDF file
 preview-pdf-zoom = PDF zoom { $zoom }%
+preview-synctex-missing = No SyncTeX data next to the PDF. Build it with -synctex=1
+preview-synctex-not-found = No matching position found
+preview-synctex-no-pdf = Open the compiled PDF first
 preview-pdf-page = Page { $page } of { $total }
 preview-picture-zoom = Image zoom { $zoom }%
 preview-gif-play = Play GIF

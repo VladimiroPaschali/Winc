@@ -559,6 +559,7 @@ pub(super) const IDEA: &[PresetRow] = &[
     row(LspNextProblem, Editor, &["f2"], &["f2"]),
     row(LspPreviousProblem, Editor, &["shift+f2"], &["shift+f2"]),
     row(LatexFocusMode, Editor, &["f8"], &["f8"]),
+    row(LatexShowInPdf, Editor, &["alt+cmd+j"], &["ctrl+alt+j"]),
     row(LspRename, Editor, &["shift+f6"], &["shift+f6"]),
     row(LspCodeActions, Editor, &["alt+enter"], &["alt+enter"]),
     // 编辑区中优先于查找条的「全部替换」（`⌥⌘↩`），焦点在查找条里时仍是全部替换。
@@ -917,6 +918,7 @@ pub(super) const VSCODE: &[PresetRow] = &[
     row(PreviousResult, Global, &["shift+f4"], &["shift+f4"]),
     // 排在下一处问题之前：编辑 LaTeX 源码时 F8 切换专注模式，其余文件转到下一处问题。
     row(LatexFocusMode, Editor, &["f8"], &["f8"]),
+    row(LatexShowInPdf, Editor, &["alt+cmd+j"], &["ctrl+alt+j"]),
     row(LspNextProblem, Editor, &["f8"], &["f8"]),
     row(LspPreviousProblem, Editor, &["shift+f8"], &["shift+f8"]),
     row(LspHover, Editor, &["cmd+k cmd+i"], &["ctrl+k ctrl+i"]),

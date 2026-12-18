@@ -131,6 +131,9 @@ preview-epub-chapter-damaged = 無法讀取「{ $name }」：檔案已損壞
 preview-pdf-needs-poppler = 安裝 poppler-utils 後才能預覽 PDF
 preview-pdf-invalid = 不是有效的 PDF 檔案
 preview-pdf-zoom = PDF 縮放 { $zoom }%
+preview-synctex-missing = PDF 旁沒有 SyncTeX 對照，請用 -synctex=1 編譯
+preview-synctex-not-found = 沒有找到對應的位置
+preview-synctex-no-pdf = 請先開啟編譯出的 PDF
 preview-pdf-page = 第 { $page } / { $total } 頁
 preview-picture-zoom = 圖片縮放 { $zoom }%
 preview-gif-play = 播放 GIF

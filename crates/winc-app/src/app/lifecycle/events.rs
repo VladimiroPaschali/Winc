@@ -718,6 +718,7 @@ impl App {
             | UserEvent::GitLog
             | UserEvent::GitBlame
             | UserEvent::Latex
+            | UserEvent::Synctex
             | UserEvent::Reread
             | UserEvent::TreeScanned
             | UserEvent::RunConfigsLoaded

@@ -744,6 +744,9 @@ impl App {
         // 作表。文档中的文本看不见，在它上面放光标、转到定义都没有意义，放了光标还会把视图滚到看不
         // 见的光标那里。
         if !self.active_shows_text() {
+            if self.click_pdf_page(x, y) {
+                return;
+            }
             self.click_table(x, y);
             return;
         }

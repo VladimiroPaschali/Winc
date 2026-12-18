@@ -17,6 +17,7 @@ impl Action {
             | GoToDeclaration
             | GoToTypeDefinition
             | SwitchHeaderSource
+            | LatexShowInPdf
             | GoToRelatedFile
             | OpenLink
             | FindReferences

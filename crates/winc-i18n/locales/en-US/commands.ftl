@@ -126,6 +126,7 @@ cmd-markdown-link = Markdown: Insert Link
 cmd-markdown-image = Markdown: Insert Image
 cmd-markdown-focus-mode = Markdown: Toggle Focus Mode
 cmd-latex-focus-mode = LaTeX: Toggle Focus Mode
+cmd-latex-show-in-pdf = LaTeX: Show in PDF
 cmd-markdown-typewriter-mode = Markdown: Toggle Typewriter Mode
 cmd-markdown-paste-plain = Markdown: Paste as Plain Text
 cmd-delete-line = Delete Line

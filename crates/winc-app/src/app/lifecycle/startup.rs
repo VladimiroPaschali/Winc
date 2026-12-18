@@ -135,6 +135,7 @@ impl App {
                 markdown: preview::markdown::MarkdownPreview::default(),
                 pdf: preview::pdf::PdfPreview::default(),
                 latex: preview::latex::LatexBuilds::default(),
+                synctex: preview::pdf::synctex::PdfSynctex::default(),
                 split_share: None,
             },
             motion: crate::app::animation::Motions {
