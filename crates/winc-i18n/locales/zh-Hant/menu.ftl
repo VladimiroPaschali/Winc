@@ -289,7 +289,6 @@ menu-recent-unpin = 取消置頂
 
 menu-customize-snippet = 自定義此片段
 menu-customize-snippet-project = 自定義到專案
-menu-latex-show-in-pdf = 在 PDF 中顯示
 ## 塊把手選單
 
 menu-md-block-copy = 複製
