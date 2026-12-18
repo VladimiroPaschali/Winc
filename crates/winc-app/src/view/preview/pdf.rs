@@ -7,6 +7,7 @@
 
 use cpui_render::{Font, Frame, Rect};
 
+use crate::app::preview::pdf::text::SELECTION_ALPHA;
 use crate::app::preview::pdf::{GAP, PdfTool, ZOOM_RANGE};
 use crate::app::{App, Hover};
 use crate::theme::{Palette, RADIUS_POPUP};
@@ -44,6 +45,12 @@ pub(in crate::view) fn draw(app: &mut App, frame: &mut Frame<'_>, area: Rect) {
         return;
     };
     let (border, bg) = (p.border, page_bg(p));
+    // 选区的底色画在页面位图之上，半透明，文字仍然可见；编辑区没有焦点时用淡的颜色。
+    let marked = match app.focus == crate::app::Focus::Editor {
+        true => p.selection,
+        false => p.selection_inactive,
+    }
+    .alpha(SELECTION_ALPHA);
     app.preview
         .pdf
         .sync_dark_theme(p.dark.then_some((p.editor_bg, p.text)));
@@ -124,6 +131,17 @@ pub(in crate::view) fn draw(app: &mut App, frame: &mut Frame<'_>, area: Rect) {
                 }
             }
         }
+        // 选中的文字：页面坐标（点）按这一页的显示比例换算到窗口坐标。
+        let k = page.w / (pages[i].width as f32).max(1.0);
+        for [left, top, right, bottom] in app.preview.pdf.selection_marks(i) {
+            let mark = Rect::new(
+                page.x + left * k,
+                page.y + top * k,
+                (right - left) * k,
+                (bottom - top) * k,
+            );
+            frame.rect_clipped(mark, 0.0, marked, body);
+        }
     }
     wanted.sort_by(|a, b| a.0.total_cmp(&b.0));
     let wanted: Vec<(usize, u32, u32)> = wanted.into_iter().map(|(_, page)| page).collect();
@@ -135,6 +153,7 @@ pub(in crate::view) fn draw(app: &mut App, frame: &mut Frame<'_>, area: Rect) {
         Vec::new()
     };
     app.request_pdf_pages(&wanted, &thumbs);
+    app.request_pdf_text(wanted.iter().map(|&(page, ..)| page));
     app.preview.pdf.page = Some((current, pages.len()));
     draw_toolbar(app, frame, body, strip_fits.then_some(open));
     let owner = app.editor.active().map_or(0, |doc| doc.id.0);

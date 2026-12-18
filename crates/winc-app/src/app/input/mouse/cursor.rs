@@ -160,11 +160,13 @@ impl App {
                 self.pointer.drag,
                 Drag::LogText
                     | Drag::MarkdownText
+                    | Drag::PdfText
                     | Drag::DiffSelect { .. }
                     | Drag::DiffSelectRead { .. }
                     | Drag::DiffColumns { .. }
             )
             || matches!(target, Target::MarkdownText(None))
+            || (matches!(target, Target::Editor) && self.pdf_text_at(x, y))
             || (matches!(target, Target::LogText) && self.log_text_at(x, y, false).is_some());
 
         let icon = if let Hover::ResizeEdge(direction) = self.pointer.hover {

@@ -276,6 +276,7 @@ impl App {
             }
             SelectAll if matches!(self.focus, Focus::Outline | Focus::Settings) => {}
             SelectAll if self.markdown_focused() => self.markdown_select_all(),
+            SelectAll if self.pdf_focused() => self.select_all_pdf_text(),
             SelectAll if self.table_focused() => self.table_select_all(),
             SelectAll if self.focus == Focus::Tree => {
                 if let Some(ws) = &mut self.editor.workspace {

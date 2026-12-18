@@ -101,8 +101,8 @@ impl App {
         })
     }
 
-    /// 在按文件打开的 PDF 上点击：双击，或按住 ⌘（其他平台为 Ctrl）单击时打开源码中对应的行。
-    /// 返回是否处理了这次点击。
+    /// 在按文件打开的 PDF 上点击：按住 ⌘（其他平台为 Ctrl）单击时打开源码中对应的行；其余的
+    /// 点击选择文字，双击时同时打开源码中对应的行。返回是否处理了这次点击。
     pub(in crate::app) fn click_pdf_page(&mut self, x: f32, y: f32) -> bool {
         if self.active_pdf().is_none() || !self.preview.pdf.area.contains(x, y) {
             return false;
@@ -113,10 +113,15 @@ impl App {
         } else {
             self.pointer.modifiers.control_key()
         };
-        if count != 2 && !(command && count == 1) {
-            return false;
+        if command && count == 1 {
+            return self.pdf_source_at(x, y, true);
         }
-        self.pdf_source_at(x, y, command)
+        // 双击选中一个词，同时回到源码（PDF 旁有对照时）。
+        self.press_pdf_text(x, y, count);
+        if count == 2 {
+            self.pdf_source_at(x, y, false);
+        }
+        true
     }
 
     /// 打开 PDF 上 (`x`, `y`)（窗口坐标）处对应的源码行；不在页面上时返回 `false`。`explicit`

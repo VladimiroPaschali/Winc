@@ -81,6 +81,9 @@ roxmltree = "0.20"
 # 不要默认的 HTML 输出和命令行参数解析。
 pulldown-cmark = { version = "0.13", default-features = false }
 zeno = "0.3"
+# PDF 预览中选择、复制文字：解释页面的内容流取出字形和文字（系统的 PDF 渲染器只画位图）。纯 Rust；
+# 带上 14 种标准字体（约 300 KB），未嵌入字体的 PDF 才有字形的位置。
+hayro-interpret = { version = "0.10", default-features = false, features = ["embed-fonts"] }
 # 界面文案的多语言：Fluent 消息格式（含各语言的复数规则），语言标签按 BCP 47 解析。
 fluent-bundle = "0.16"
 unic-langid = "0.9"

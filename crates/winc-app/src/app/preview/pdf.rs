@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use cpui_render::Rect;
 use winc_editor::{DocumentId, Unsupported};
 use winc_preview::image::Pixels;
+use winc_preview::pdf::text::PageText;
 use winc_preview::pdf::{Document, OutlineItem, PageSize};
 use winit::keyboard::{Key, NamedKey};
 
@@ -22,6 +23,7 @@ use crate::app::animation::{Clock, PDF_MOTION};
 use crate::app::{App, UserEvent};
 
 pub(crate) mod synctex;
+pub(crate) mod text;
 mod tools;
 
 /// 方向键每次滚动的距离（逻辑像素）：约为正文三行的高度。
@@ -119,10 +121,12 @@ fn at_start((page, at): Place) -> bool {
 /// 远端主机上的文件只读一次（[`winc_preview::pdf::read`]），文档和目录共用；读取失败时目录为空。
 /// Windows 上本机的文件同样读进内存再打开：按路径打开时系统占用文件，预览期间 LaTeX、Typst
 /// 无法重新生成它。读不进内存（超过大小上限等）时仍按路径打开，打不开的原因由系统给出。
+///
+/// 一并返回读进内存的内容，供文字线程共用；按路径打开时为 `None`。
 fn open_document(
     path: &Path,
     outline: impl FnOnce(Vec<OutlineItem>) + Send + 'static,
-) -> Result<Document, String> {
+) -> (Result<Document, String>, Option<Arc<Vec<u8>>>) {
     let spawn = |task: Box<dyn FnOnce() + Send>| {
         let _ = (std::thread::Builder::new())
             .name("winc-pdf-outline".to_owned())
@@ -138,11 +142,11 @@ fn open_document(
                 spawn(Box::new(move || {
                     outline(winc_preview::pdf::outline(&shared))
                 }));
-                return Document::from_bytes(&bytes);
+                return (Document::from_bytes(&bytes), Some(bytes));
             }
             Err(reason) if remote => {
                 outline(Vec::new());
-                return Err(reason);
+                return (Err(reason), None);
             }
             Err(_) => {}
         }
@@ -151,7 +155,7 @@ fn open_document(
     spawn(Box::new(move || {
         outline(winc_preview::pdf::read_outline(&file))
     }));
-    Document::open(path)
+    (Document::open(path), None)
 }
 
 /// 右下角工具栏上的按钮。
@@ -205,8 +209,8 @@ fn take_next(
 
 /// 渲染线程送回的结果，带有打开时的序号：序号与当前序号不同时说明文档已经更换，结果丢弃。
 enum Done {
-    /// 打开的结果：各页大小，或失败的原因。
-    Opened(u64, Result<Vec<PageSize>, String>),
+    /// 打开的结果：各页大小，或失败的原因；以及读进内存的内容（见 [`open_document`]）。
+    Opened(u64, Result<Vec<PageSize>, String>, Option<Arc<Vec<u8>>>),
     /// 渲染完的一页：页号、请求的位图宽度、是否为缩略图、深色主题色，以及位图或失败的原因。
     Rendered(
         u64,
@@ -218,6 +222,8 @@ enum Done {
     ),
     /// 读出的目录（书签）；没有目录、读不出来时为空。
     Outline(u64, Vec<OutlineItem>),
+    /// 文字线程取出的一页文字：页号，和文字（取不出时为 `None`）。
+    Text(u64, usize, Option<Arc<PageText>>),
 }
 
 /// 当前标签的 PDF 预览。
@@ -290,6 +296,20 @@ pub(crate) struct PdfPreview {
     /// 待跳到的位置（`SyncTeX`）：PDF 的路径、页号（从 0 起）和页内纵向的位置（bp）。该文件排好
     /// 版后滚过去；换文档、重新打开时保留，直到显示的是这个文件。
     jump: Option<(PathBuf, usize, f32)>,
+    /// 渲染线程读进内存的文件内容，文字线程共用；按路径打开时为 `None`。
+    bytes: Option<Arc<Vec<u8>>>,
+    /// 向文字线程请求某一页的文字；第一次需要文字时启动线程，丢弃时线程结束。
+    text_requests: Option<mpsc::Sender<usize>>,
+    /// 已取出的各页文字。
+    pub(crate) text: HashMap<usize, Arc<PageText>>,
+    /// 已向文字线程请求、尚未送回的页。
+    text_requested: HashSet<usize>,
+    /// 选中的文字：（起点，终点），终点是拖动时移动的一端；起点与终点相同时没有选中文字。
+    pub(crate) selection: Option<(text::Boundary, text::Boundary)>,
+    /// 双击、三击后拖动时按词、按行扩展：点击次数和起始的词或行。
+    drag_unit: Option<(u8, (text::Boundary, text::Boundary))>,
+    /// 复制时有页的文字还没取出：取齐后复制。
+    copy_pending: bool,
 }
 
 impl Default for PdfPreview {
@@ -330,6 +350,13 @@ impl Default for PdfPreview {
             current: 0,
             tools: tools::Tools::default(),
             jump: None,
+            bytes: None,
+            text_requests: None,
+            text: HashMap::new(),
+            text_requested: HashSet::new(),
+            selection: None,
+            drag_unit: None,
+            copy_pending: false,
         }
     }
 }
@@ -412,6 +439,13 @@ impl PdfPreview {
         self.strip_height = 0.0;
         self.current = 0;
         self.tools = tools::Tools::default();
+        self.bytes = None;
+        self.text_requests = None;
+        self.text.clear();
+        self.text_requested.clear();
+        self.selection = None;
+        self.drag_unit = None;
+        self.copy_pending = false;
     }
 
     /// 文件 `path` 的目录：正在预览的就是它、并且已经读完时才有。
@@ -567,16 +601,20 @@ impl App {
         let spawned = std::thread::Builder::new()
             .name("winc-pdf".to_owned())
             .spawn(move || {
-                let document = match open_document(&path, outline) {
+                let (document, bytes) = open_document(&path, outline);
+                let document = match document {
                     Ok(document) => document,
                     Err(reason) => {
-                        let _ = sender.send(Done::Opened(generation, Err(reason)));
+                        let _ = sender.send(Done::Opened(generation, Err(reason), None));
                         notify();
                         return;
                     }
                 };
                 let pages = document.pages().to_vec();
-                if sender.send(Done::Opened(generation, Ok(pages))).is_err() {
+                if sender
+                    .send(Done::Opened(generation, Ok(pages), bytes))
+                    .is_err()
+                {
                     return;
                 }
                 notify();
@@ -649,7 +687,8 @@ impl App {
         while let Ok(done) = self.preview.pdf.receiver.try_recv() {
             let pdf = &mut self.preview.pdf;
             match done {
-                Done::Opened(generation, opened) if generation == pdf.generation => {
+                Done::Opened(generation, opened, bytes) if generation == pdf.generation => {
+                    pdf.bytes = bytes;
                     pdf.pages = Some(opened.map(Arc::from));
                     if pdf.pages.as_ref().is_some_and(Result::is_err) {
                         pdf.requests = None;
@@ -659,6 +698,10 @@ impl App {
                 Done::Outline(generation, items) if generation == pdf.generation => {
                     pdf.outline = Some(Arc::from(items));
                     self.outline_source_changed();
+                    changed = true;
+                }
+                Done::Text(generation, page, text) if generation == pdf.generation => {
+                    self.pdf_text_ready(page, text);
                     changed = true;
                 }
                 Done::Rendered(generation, page, width, thumb, dark, pixels)

@@ -19,6 +19,7 @@ roxmltree.workspace = true
 miniz_oxide = { version = "0.8", default-features = false, features = ["with-alloc"] }
 pulldown-cmark.workspace = true
 zeno.workspace = true
+hayro-interpret.workspace = true
 encoding_rs.workspace = true
 chardetng.workspace = true
 winc-backend.workspace = true

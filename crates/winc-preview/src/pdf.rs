@@ -1,5 +1,5 @@
 //! PDF 的逐页渲染：用系统的 PDF 渲染器（macOS 的 CoreGraphics、Windows 的
-//! `Windows.Data.Pdf`）把一页画成指定大小的位图，只做预览，不解析文字和链接。其他平台（Linux、
+//! `Windows.Data.Pdf`）把一页画成指定大小的位图；选择、复制用的文字由 [`text`] 另行取出。其他平台（Linux、
 //! BSD）调用 poppler-utils 的命令行工具 `pdfinfo`、`pdftoppm`，没有安装时打开文档返回提示安装的
 //! 原因。目录（书签）由 [`outline`] 直接读文件得到。
 //!
@@ -13,6 +13,7 @@ use crate::image::Pixels;
 
 mod objects;
 mod outline;
+pub mod text;
 pub use outline::{OutlineItem, outline, read_outline};
 
 #[cfg(target_os = "macos")]

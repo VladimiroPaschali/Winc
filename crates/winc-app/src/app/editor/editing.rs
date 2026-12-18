@@ -657,6 +657,11 @@ impl App {
             self.copy_table();
             return;
         }
+        // PDF 中复制选中的文字（只读，剪切也只复制）。
+        if self.pdf_text_selected() {
+            self.copy_pdf_text();
+            return;
+        }
         // 预览中只复制选中的文字（预览只读，剪切也只复制）。
         if self.markdown_focused() {
             if let Some(text) = self.markdown_selected_text() {
