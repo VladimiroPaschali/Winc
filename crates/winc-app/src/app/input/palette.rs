@@ -27,14 +27,15 @@ pub fn palette() -> &'static [Action] {
 
 /// 按 `query` 搜索命令，返回 [`palette()`] 中的下标，匹配度高的在前。
 ///
-/// 在标题或英文名中连续出现的匹配优于分散出现的匹配，位置越靠前越好。匹配不区分大小写，
-/// 忽略空白字符。`query` 为空时按原顺序返回全部命令。
+/// 在标题或英文名中连续出现的匹配优于分散出现的匹配，位置越靠前越好；拼音的匹配见
+/// [`rate_pinyin`]。匹配不区分大小写，忽略空白字符。`query` 为空时按原顺序返回全部命令。
 pub fn search_palette(query: &str) -> Vec<usize> {
     let needle = needle(query);
     if needle.is_empty() {
         return (0..palette().len()).collect();
     }
 
+    let typed: String = needle.iter().collect();
     let mut scored: Vec<(u32, usize)> = palette()
         .iter()
         .enumerate()
@@ -42,6 +43,7 @@ pub fn search_palette(query: &str) -> Vec<usize> {
             let best = [action.title(), action.english()]
                 .into_iter()
                 .filter_map(|text| rate(&needle, text))
+                .chain(rate_pinyin(&typed, action.pinyin()))
                 .min()?;
             Some((best, i))
         })
@@ -84,6 +86,28 @@ pub(in crate::app) fn rate(needle: &[char], text: &str) -> Option<u32> {
         first.get_or_insert(at);
     }
     Some(1000 + first.unwrap_or(0) as u32)
+}
+
+/// 返回 `typed` 与 `pinyin` 中以空格分隔的全拼、首字母的匹配得分，不匹配时返回 `None`。
+///
+/// 只认连续出现的匹配，非 ASCII 查询直接跳过。从词首开始的排在 [`rate`] 的连续匹配之后、
+/// 分散匹配之前，且精确匹配和更短的词排在前面（避免 `dakai` / `shanchu` 被列表靠前的更长词
+/// 挤到后面）；从词中开始的排在最后，避免输入英文缩写 `gb` 时 `guangbiao` 压过 `Go Back`。
+fn rate_pinyin(typed: &str, pinyin: &str) -> Option<u32> {
+    if !typed.is_ascii() {
+        return None;
+    }
+    pinyin
+        .split(' ')
+        .filter_map(|word| {
+            let at = word.find(typed)?;
+            Some(if at == 0 {
+                500 + (word.len() - typed.len()).min(499) as u32
+            } else {
+                2000 + at as u32
+            })
+        })
+        .min()
 }
 
 fn palette_score(query: &[char], names: &[&str]) -> Option<u32> {
@@ -508,5 +532,28 @@ fn process_titles(name: &str, action: CodeProcessAction) -> (String, String) {
             t!("settings-plugin-log-palette", name = name),
             format!("{name}: Show Output"),
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 全拼和首字母都能搜到命令；从词中开始的拼音匹配不排到英文缩写前面。
+    #[test]
+    fn pinyin_finds_commands_without_burying_english_abbreviations() {
+        let rank = |query: &str, action: Action| {
+            search_palette(query)
+                .into_iter()
+                .position(|i| palette()[i] == action)
+                .unwrap_or_else(|| panic!("{query} does not find {}", action.english()))
+        };
+        assert_eq!(rank("dakailianjie", Action::OpenLink), 0);
+        assert_eq!(rank("dklj", Action::OpenLink), 0);
+        // 精确全拼/首字母优先于更长的前缀词，不受 `ACTIONS` 声明顺序影响。
+        assert!(rank("dakai", Action::OpenFile) < rank("dakai", Action::OpenLink));
+        assert!(rank("dk", Action::OpenFile) < rank("dk", Action::OpenLink));
+        // `tianjiaguangbiao` 的中间含有 `gb`。
+        assert!(rank("gb", Action::GoBack) < rank("gb", Action::AddCursorAbove));
     }
 }
