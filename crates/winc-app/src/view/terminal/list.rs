@@ -4,7 +4,7 @@
 use super::*;
 use crate::app::MenuButton;
 use crate::app::terminal::strip::LIST_GAP;
-use crate::theme::TREE_ROW;
+use winc_theme::TREE_ROW;
 
 pub(super) fn draw_list(app: &mut App, frame: &mut Frame<'_>) {
     let Some(list) = app.terminal_tab_list() else {

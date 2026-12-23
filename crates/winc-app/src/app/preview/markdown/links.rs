@@ -83,14 +83,20 @@ impl App {
         }
         let broken = match url.strip_prefix('#') {
             Some(anchor) if anchor.starts_with("fn-") || anchor.starts_with("fnref-") => None,
-            // 收起的一节中的块没有排版，同时按解析结果中的标题查找。
+            // 收起的一节和折叠块中的块没有排版，排版结果中没有时按解析结果查找。
             Some(anchor) => {
-                let key = percent_decode(anchor).to_lowercase();
-                let parsed = self.preview.markdown.parsed.as_ref();
-                let titled = parsed.is_some_and(|p| p.heading_keys().contains(&Some(key)));
-                (laid::anchor_box(self, anchor).is_none() && !titled).then_some(Broken::Heading)
+                let hidden = || {
+                    let parsed = self.preview.markdown.parsed.as_ref()?;
+                    folds::anchor_block(parsed, &percent_decode(anchor).to_lowercase())
+                };
+                (laid::anchor_box(self, anchor).is_none() && hidden().is_none())
+                    .then_some(Broken::Heading)
             }
             None if url.starts_with(WIKI) => {
+                // 远端的目录此时才建立查找所用的文件表。
+                if self.index_deferred() {
+                    self.prepare_index();
+                }
                 (self.wiki_target(&url[WIKI.len()..]).is_none()).then_some(Broken::File)
             }
             None => (doc.path.as_deref())
@@ -172,14 +178,14 @@ impl App {
             };
             self.set_clipboard(code.to_string(), false);
             // 在代码块上就地提示，不占用状态栏；再点一次重新计时。
-            let until = std::time::Instant::now() + crate::theme::COPIED_PILL;
+            let until = std::time::Instant::now() + winc_theme::COPIED_PILL;
             self.preview.markdown.copied = Some((code, until));
             self.request_redraw();
             return;
         }
         if url == crate::app::preview::markdown::laid::RUN {
             if let Some(code) = self.hits.markdown_copy.clone() {
-                self.run_in_terminal(&code, false);
+                self.run_shell_in_terminal(&code);
             }
             return;
         }
@@ -211,7 +217,16 @@ impl App {
             self.preview.markdown.toggled_now = Some(url);
             return;
         }
+        self.track_navigation();
+        let from = self.editor.active().map(|d| d.id);
+        let line = self.markdown_top_line();
         self.open_link(&url);
+        // 打开了其他文档：后退时回到链接所在的阅读位置。
+        if let (Some(id), Some(line)) = (from, line)
+            && self.editor.active().is_some_and(|d| d.id != id)
+        {
+            self.jumps.navigation.set_view(id, line);
+        }
     }
 
     /// 打开地址 `url`：维基链接按名字查找文件，`#标题` 跳到该标题，本地文件在编辑器中打开，
@@ -223,6 +238,11 @@ impl App {
     /// 打开链接，文件链接沿用提供说明的服务器。
     pub(in crate::app) fn open_link_from(&mut self, url: &str, source: Option<LspSource>) {
         if let Some(name) = url.strip_prefix(WIKI) {
+            if self.index_deferred() {
+                self.prepare_index();
+                self.flash(t!("workspace-picker-indexing"));
+                return;
+            }
             match self.wiki_target(name) {
                 Some(path) => self.open_markdown_file(&path, name, None),
                 None => self.flash(t!("preview-markdown-link-file-not-found")),
@@ -280,13 +300,16 @@ impl App {
         // 名字中的 `.` 不一定是扩展名：按原名找不到时再按补上 `.md` 的名字找。
         let named = format!("{name}.md");
         match Path::new(name).extension() {
-            Some(_) => self.wiki_file(name).or_else(|| self.wiki_file(&named)),
-            None => self.wiki_file(&named),
+            Some(_) => self
+                .wiki_file(name, false)
+                .or_else(|| self.wiki_file(&named, false)),
+            None => self.wiki_file(&named, false),
         }
     }
 
     /// 返回文件名（或路径的末尾）为 `wanted` 的文件，规则见 [`Self::wiki_target`]。
-    fn wiki_file(&self, wanted: &str) -> Option<PathBuf> {
+    /// 预览图片时，同目录文件由后台读取任务检查。
+    pub(in crate::app) fn wiki_file(&self, wanted: &str, preview: bool) -> Option<PathBuf> {
         let wanted = wanted.replace('\\', "/");
         let here = (self.editor.active()).and_then(|doc| doc.path.as_deref()?.parent());
         let index = &self.overlays.picker.index;
@@ -312,7 +335,7 @@ impl App {
         };
         found.min_by_key(shared).or_else(|| {
             let sibling = here?.join(&wanted);
-            self.may_be_file(&sibling).then_some(sibling)
+            (preview || self.may_be_file(&sibling)).then_some(sibling)
         })
     }
 
@@ -342,15 +365,12 @@ impl App {
         let (id, pos) = (doc.id, rope.byte_to_char(at) + 1);
         let (selections, primary) = doc.selections();
         let editing = self.preview.markdown.editing == Some(id);
-        if let Some(doc) = self.editor.active_mut() {
-            doc.collapse_selections();
-            doc.selection = winc_core::Selection::new(pos, pos + 1);
-        }
-        self.run(winc_editor::Command::Insert(next.to_owned()));
-        if let Some(doc) = self.editor.active_mut() {
+        self.run_in_range(
+            winc_core::Selection::new(pos, pos + 1),
+            winc_editor::Command::Insert(next.to_owned()),
             // 替换的只有一个字符，其前后的位置均不变。
-            doc.set_selections(selections, primary);
-        }
+            |doc| doc.set_selections(selections, primary),
+        );
         if !editing {
             self.preview.markdown.editing = None;
         }

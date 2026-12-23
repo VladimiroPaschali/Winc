@@ -1,5 +1,5 @@
 name: Feature request
-description: Propose a product or technical improvement for winc.
+description: Propose a product or technical improvement for Winc.
 title: "[Feature]: "
 type: Feature
 body:
@@ -7,18 +7,22 @@ body:
     id: area
     attributes:
       label: Area
-      description: The part of winc this proposal affects.
+      description: The part of Winc this proposal affects.
       options:
         - Editor
         - Vim mode
-        - Syntax highlighting / navigation
+        - Syntax highlighting
+        - Language servers
         - Formatting
+        - Debugger
         - Search
-        - File tree
-        - Preview
+        - Files / file tree
+        - Markdown / preview
         - Git
         - Terminal
         - SSH remote / WSL
+        - Plugins
+        - AI
         - Interface / themes
         - Settings / shortcuts
         - Command line
@@ -49,9 +53,9 @@ body:
       description: >-
         The version you use, shown in Settings → About or by running `winc --version`, so the
         request can be checked against what it already does.
-      placeholder: "0.1.970"
+      placeholder: "0.3.1030"
     validations:
-      required: true
+      required: false
   - type: textarea
     id: problem
     attributes:
@@ -75,6 +79,4 @@ body:
         - label: I searched existing issues and pull requests.
           required: true
         - label: This request is focused on one feature or improvement.
-          required: true
-        - label: I described the impact on performance, platforms, or existing behavior where relevant.
           required: true

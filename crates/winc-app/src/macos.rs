@@ -12,7 +12,6 @@ mod app_menu;
 mod command_menus;
 mod dialogs;
 mod display_link;
-mod dock_icon;
 // 测试中以 `TreeState::dragged_out` 代替系统的拖放。
 #[cfg_attr(test, allow(dead_code))]
 mod drag;
@@ -36,16 +35,16 @@ pub use command_menus::{
 };
 pub use dialogs::{
     AlertButton, MOD_COMMAND, MenuIcon, MenuItem, MenuPlace, Panel, alert, key_equivalent,
-    option_pressed, popup_menu, show_panel,
+    option_pressed, popup_menu, show_panel, show_panel_many,
 };
 pub use display_link::DisplayLink;
-pub use dock_icon::set_dock_icon;
 #[cfg_attr(test, allow(unused_imports))]
 pub use drag::drag_files;
 pub use drag::dragging_out;
 pub use files::{default_browser, move_to_trash};
 pub use folder_menu::{FolderItem, on_folder_menu, popup_folder_menu};
 // 测试中由 `App` 上的字段代替剪贴板，不使用这两个函数。
+pub(crate) use accessibility::publish_page_button;
 pub use accessibility::{SelectedText, expose_selection, publish_selection};
 #[cfg_attr(test, allow(unused_imports))]
 pub use pasteboard::{pasteboard_has_image, pasteboard_png, set_pasteboard_png};

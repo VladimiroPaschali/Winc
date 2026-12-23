@@ -7,7 +7,7 @@ use winc_config::plugin::Platforms;
 
 use super::super::hidden::{self, Clause, Hidden, Need, Shown};
 use super::*;
-use crate::layout::PluginShownLine;
+use winc_layout::PluginShownLine;
 
 /// 返回栏 `bar` 上按钮的种类名称。
 fn button_kind(bar: ButtonLocation) -> &'static str {
@@ -15,6 +15,7 @@ fn button_kind(bar: ButtonLocation) -> &'static str {
         ButtonLocation::TabBar => t!("settings-plugin-shown-tab-bar"),
         ButtonLocation::Toolbar => t!("settings-plugin-shown-toolbar"),
         ButtonLocation::StatusBar => t!("settings-plugin-shown-status-bar"),
+        ButtonLocation::Sidebar => t!("settings-plugin-shown-sidebar"),
     }
 }
 
@@ -57,8 +58,10 @@ fn other_system(hidden: Hidden) -> bool {
 }
 
 impl App {
-    /// 按当前标签重新判断打开着的插件设置页中各按钮和命令是否显示，内容改变时重绘。
+    /// 按当前标签重新判断打开着的插件设置页中各按钮和命令是否显示，并重新列出「打开文件」一组，
+    /// 内容改变时重绘。
     pub(crate) fn refresh_plugin_shown(&mut self) {
+        self.refresh_plugin_file_pages();
         let page = self
             .settings
             .listed

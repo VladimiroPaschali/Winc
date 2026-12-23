@@ -35,7 +35,8 @@ use crate::Target;
 /// 脚本写成一行：`sh` 读完一整行才开始执行，此后才上传程序，上传的内容不会被 `sh` 当作脚本
 /// 读走。输出的每一行以 `winc:` 开头，与登录脚本的输出区分；先报告主机的系统。上传的内容先写入
 /// 临时文件 `winc-server.<进程号>`，字节数相符后才改名；已有程序的字节数与本机的不符时重新
-/// 上传。启动前清理上传目录中名字是小写十六进制摘要的子目录，其余内容不动：删除其中进程号已不
+/// 上传。上传时只让用户自己访问文件，之后恢复原来的 `umask`，服务进程启动的终端和命令沿用它。
+/// 启动前清理上传目录中名字是小写十六进制摘要的子目录，其余内容不动：删除其中进程号已不
 /// 存在的临时文件（正在进行的上传不受影响）；其他版本的子目录中只有服务进程时删除它，再删除变空
 /// 的子目录。只删文件和空目录，不递归。
 const SCRIPT: &str = concat!(
@@ -47,16 +48,16 @@ const SCRIPT: &str = concat!(
     "done; ",
     "if [ -z \"$digest\" ]; then echo \"winc:unsupported $sys\"; exit 0; fi; ",
     "case $dir in ",
-    "\"\") dir=$HOME/.winc-server ;; ",
+    "\"\") if [ -n \"$HOME\" ] && [ \"$HOME\" != \"/\" ] && [ -w \"$HOME\" ]; then dir=$HOME/.winc-server; else dir=/tmp/.winc-server-$(id -u); fi ;; ",
     "\"~/\"*) dir=$HOME/${dir#\"~/\"} ;; ",
     "esac; ",
     "bin=$dir/$digest/winc-server$x; ",
     "if [ ! -x \"$bin\" ] || [ $(wc -c < \"$bin\") -ne \"$size\" ]; then ",
-    "echo \"winc:need $sys\"; umask 077; ",
+    "echo \"winc:need $sys\"; mask=$(umask); umask 077; ",
     "mkdir -p \"$dir/$digest\" && tmp=$bin.$$ && head -c \"$size\" > \"$tmp\" && ",
     "[ $(wc -c < \"$tmp\") -eq \"$size\" ] && chmod 700 \"$tmp\" && mv -f \"$tmp\" \"$bin\" || ",
     "{ rm -f \"$tmp\"; echo \"winc:failed\"; exit 1; }; ",
-    "fi; ",
+    "umask \"$mask\"; fi; ",
     "for old in \"$dir\"/*; do name=${old##*/}; ",
     "rest=$(printf %s \"$name\" | tr -d 0-9a-f); ",
     "[ -n \"$name\" ] && [ -z \"$rest\" ] || continue; ",
@@ -202,6 +203,17 @@ impl Deploy {
     /// 同 [`Deploy::command`]。
     pub fn ssh_command(&self, target: &Target, options: Ssh) -> io::Result<Command> {
         let words = self.command()?;
+        if let Some((container, host)) = target.container() {
+            return Ok(super::docker::deploy_command(
+                container,
+                host.as_ref(),
+                options,
+                &words,
+            ));
+        }
+        if let Some(distro) = target.distro() {
+            return Ok(super::wsl::deploy_command(distro, &words));
+        }
         let (program, values) = words.split_at(3);
         let mut command = ssh(target, options);
         command.args(PROBE).args(program);

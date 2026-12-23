@@ -107,6 +107,10 @@ impl App {
                 f64::from(self.panels.tree.scroll),
                 f64::from(self.panels.tree.scroll_x),
             )),
+            ScrollTarget::Page(id) => {
+                let page = self.plugin_page(id)?;
+                Some((f64::from(page.scroll), page.view.geometry as f64))
+            }
             ScrollTarget::Pdf => Some((
                 f64::from(self.preview.pdf.scroll),
                 f64::from(self.preview.pdf.scroll_x),

@@ -14,7 +14,7 @@ use super::{Hub, Probe, ServerKey};
 use crate::app::plugins::program_platform;
 use crate::app::terminal::run::RunEntry;
 use crate::app::{App, NoticeAction, NoticeKind, UserEvent};
-use crate::layout::Setting;
+use winc_layout::Setting;
 
 /// 内置语言服务器的安装方式、执行目录和目标平台。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -88,6 +88,7 @@ impl Install {
                 .iter()
                 .map(|path| ("PATH".to_owned(), path.clone()))
                 .collect(),
+            ..RunConfig::default()
         })
     }
 
@@ -166,16 +167,7 @@ impl App {
         let mut asked = self.link.shared.lsp_asked.borrow_mut();
         let record = match ToolPlace::of(&install.dir) {
             ToolPlace::Local => format!("install:{server}:local"),
-            ToolPlace::Remote(target) => format!("install:{server}:ssh:{}", target.as_str()),
-            ToolPlace::Wsl(distro) => {
-                let record = format!("install:{server}:wsl:{distro}");
-                if asked.contains(&record)
-                    || asked.iter().any(|old| old.eq_ignore_ascii_case(&record))
-                {
-                    return false;
-                }
-                record
-            }
+            ToolPlace::Remote(target) => format!("install:{server}:remote:{}", target.as_str()),
         };
         asked.insert(record)
     }
@@ -290,11 +282,12 @@ impl App {
             config,
             detected: false,
             plugin: None,
+            debug: false,
             install: Some(index),
         });
     }
 
-    /// 安装命令正常退出后重新查询原主机。
+    /// 安装命令正常退出后刷新查找程序所用的 `PATH`，再重新查询原主机。
     /// 发起安装的文档已关闭时仍查询。
     pub(in crate::app) fn recheck_lsp_install(&mut self, index: u8, dir: PathBuf) {
         let Some(server) = winc_lsp::SERVERS.get(usize::from(index)) else {
@@ -303,10 +296,13 @@ impl App {
         let Some(proxy) = self.link.proxy.clone() else {
             return;
         };
-        let shell = self.format.formatter.shell().clone();
+        let formatter = self.format.formatter.clone();
         winc_editor::background::spawn_blocking(move || {
+            formatter.refresh_programs(&ToolPlace::of(&dir));
             let _ = proxy.send_event(UserEvent::LspInstallChecked(Installed::check(
-                &shell, server, &dir,
+                formatter.shell(),
+                server,
+                &dir,
             )));
         });
     }
@@ -476,6 +472,7 @@ fn an_install_notice_does_not_follow_a_renamed_document() {
             epoch: 0,
             start: false,
             navigated: false,
+            fallback_root: false,
             missing: None,
             selection_warning: None,
             servers: vec![Found {
@@ -491,7 +488,10 @@ fn an_install_notice_does_not_follow_a_renamed_document() {
     app.post_lsp_install(NoticeKind::Info, "fixture".into(), Box::new(install));
     let notice = app.notices.top().unwrap().id;
     std::fs::rename(&path, &renamed).unwrap();
-    app.paths_moved(&path, &renamed);
+    app.paths_moved(
+        &path,
+        &winc_backend::fs::Destination::unchanged(renamed.clone()),
+    );
     assert_eq!(app.editor.active().unwrap().path.as_ref(), Some(&renamed));
     // 关闭终端后，有效的旧按钮只会再次提示开启终端，不会执行命令。
     app.config.terminal_enabled = Some(false);

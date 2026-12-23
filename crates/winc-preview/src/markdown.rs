@@ -67,6 +67,8 @@ pub struct Markdown {
     pub len: usize,
     /// 原文是否包含链接引用定义（`[id]: url`）：存在时局部重解析回退全文解析。
     has_link_defs: bool,
+    /// 文档中的链接引用定义（用于可编辑预览单段重排时解析引用式链接与图片）。
+    pub link_defs: Option<std::sync::Arc<str>>,
     /// 文档是否包含 `[TOC]` / `[[TOC]]` 目录占位：存在时编辑标题回退全文解析。
     has_toc: bool,
     /// 是否已通过 [`Markdown::with_blank_lines`] 插入块间空行段落。
@@ -91,181 +93,6 @@ struct Anchor {
     source: u32,
     len: u32,
 }
-
-/// 把原文的字节偏移转成 [`Anchor`] 中记录的 `u32`；超过 4 GB 时返回 `None`。
-///
-/// 超过 4 GB 的文件按大文件打开，不生成预览，因此不记录文字与原文的对照。
-fn offset(at: usize) -> Option<u32> {
-    u32::try_from(at).ok()
-}
-
-impl SourceMap {
-    /// 文字中第 `at` 个字节对应原文中的字节偏移；`at` 在第一段之前或没有对照时为 `None`。
-    pub fn source(&self, at: usize) -> Option<usize> {
-        let i = self
-            .0
-            .partition_point(|a| a.text as usize <= at)
-            .checked_sub(1)?;
-        let a = self.0[i];
-        Some(a.source as usize + (at - a.text as usize).min(a.len as usize))
-    }
-
-    /// 返回文字中第 `at` 个字节对应的原文位置；不在任何一段里、也不在对应点之后时为 `None`。
-    ///
-    /// 排版时据此记下每个字的原文位置：没有对应点的生成文字（脚注末尾的 ` ↩`）不计入正文。
-    pub fn char_source(&self, at: usize) -> Option<usize> {
-        let i = self
-            .0
-            .partition_point(|a| a.text as usize <= at)
-            .checked_sub(1)?;
-        let a = self.0[i];
-        let off = at - a.text as usize;
-        if a.len == 0 {
-            Some(a.source as usize)
-        } else {
-            (off < a.len as usize).then_some(a.source as usize + off)
-        }
-    }
-
-    /// 占用的堆内存（字节，按容量计算），用于内存测量。
-    pub fn heap_bytes(&self) -> usize {
-        self.0.capacity() * std::mem::size_of::<Anchor>()
-    }
-
-    /// 对照的段数。
-    pub fn anchors(&self) -> usize {
-        self.0.len()
-    }
-
-    /// 是否没有任何对照。
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-
-    /// 记下文字从 `text` 起的 `len` 个字节与原文从 `source` 起的字节相同；与前一段首尾相接时
-    /// 合并。`len` 为 0 时是一个对应点，不并入前一段：其后的生成文字据此对应原文位置。
-    fn push(&mut self, text: usize, source: usize, len: usize) {
-        let (Some(text), Some(source), Some(len)) = (offset(text), offset(source), offset(len))
-        else {
-            return;
-        };
-        if let Some(last) = self.0.last_mut() {
-            if len > 0
-                && last.len > 0
-                && last.text + last.len == text
-                && last.source + last.len == source
-            {
-                last.len += len;
-                return;
-            }
-            // 同一处的对应点只留最后一个。
-            if last.len == 0 && last.text == text {
-                *last = Anchor { text, source, len };
-                return;
-            }
-        }
-        self.0.push(Anchor { text, source, len });
-    }
-
-    /// 文字中 `range` 内的字节换成了 `len` 个字节的新文字。
-    ///
-    /// 新文字对应原范围的起点，其后各段的文字偏移按长度差平移。
-    fn replace(&mut self, range: Range<usize>, len: usize) {
-        let Some(start) = self.source(range.start) else {
-            return;
-        };
-        let (from, to) = (range.start as i64, range.end as i64);
-        let delta = len as i64 - (to - from);
-        let mut out = Vec::with_capacity(self.0.len() + 1);
-        for a in &self.0 {
-            let (text, end) = (a.text as i64, a.text as i64 + a.len as i64);
-            if text < from {
-                let len = (end.min(from) - text) as u32;
-                out.push(Anchor { len, ..*a });
-            }
-        }
-        out.push(Anchor {
-            text: range.start as u32,
-            source: start as u32,
-            len: 0,
-        });
-        for a in &self.0 {
-            let (text, end) = (a.text as i64, a.text as i64 + a.len as i64);
-            if text >= to {
-                out.push(Anchor {
-                    text: (text + delta) as u32,
-                    ..*a
-                });
-            } else if end > to {
-                let cut = (to - text) as u32;
-                out.push(Anchor {
-                    text: (to + delta) as u32,
-                    source: a.source + cut,
-                    len: a.len - cut,
-                });
-            }
-        }
-        self.0 = out;
-    }
-
-    /// 最靠前的原文位置。
-    fn first(&self) -> Option<usize> {
-        self.0.iter().map(|a| a.source as usize).min()
-    }
-
-    /// 记录的各段原文位置都减去 `by`，改为相对于原文第 `by` 个字节。
-    fn rebase(&mut self, by: usize) {
-        let by = offset(by).unwrap_or(u32::MAX);
-        for a in &mut self.0 {
-            a.source = a.source.saturating_sub(by);
-        }
-    }
-}
-
-/// 在原文 `source` 的 `*cursor..end` 中找刚放进文字第 `at` 个字节起的 `text`，记到 `map`，
-/// `*cursor` 移到找到处之后。
-///
-/// 通常 `text` 原样出现在原文中（行内代码、公式在定界符里面）；含转义、实体时逐字往后找，
-/// 找不到的字对应当前位置。查找限于 `REACH` 以内，HTML 块很长时耗时也不随长度增长。
-fn locate(
-    map: &mut SourceMap,
-    at: usize,
-    text: &str,
-    source: &str,
-    cursor: &mut usize,
-    end: usize,
-) {
-    let window = |from: usize, reach: usize| {
-        let mut to = end.min(from.saturating_add(reach)).max(from);
-        while !source.is_char_boundary(to) {
-            to -= 1;
-        }
-        source.get(from..to).unwrap_or_default()
-    };
-    if text.is_empty() {
-        return;
-    }
-    if let Some(p) = window(*cursor, text.len() + REACH).find(text) {
-        map.push(at, *cursor + p, text.len());
-        *cursor += p + text.len();
-        return;
-    }
-    for (i, c) in text.char_indices() {
-        match window(*cursor, REACH).find(c) {
-            Some(p) => {
-                map.push(at + i, *cursor + p, c.len_utf8());
-                *cursor += p + c.len_utf8();
-            }
-            None => map.push(at + i, *cursor, 0),
-        }
-    }
-}
-
-/// 在原文中查找下一个字时往后找的最远距离（字节，取自调参）。
-///
-/// 该值明显超过常见 HTML 标签（带长网址的 `<img>`、`<a>`）的长度，并避免在长 HTML 块中
-/// 每次查找都扫到块尾。
-const REACH: usize = 4096;
 
 /// 在脚注 `number` 的内容末尾加一个跳回正文引用处的 ↩。
 ///
@@ -514,6 +341,13 @@ pub enum Length {
 }
 
 impl Inline {
+    /// 为未经转换的文字建立与原文逐字节对应的位置。
+    pub fn map_verbatim(&mut self, start: usize) {
+        self.source = start;
+        self.map = SourceMap::default();
+        self.map.push(0, 0, self.text.len());
+    }
+
     /// 依次返回各样式段的字节范围和样式。
     pub fn runs(&self) -> impl Iterator<Item = (Range<usize>, Style)> + '_ {
         let mut start = 0;
@@ -586,49 +420,9 @@ pub fn parse(text: &str) -> Markdown {
 
 /// 解析 `text`，按 `options` 显示；只给出软换行的显示方式时也可以直接传 [`SoftBreaks`]。
 pub fn parse_with(text: &str, options: impl Into<Options>) -> Markdown {
-    let mut builder = Builder {
-        source: text,
-        options: options.into(),
-        ..Builder::default()
-    };
-    let input = emphasis::Input::new(text);
-    for (event, range) in input.events() {
-        // 顶层段落开头的 1–3 个空格不属于段落（CommonMark 4.8）；段落的范围从行首算起，段首
-        // 输入的空格仍属于该段落，光标在其中有位置。
-        let block_start =
-            if matches!(event, Event::Start(Tag::Paragraph)) && builder.stack.is_empty() {
-                let line_start = text[..range.start].rfind('\n').map_or(0, |n| n + 1);
-                if line_start < range.start
-                    && text[line_start..range.start]
-                        .bytes()
-                        .all(|b| matches!(b, b' ' | b'\t'))
-                {
-                    line_start
-                } else {
-                    range.start
-                }
-            } else {
-                range.start
-            };
-        // 顶层块开始的地方：不在任何容器、段落、代码块、HTML 块里。分隔线没有开始、结束两个
-        // 事件，只有一个。
-        if matches!(event, Event::Start(_) | Event::Rule)
-            && builder.stack.is_empty()
-            && builder.inline.is_none()
-            && builder.code.is_none()
-            && builder.html.is_none()
-        {
-            builder.start_at = block_start;
-        }
-        let is_task_marker = matches!(event, Event::TaskListMarker(_));
-        (builder.start, builder.cursor, builder.end) = (block_start, range.start, range.end);
-        builder.event(event);
-        if builder.inline.is_some() && !is_task_marker {
-            let leaf = builder.leaf.get_or_insert(block_start..range.end);
-            *leaf = leaf.start.min(block_start)..leaf.end.max(range.end);
-        }
-    }
-    builder.finish(text)
+    budget::build(text, options.into(), usize::MAX)
+        .unwrap_or_default()
+        .finish(text)
 }
 
 /// 正在收集行内文字的块。
@@ -661,6 +455,7 @@ enum Container {
 /// 解析过程中逐步收集块和行内文字的状态。
 #[derive(Debug, Default)]
 struct Builder<'s> {
+    placed: usize,
     /// 原文。
     source: &'s str,
     /// 当前事件在原文中的范围（`start..end`），以及在其中已经对照到哪里（见 [`locate`]）。
@@ -928,6 +723,7 @@ impl Builder<'_> {
 
     /// 把块放进最内层的容器；没有打开的容器时作为顶层块。
     fn place(&mut self, block: Block) {
+        self.placed += 1;
         match self.stack.last_mut() {
             Some(
                 Container::Quote(_, blocks)
@@ -1030,7 +826,7 @@ impl Builder<'_> {
         inline.push(IMAGE_MARK.encode_utf8(&mut [0; 4]), style);
     }
 
-    fn finish(mut self, source: &str) -> Markdown {
+    fn finish_blocks(&mut self, source: &str) -> usize {
         self.finish_inline();
         // 没关上的容器（不会出现，pulldown-cmark 总是成对给出）按顺序收下。
         while !self.stack.is_empty() {
@@ -1061,7 +857,12 @@ impl Builder<'_> {
                 self.ranges.push(range);
             }
         }
-        let has_toc = toc::contents(&mut self.root[..main]);
+        main
+    }
+
+    fn finish(mut self, source: &str) -> Markdown {
+        let main = self.finish_blocks(source);
+        let has_toc = toc::contents(&mut self.root[..main], |_, _| true).unwrap_or(false);
         for (block, range) in self.root.iter_mut().zip(&self.ranges) {
             rebase(block, range.start);
         }
@@ -1100,6 +901,8 @@ impl Builder<'_> {
                 leaves.push(leaf);
             }
         }
+        let has_link_defs = incremental::has_link_ref_defs(source);
+        let link_defs = has_link_defs.then(|| collect_link_defs(source)).flatten();
         Markdown {
             blocks: self.root,
             hashes,
@@ -1107,7 +910,8 @@ impl Builder<'_> {
             ranges: self.ranges,
             leaves,
             len: source.len(),
-            has_link_defs: incremental::has_link_ref_defs(source),
+            has_link_defs,
+            link_defs,
             has_toc,
             blank_lines: false,
             options: self.options,
@@ -1225,7 +1029,36 @@ fn align(align: Alignment) -> Align {
 }
 
 mod autolink;
+/// 从整份文档提取 `CommonMark` 链接引用定义，供可编辑预览单段重排时解析引用式链接与图片。
+fn collect_link_defs(source: &str) -> Option<std::sync::Arc<str>> {
+    let parser = pulldown_cmark::Parser::new_ext(source, options());
+    let defs = parser.reference_definitions();
+    let mut out = String::new();
+    for (label, def) in defs.iter() {
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push('[');
+        out.push_str(label.as_ref());
+        out.push_str("]: <");
+        out.push_str(&def.dest);
+        out.push('>');
+        if let Some(title) = &def.title {
+            out.push_str(" \"");
+            for c in title.chars() {
+                if c == '"' || c == '\\' {
+                    out.push('\\');
+                }
+                out.push(c);
+            }
+            out.push('"');
+        }
+    }
+    (!out.is_empty()).then(|| std::sync::Arc::from(out))
+}
+
 mod blank;
+mod budget;
 pub mod cells;
 mod delims;
 mod emoji;
@@ -1241,11 +1074,14 @@ mod item;
 mod list;
 mod mark;
 mod parse_options;
+pub use budget::{parse_bounded_at, storage};
 mod shrink;
+mod source;
 pub mod syntax;
 mod table_math;
 mod toc;
 pub(crate) use html::named_entity;
+use source::locate;
 use syntax::{link_url, options};
 pub mod math;
 pub mod mermaid;

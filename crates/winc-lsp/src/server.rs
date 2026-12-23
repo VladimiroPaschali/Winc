@@ -178,6 +178,23 @@ pub const SERVERS: &[Server] = &[
         auto: true,
         section: Some("Lua"),
     },
+    // 较早的 Qt 6 版本不支持 `--version`。
+    Server {
+        name: "qmlls",
+        args: &[],
+        languages: &["qml"],
+        version: None,
+        auto: true,
+        section: None,
+    },
+    Server {
+        name: "qmlls6",
+        args: &[],
+        languages: &["qml"],
+        version: None,
+        auto: true,
+        section: None,
+    },
 ];
 
 /// 返回名为 `server` 的内置服务器的设置节（见 [`Server::section`]）。不是内置服务器或没有已知
@@ -214,6 +231,13 @@ pub fn language_id<'a>(language: &'a str, file: &Path) -> &'a str {
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("jsx")) =>
         {
             "javascriptreact"
+        }
+        "json"
+            if file
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("jsonc")) =>
+        {
+            "jsonc"
         }
         _ => language,
     }
@@ -253,6 +277,8 @@ pub fn root_markers(language: &str) -> &'static [&'static str] {
         }
         // lua-language-server 读取工作区根目录中的 `.luarc.json` 与 `.luarc.jsonc`。
         "lua" => &[".luarc.json", ".luarc.jsonc"],
+        // qmlls 在源码目录读取 `.qmlls.ini`。CMake 项目还有 `CMakeLists.txt`。
+        "qml" => &[".qmlls.ini", "CMakeLists.txt"],
         // texlab 以这些文件所在的目录为编译的根目录。
         "latex" => &[
             ".texlabroot",
@@ -306,6 +332,17 @@ pub fn root_for(
     homes: &[PathBuf],
     fs: RootFs,
 ) -> Option<PathBuf> {
+    root_info(file, language, folder, homes, fs).map(|(root, _)| root)
+}
+
+/// 同 [`root_for`]，并额外返回该根目录是否仅为无项目/仓库标记时退回的文件父目录。
+pub fn root_info(
+    file: &Path,
+    language: &str,
+    folder: Option<&Path>,
+    homes: &[PathBuf],
+    fs: RootFs,
+) -> Option<(PathBuf, bool)> {
     let dir = file.parent().filter(|dir| dir.is_absolute())?;
     let folder = folder.filter(|folder| dir.starts_with(folder));
     let in_home = |dir: &Path| homes.iter().any(|home| home.starts_with(dir));
@@ -324,11 +361,10 @@ pub fn root_for(
             break;
         }
     }
-    let fallback = (!in_home(dir)).then_some(dir);
-    (choose_root(language, &marked, fs))
-        .or(bound)
-        .or(fallback)
-        .map(Path::to_path_buf)
+    if let Some(root) = choose_root(language, &marked, fs).or(bound) {
+        return Some((root.to_path_buf(), false));
+    }
+    (!in_home(dir)).then(|| (dir.to_path_buf(), true))
 }
 
 /// 从带项目标记的各级目录 `marked`（由近及远）中选出根目录。

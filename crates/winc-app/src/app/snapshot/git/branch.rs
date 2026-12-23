@@ -105,7 +105,7 @@ fn pushing_another_branch_pushes_that_branch() {
     use crate::app::git::commit::PushIntent;
     use crate::app::git::form::{Direction, FormKind, PushSource};
     use crate::app::input::context_menu::MenuCommand;
-    use crate::layout::DialogPart;
+    use winc_layout::DialogPart;
 
     let Some((mut app, root)) = git_app("git-push-other-branch", false) else {
         return;

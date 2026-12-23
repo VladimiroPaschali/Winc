@@ -32,12 +32,14 @@ mod session;
 pub(crate) mod shells;
 mod shortcuts;
 mod split;
+mod split_layout;
 mod start;
 pub(crate) mod strip;
 mod tab;
 pub(crate) mod upload;
 
 use helper::*;
+use winc_editor::panes::Axis;
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -55,7 +57,7 @@ use winc_pty::protocol::{Event, FromHelper, MAGIC, Modes, Size, Theme, ToHelper,
 
 use super::animation::{Clock, SIDEBAR_ANIMATION};
 use super::{App, CloseRequest, Focus, UserEvent};
-use crate::theme::{Palette, TOP_BAR, TOP_BAR_END};
+use winc_theme::{Palette, TOP_BAR, TOP_BAR_END};
 
 pub(crate) use blocks::{ErrorNav, format_duration};
 pub(crate) use docks::{Dock, DockState};
@@ -82,7 +84,7 @@ pub(crate) const MIN_WIDTH: f32 = 280.0;
 /// 面板在右边时至少给编辑区留的宽度（逻辑像素，取自调参）。
 pub(crate) const EDITOR_MIN_WIDTH: f32 = 360.0;
 /// 面板在下面时标签栏的高度（逻辑像素）：`TAB_HEIGHT` 上下各留 5。
-const HEADER: f32 = crate::theme::TAB_HEIGHT + 10.0;
+const HEADER: f32 = winc_theme::TAB_HEIGHT + 10.0;
 /// 网格右边和下方的留白（逻辑像素）。
 pub(crate) const PAD: f32 = 8.0;
 /// 网格左边的留白（逻辑像素），命令块的色带画在这里。
@@ -234,11 +236,10 @@ pub(crate) struct TerminalPanel {
     want_groups: Vec<usize>,
     /// 等辅助进程准备好、知道面板尺寸以后要新建的标签：各自的工作目录（空的是默认目录）。
     pub want: Vec<Vec<u8>>,
-    /// 下一个排进 `want` 的是拆分出的终端：加进前台终端编号为它的标签（见 `want_into`）。
-    pub split_into: Option<u16>,
-    /// `want` 里各个拆分出的终端要加进的标签（前台终端的编号），和 `want` 一一对应；`None` 或
-    /// 数量不足的部分各成一个标签。
-    pub want_into: Vec<Option<u16>>,
+    /// 下一个新 shell 的拆分来源和方向，方向为空时跟随停靠位置。
+    pub split_into: Option<(u16, Option<Axis>)>,
+    /// 与 `want` 一一对应的拆分来源和方向，`None` 或数量不足的部分各成一个标签。
+    pub want_into: Vec<Option<(u16, Option<Axis>)>>,
     /// `want` 里各标签建好以后移到编辑区的哪个位置、按多大启动（在编辑区新建的终端），和 `want`
     /// 一一对应；`None` 或数量不足的部分留在面板。
     want_editor: Vec<Option<(crate::app::workspace::panes::TabDrop, Size)>>,
@@ -358,7 +359,8 @@ impl TerminalPanel {
             FromHelper::Event { .. }
             | FromHelper::Process { .. }
             | FromHelper::Exited { .. }
-            | FromHelper::Disconnected { .. } => false,
+            | FromHelper::Disconnected { .. }
+            | FromHelper::Remote { .. } => false,
         }
     }
 
@@ -409,32 +411,16 @@ impl TerminalPanel {
         true
     }
 
-    /// 取出第 `index` 个标签的各个终端，按排列顺序，以及前台终端的位置。
-    pub(crate) fn take_group(&mut self, index: usize) -> (Vec<TermTab>, usize) {
-        take_group(&mut self.tabs, index)
-    }
-
-    /// 把各个终端 `all` 放回第 `index` 个标签，第 `at` 个在前台。
-    pub(crate) fn put_group(&mut self, index: usize, all: Vec<TermTab>, at: usize) {
-        put_group(&mut self.tabs, index, all, at);
-    }
-
     /// 去掉编号为 `id` 的终端；它所在的标签还有其他终端时由相邻的补上。返回它所在的标签序号，
     /// 以及标签是否整个没了。
     pub(crate) fn remove_terminal(&mut self, id: u16) -> Option<(usize, bool)> {
         let index = self.index_of(id)?;
-        let (mut all, at) = self.take_group(index);
-        let pos = all.iter().position(|t| t.id == id)?;
-        all.remove(pos);
-        if all.is_empty() {
+        let tab = &mut self.tabs[index];
+        if tab.split.is_none() {
+            self.tabs.remove(index);
             return Some((index, true));
         }
-        let at = if pos < at {
-            at - 1
-        } else {
-            at.min(all.len() - 1)
-        };
-        self.put_group(index, all, at);
+        tab.remove_pane(id);
         Some((index, false))
     }
 
@@ -492,39 +478,6 @@ pub(super) fn send_credit(client: &Client, tab: &mut TermTab) {
     }
 }
 
-/// 取出 `tabs` 中第 `index` 个标签的各个终端，按排列顺序，以及前台终端的位置。
-pub(crate) fn take_group(tabs: &mut Vec<TermTab>, index: usize) -> (Vec<TermTab>, usize) {
-    let mut focused = tabs.remove(index);
-    match focused.split.take() {
-        None => (vec![focused], 0),
-        Some(split) => {
-            let TermSplit { mut others, at } = *split;
-            others.insert(at, focused);
-            (others, at)
-        }
-    }
-}
-
-/// 把各个终端 `all` 放回 `tabs` 的第 `index` 个标签，第 `at` 个在前台。
-pub(crate) fn put_group(tabs: &mut Vec<TermTab>, index: usize, mut all: Vec<TermTab>, at: usize) {
-    let at = at.min(all.len().saturating_sub(1));
-    let mut focused = all.remove(at);
-    if !all.is_empty() {
-        focused.split = Some(Box::new(TermSplit { others: all, at }));
-    }
-    tabs.insert(index, focused);
-}
-
-/// 把拆分出的终端 `tab` 排进 `tabs` 的第 `index` 个标签：排在前台终端的后面并成为前台。
-///
-/// 拆分后各终端平分，之前拖动过的大小不再保留。
-pub(crate) fn insert_pane(tabs: &mut Vec<TermTab>, index: usize, tab: TermTab) {
-    let (mut all, at) = take_group(tabs, index);
-    all.insert(at + 1, tab);
-    all.iter_mut().for_each(|pane| pane.share = 1.0);
-    put_group(tabs, index, all, at + 1);
-}
-
 /// 面板标签栏的高度（逻辑像素）：`card` 从顶栏那一行开始时（面板在右边）用 `TOP_BAR`，
 /// 使终端标签和文件标签排在同一行；面板在下面时用 `HEADER`。
 pub(crate) fn header_height(card: Rect) -> f32 {
@@ -537,7 +490,7 @@ pub(crate) fn header_height(card: Rect) -> f32 {
 
 /// 第一个标签离面板左边的距离（逻辑像素），与标签上下的留白相同。
 pub(crate) fn tab_inset(card: Rect) -> f32 {
-    (header_height(card) - crate::theme::TAB_HEIGHT) / 2.0
+    (header_height(card) - winc_theme::TAB_HEIGHT) / 2.0
 }
 
 /// 面板放不下一整行的零头（行，`0.0..1.0`）。
@@ -753,7 +706,7 @@ impl App {
         }
         let busy: Vec<&str> = (self.terminal.all_tabs().flat_map(TermTab::panes))
             .filter(|tab| match &request {
-                CloseRequest::Tabs(ids) => self
+                CloseRequest::Tabs(_, ids) => self
                     .terminal
                     .group_of(tab.id)
                     .and_then(|at| self.terminal.editor_at(at))
@@ -768,7 +721,7 @@ impl App {
             many => (None, many.len()),
         };
         let message = match (&request, name) {
-            (CloseRequest::Tabs(_), _) => t!("terminal-close-confirm", name = busy.join(", ")),
+            (CloseRequest::Tabs(..), _) => t!("terminal-close-confirm", name = busy.join(", ")),
             (CloseRequest::Quit, Some(name)) => t!("terminal-quit-confirm-one", name = name),
             (CloseRequest::Quit, None) => t!("terminal-quit-confirm-many", count = count),
             (CloseRequest::Switch(_), Some(name)) => {
@@ -796,7 +749,7 @@ impl App {
                 t!("terminal-close-folder-confirm-detail"),
                 t!("cmd-close-folder"),
             ),
-            CloseRequest::Tabs(_) => (t!("terminal-close-confirm-detail"), t!("common-close")),
+            CloseRequest::Tabs(..) => (t!("terminal-close-confirm-detail"), t!("common-close")),
             CloseRequest::CloseWindow => (
                 t!("terminal-close-window-confirm-detail"),
                 t!("cmd-close-window"),

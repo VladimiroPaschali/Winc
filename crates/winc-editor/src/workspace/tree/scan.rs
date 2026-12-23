@@ -142,29 +142,42 @@ impl Workspace {
     ///
     /// `paths` 为 `None`（整个重新扫描）时是全部已缓存和正在读取的目录。
     pub fn scan(&self, paths: Option<&[PathBuf]>) -> DirScan {
-        let mut dirs: Vec<PathBuf> = match paths {
-            Some(paths) => {
-                let mut dirs: HashSet<&Path> = HashSet::new();
-                for path in paths {
-                    if let Some(parent) = path.parent() {
-                        dirs.insert(parent);
-                        if self.listing.order == TreeSortOrder::Modified {
-                            dirs.extend(parent.parent());
-                        }
-                    }
-                    dirs.insert(path);
-                }
-                dirs.into_iter()
-                    .filter(|d| self.children.contains_key(*d))
-                    .map(Path::to_path_buf)
-                    .collect()
-            }
-            // 读取中的目录一并重读：它们可能按变化之前的设置读出，随后换入的旧结果由调用方丢弃。
-            None => {
-                let all = self.children.keys().chain(&self.missing.requested);
-                all.cloned().collect::<HashSet<_>>().into_iter().collect()
-            }
+        let Some(paths) = paths else {
+            return self.scan_under(None);
         };
+        let mut dirs: HashSet<&Path> = HashSet::new();
+        for path in paths {
+            if let Some(parent) = path.parent() {
+                dirs.insert(parent);
+                if self.listing.order == TreeSortOrder::Modified {
+                    dirs.extend(parent.parent());
+                }
+            }
+            dirs.insert(path);
+        }
+        let mut dirs: Vec<PathBuf> = dirs
+            .into_iter()
+            .filter(|d| self.children.contains_key(*d))
+            .map(Path::to_path_buf)
+            .collect();
+        dirs.sort();
+        DirScan {
+            root: self.root.clone(),
+            dirs,
+            expanded: self.expanded.iter().cloned().collect(),
+            listing: self.listing,
+        }
+    }
+
+    /// 返回 `scope` 范围内（为 `None` 时为全部）已缓存和正在读取的目录。
+    pub fn scan_under(&self, scope: Option<&Path>) -> DirScan {
+        // 读取中的目录一并重读：它们可能按变化之前的设置读出，随后换入的旧结果由调用方丢弃。
+        let all = self
+            .children
+            .keys()
+            .chain(&self.missing.requested)
+            .filter(|dir| scope.is_none_or(|root| dir.starts_with(root)));
+        let mut dirs: Vec<PathBuf> = all.cloned().collect::<HashSet<_>>().into_iter().collect();
         dirs.sort();
         DirScan {
             root: self.root.clone(),

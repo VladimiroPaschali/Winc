@@ -46,7 +46,8 @@ impl CardEntry {
         let message = diagnostic.message.trim_end();
         let detail = match (&diagnostic.source, &diagnostic.code) {
             (Some(source), Some(code)) => Some(format!("{source}({code})")),
-            (Some(text), None) | (None, Some(text)) => Some(text.clone()),
+            (Some(source), None) => Some(source.clone()),
+            (None, Some(code)) => Some(code.to_string()),
             (None, None) => None,
         };
         Self {

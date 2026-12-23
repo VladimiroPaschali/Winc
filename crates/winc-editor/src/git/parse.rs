@@ -401,7 +401,14 @@ pub(super) fn parse_log(text: &str) -> Vec<Commit> {
             let local = fields.next()?.to_owned();
             let refs = parse_refs(fields.next()?);
             let subject = fields.next().unwrap_or("").to_owned();
+            let committed = fields.next().and_then(|s| s.parse().ok()).unwrap_or(time);
+            let committed_local = (fields.next())
+                .filter(|text| *text != local)
+                .map(str::to_owned);
             Some(Commit {
+                committed,
+                committed_local,
+                repository: None,
                 oid,
                 parents,
                 author,
@@ -564,27 +571,31 @@ pub(super) fn parse_status(output: &[u8], root: &Path) -> Option<Status> {
                 // 1 XY sub mH mI mW hH hI path
                 let mut parts = text.splitn(9, |b| *b == b' ');
                 let xy = parts.nth(1)?;
-                let rest = parts.nth(6)?;
-                push_entry(&mut status, entry(path(rest), None, xy)?);
+                let sub = parts.next()?;
+                let rest = parts.nth(5)?;
+                push_entry(&mut status, entry(path(rest), None, xy, sub)?);
             }
             b'2' => {
                 // 2 XY sub mH mI mW hH hI Xscore path，后面的一个字段是原来的路径。
                 let mut parts = text.splitn(10, |b| *b == b' ');
                 let xy = parts.nth(1)?;
-                let rest = parts.nth(7)?;
+                let sub = parts.next()?;
+                let rest = parts.nth(6)?;
                 let from = fields.next()?;
-                push_entry(&mut status, entry(path(rest), Some(path(from)), xy)?);
+                push_entry(&mut status, entry(path(rest), Some(path(from)), xy, sub)?);
             }
             b'u' => {
                 // u XY sub m1 m2 m3 mW h1 h2 h3 path
                 let mut parts = text.splitn(11, |b| *b == b' ');
-                let rest = parts.nth(10)?;
+                let sub = parts.nth(2)?;
+                let rest = parts.nth(7)?;
                 let conflict = Entry {
                     path: path(rest),
                     from: None,
                     staged: None,
                     unstaged: Some(Change::Conflicted),
                     is_dir: false,
+                    is_submodule: sub.starts_with(b"S"),
                 };
                 push_entry(&mut status, conflict);
             }
@@ -598,6 +609,7 @@ pub(super) fn parse_status(output: &[u8], root: &Path) -> Option<Status> {
                     staged: None,
                     unstaged: Some(Change::Untracked),
                     is_dir: dir.is_some(),
+                    is_submodule: false,
                 };
                 push_entry(&mut status, untracked);
             }
@@ -655,7 +667,8 @@ fn parse_header(line: &[u8], status: &mut Status) {
     }
 }
 
-fn entry(path: PathBuf, from: Option<PathBuf>, xy: &[u8]) -> Option<Entry> {
+/// `sub` 是 porcelain v2 的 sub 字段：子模块以 `S` 开头（如 `SC..`），普通条目为 `N...`。
+fn entry(path: PathBuf, from: Option<PathBuf>, xy: &[u8], sub: &[u8]) -> Option<Entry> {
     let [x, y] = xy else { return None };
     Some(Entry {
         path,
@@ -663,6 +676,7 @@ fn entry(path: PathBuf, from: Option<PathBuf>, xy: &[u8]) -> Option<Entry> {
         staged: Change::from_code(*x),
         unstaged: Change::from_code(*y),
         is_dir: false,
+        is_submodule: sub.starts_with(b"S"),
     })
 }
 

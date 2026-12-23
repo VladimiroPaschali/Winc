@@ -207,6 +207,26 @@ impl App {
         self.request_redraw();
     }
 
+    /// 在不切换当前标签的情况下打开 `path`，用后台已读好的 `opened` 建立文档，返回文档标识。
+    ///
+    /// `path` 对应的文件不存在时，文档成为只在保存时才写入磁盘的新文件。
+    pub(in crate::app) fn open_in_background(
+        &mut self,
+        path: &Path,
+        opened: winc_editor::Opened,
+    ) -> DocumentId {
+        let active = self.editor.active().map(|doc| doc.id);
+        let index = self.editor.open_tab_or_new(path);
+        let id = self.editor.documents[index].id;
+        self.editor.active = active.and_then(|id| self.editor.index_of(id));
+        if let Some(job) = self.editor.begin_load(index) {
+            self.accept_loaded_file(id, job.with_opened(opened));
+        }
+        self.relayout();
+        self.request_redraw();
+        id
+    }
+
     /// 当前标签读取完成后执行 `then`；当前标签已经读好时立即执行，此前为它记录的动作先执行。
     ///
     /// 跳转、选中都针对当前标签：读取完成时已切到其他标签的（例如命令行一次打开多个带行号的
@@ -243,7 +263,7 @@ impl App {
         }
     }
 
-    /// 打开文件 `path`，读好以后执行 `then`（见 [`App::when_loaded`]）。
+    /// 在文本编辑器中打开文件 `path`，读好以后执行 `then`（见 [`App::when_loaded`]）。
     ///
     /// 换了标签时，`then` 中的跳转直接到位，不做平滑滚动：平滑滚动用于在同一文档内保持位置感，
     /// 刚换来的文档没有可保持的位置，动画只会推迟目标行出现。
@@ -271,18 +291,28 @@ impl App {
         source: Option<LspSource>,
         then: impl FnOnce(&mut App) + 'static,
     ) {
-        self.open_then(path, false, source, then);
+        self.open_then(path, false, source.map(super::files::OpenOrigin::Lsp), then);
+    }
+
+    /// 打开调试器栈帧指向的文件，不记入最近打开的文件列表。
+    pub(in crate::app) fn open_debug_path_then(
+        &mut self,
+        path: &Path,
+        then: impl FnOnce(&mut App) + 'static,
+    ) {
+        self.open_then(path, false, Some(super::files::OpenOrigin::Debug), then);
     }
 
     fn open_then(
         &mut self,
         path: &Path,
         preview: bool,
-        source: Option<LspSource>,
+        origin: Option<super::files::OpenOrigin>,
         then: impl FnOnce(&mut App) + 'static,
     ) {
         let from = self.editor.active().map(|d| d.id);
-        self.open_file(path, preview, false, None, source);
+        // 要跳到文件中的位置，总在文本编辑器中打开。
+        self.open_file_text(path, preview, false, None, origin);
         let switched = self.editor.active().map(|d| d.id) != from;
         self.when_loaded(move |app| {
             then(app);

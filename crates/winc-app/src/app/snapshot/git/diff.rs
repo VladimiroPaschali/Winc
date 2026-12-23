@@ -8,9 +8,9 @@ mod side;
 
 #[test]
 fn jump_to_source_uses_the_diff_caret_and_the_idea_shortcut() {
-    use crate::keymap::{Custom, KeyCode, Mods, Preset, Stroke, install};
     use winc_core::Lines;
     use winc_editor::diff_view::{DiffSide, DiffView, ReadSelection};
+    use winc_keymap::{Custom, KeyCode, Mods, Preset, Stroke, install};
 
     let dir = sample_folder("diff-jump-to-source");
     let path = dir.join("a.txt");
@@ -92,7 +92,7 @@ fn shoot_git_diff() {
         app.on_mouse_move(revert.x + 4.0, revert.y + 4.0);
         app.overlays.tooltip.since = Some(
             std::time::Instant::now()
-                - crate::theme::TOOLTIP_DELAY
+                - winc_theme::TOOLTIP_DELAY
                 - crate::app::animation::TOOLTIP_FADE,
         );
         shoot(

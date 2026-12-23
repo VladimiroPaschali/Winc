@@ -99,6 +99,19 @@ impl Rng {
     }
 }
 
+/// 快照创建后的编辑不能改变后台读取的文字和行列索引。
+#[test]
+fn snapshot_keeps_added_text_and_line_offsets() {
+    let (mut text, path) = open("snapshot", "甲乙".as_bytes());
+    text.replace(1, 0, "\n中");
+    let snapshot = text.try_clone().unwrap();
+    text.replace(0, 3, "新");
+    assert_eq!(whole(&snapshot), "甲\n中乙");
+    assert_eq!(snapshot.line_start(1), 2);
+    assert_eq!(whole(&text), "新乙");
+    std::fs::remove_file(path).unwrap();
+}
+
 #[test]
 fn random_edits_match_rope() {
     let content = sample(2000);

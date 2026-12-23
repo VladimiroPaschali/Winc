@@ -5,6 +5,16 @@ use super::*;
 /// 菜单所作用的目标：右键点击的位置，或弹出菜单的按钮。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MenuTarget {
+    /// 菜单打开时的文档、预览提供者和选中项。
+    PreviewProviders(
+        DocumentId,
+        std::sync::Arc<[(Option<crate::app::plugins::file_pages::FilePage>, String)]>,
+        Option<usize>,
+    ),
+    /// 页面文字所在的标签和可选的输入框内容版本。
+    PageCopy(DocumentId, Option<u64>),
+    /// 插件页面下拉菜单的标签、标识、打开时的选项和选中项。
+    PageSelect(DocumentId, String, std::sync::Arc<[String]>, Option<u16>),
     /// 插件列表顶部的「添加插件」菜单。
     InstallPlugin,
     /// 已安装的插件目录。
@@ -41,6 +51,8 @@ pub enum MenuTarget {
     Diff(DocumentId, bool),
     /// 差异标签中两侧的行号栏、逐行追溯一栏。
     DiffGutter(DocumentId),
+    /// 逐行追溯一栏中已提交的一行。
+    Blame(Box<crate::app::git::blame::BlamedLine>),
     /// 侧栏顶部的项目名。
     Project,
     /// 最近目录或文件的一行。
@@ -67,10 +79,12 @@ pub enum MenuTarget {
     StartupView,
     /// 设置的 Git 页中的「拉取方式」。
     PullMode,
-    /// 设置的 AI 页中的「接口协议」。
+    /// 设置的 Git 页中的「接口协议」。
     AiProtocol,
     /// 设置页的「日志位置」。
     LogPlacement,
+    /// 设置的「通用」页中的「打开目录」。
+    OpenFolderIn,
     /// 设置的编辑器页中的「拖入目录」。
     DropFolder,
     /// 设置的文件页中的文件树「排序方式」。
@@ -89,7 +103,7 @@ pub enum MenuTarget {
     Zoom,
     /// 设置的外观页中的「背景图片」。
     BackgroundImage,
-    /// 设置的 AI 页中的「提交信息提示词」。
+    /// 设置的 Git 页中的「提交信息提示词」。
     CommitPrompt,
     /// 设置的外观页中的「背景显示方式」。
     BackgroundFit,
@@ -136,7 +150,7 @@ pub enum MenuTarget {
     /// 状态栏中一个文档的只读标记。
     ReadOnly(DocumentId),
     /// 「快捷键」页中的一行。
-    Shortcut(crate::keymap::RowId),
+    Shortcut(winc_keymap::RowId),
     /// 「外观」页中深色（`true`）或浅色主题列表里第几个用户主题的缩略图。
     ThemeFile(bool, usize),
     /// 外观设置中的 VS Code 配色来源菜单。
@@ -181,10 +195,14 @@ pub enum MenuTarget {
     LspActions,
     /// 终端面板标签栏上的运行配置列表。
     RunConfigs,
+    /// 调试面板工具栏上的调试配置名：选择配置。
+    DebugConfigs,
+    /// 调试面板变量列表中的一项：弹出菜单时记录变量的值。
+    DebugVariable(String),
     /// 终端面板标签栏上可选的 shell。
     TerminalShells,
-    /// 提交视图改动列表里的一个文件。
-    CommitFile(PathBuf),
+    /// 弹出菜单时的仓库和选区，后续刷新不改变命令目标。
+    CommitFile(PathBuf, Vec<PathBuf>),
     /// 提交视图改动列表里的一个分组标题行（勾选式下管理自定义变更列表）：仓库根目录与分组。
     CommitGroup(PathBuf, crate::app::CommitGroup),
     /// 提交视图中一个仓库的标题行（含「没有更改的仓库」下的各行）：该仓库的根目录。
@@ -206,16 +224,10 @@ pub enum MenuTarget {
         Vec<winc_backend::remote::PortForward>,
         Vec<winc_config::ForwardPort>,
     ),
-    /// 日志标题栏的「仓库」下拉（多仓库时显示）。
-    LogRepo,
-    /// 日志标题栏的「作者」下拉。
-    LogAuthor,
+    /// 日志标题栏的日期筛选。
+    LogDate,
     /// 日志标题栏的「⋯」：显示哪几列。
     LogColumns,
-    /// 日志标题栏的「日期」下拉。
-    LogDate,
-    /// 日志标题栏的「路径」下拉。
-    LogPath,
     /// 日志里的一个提交（完整的提交号）。
     LogCommit(String),
     /// 日志里选中的一段提交（完整的提交号，新的在前）。
@@ -233,4 +245,31 @@ pub enum MenuTarget {
     SearchResult(PathBuf, Option<usize>),
     /// 状态栏路径一段的目录菜单（没有系统菜单时，各行是文件和目录，见 `PopupRow::Entry`）。
     Folder,
+}
+
+impl MenuTarget {
+    /// 菜单命令是否依赖当前仓库或仓库列表；仓库切换或移除后必须关闭以免跨仓库误操作。
+    pub(in crate::app) fn is_git_repository_scoped(&self) -> bool {
+        matches!(
+            self,
+            Self::BranchOps(_)
+                | Self::TagOps(_)
+                | Self::Location(..)
+                | Self::CommitMore
+                | Self::CommitButton
+                | Self::LastCommit
+                | Self::CommitFile(..)
+                | Self::CommitGroup(..)
+                | Self::Repository(_)
+                | Self::FormRemote
+                | Self::RebaseAction(_)
+                | Self::StashRow(_)
+                | Self::StashList
+                | Self::StatusPlaces(_)
+                | Self::LogCommit(_)
+                | Self::LogCommits(_)
+                | Self::HistoryCommit(_)
+                | Self::LogFile(..)
+        )
+    }
 }

@@ -46,7 +46,7 @@ impl App {
             self.apply_completion_snippet(cursor, &entry);
         } else {
             self.lsp.completion.seen = Some((cursor.doc, cursor.revision, cursor.head));
-            self.open_snippet_completion(cursor);
+            self.open_snippet_completion(cursor, cursor);
         }
         true
     }

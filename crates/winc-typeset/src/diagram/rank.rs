@@ -62,6 +62,9 @@ impl Plan {
     }
 }
 
+const MAX_RANKS: usize = 512;
+const MAX_VERTICES: usize = 8192;
+
 /// 两个坐标相差不超过该值时视为相等（逻辑像素），远小于一个物理像素。
 const SETTLED: f32 = 0.01;
 
@@ -305,7 +308,7 @@ pub(crate) fn layout(
             } else {
                 (e.from, e.to)
             };
-            (k, a, b, e.span.max(1) * 2)
+            (k, a, b, e.span.clamp(1, 16) * 2)
         })
         .collect();
     // 2. 分层：最长路径；只有出边的节点再往下挪，挨着它连到的节点。
@@ -348,6 +351,21 @@ pub(crate) fn layout(
             }
         }
     }
+    let max_rank = rank.iter().copied().max().unwrap_or(0);
+    if max_rank >= MAX_RANKS {
+        let mut unique: Vec<usize> = rank.clone();
+        unique.sort_unstable();
+        unique.dedup();
+        if unique.len() <= MAX_RANKS {
+            for r in &mut rank {
+                *r = unique.binary_search(r).unwrap_or(0);
+            }
+        } else {
+            for r in &mut rank {
+                *r = (*r as u64 * (MAX_RANKS as u64 - 1) / max_rank as u64) as usize;
+            }
+        }
+    }
     // 3. 跨层的边插入虚节点，位于中间一层的虚节点放置连线文字。子图跨越其成员所在的各层。
     let span: Vec<Option<(usize, usize)>> = f
         .groups
@@ -386,6 +404,9 @@ pub(crate) fn layout(
         let mid = ra + (rb - ra) / 2;
         let mut label_at = None;
         for r in ra + 1..rb {
+            if vs.len() >= MAX_VERTICES {
+                break;
+            }
             let has_label = r == mid && !f.edges[k].label.is_empty();
             let (cross, along) = if has_label {
                 flip((labels[k].w + s * 0.6, labels[k].h + s * 0.4))
@@ -434,6 +455,9 @@ pub(crate) fn layout(
         let Some((top, bottom)) = *sp else { continue };
         for (side, kind) in [Kind::Left(g), Kind::Right(g)].into_iter().enumerate() {
             for r in top..=bottom {
+                if vs.len() >= MAX_VERTICES {
+                    break;
+                }
                 let v = vs.len();
                 vs.push(Vertex {
                     cross: 0.0,
@@ -485,6 +509,7 @@ pub(crate) fn layout(
     let mut best = layers.clone();
     let mut best_crossings = crossings(&layers, &vs, &pos);
     // 24 轮排序（往下、往上交替）：再多交叉数不再下降。
+    let mut key = vec![0.0; vs.len()];
     for round in 0..24 {
         let downward = round % 2 == 0;
         let range: Vec<usize> = if downward {
@@ -493,12 +518,13 @@ pub(crate) fn layout(
             (0..ranks.saturating_sub(1)).rev().collect()
         };
         for r in range {
-            let mut key = pos.clone();
             for &v in &layers[r] {
                 let near = if downward { &vs[v].up } else { &vs[v].down };
-                if !near.is_empty() && !vs[v].border() {
-                    key[v] = near.iter().map(|&u| pos[u]).sum::<f32>() / near.len() as f32;
-                }
+                key[v] = if !near.is_empty() && !vs[v].border() {
+                    near.iter().map(|&u| pos[u]).sum::<f32>() / near.len() as f32
+                } else {
+                    pos[v]
+                };
             }
             layers[r] = arrange(&layers[r], &key, &vs, &tree, None);
             for (k, &v) in layers[r].iter().enumerate() {
@@ -528,14 +554,11 @@ pub(crate) fn layout(
         let rank_of: Vec<f32> = (place.iter())
             .map(|&(sum, count)| sum / count.max(1) as f32)
             .collect();
+        let mut key = vec![0f32; vs.len()];
         for layer in &mut layers {
-            let key: Vec<f32> = {
-                let mut key = vec![0f32; vs.len()];
-                for (k, &v) in layer.iter().enumerate() {
-                    key[v] = k as f32;
-                }
-                key
-            };
+            for (k, &v) in layer.iter().enumerate() {
+                key[v] = k as f32;
+            }
             *layer = arrange(layer, &key, &vs, &tree, Some(&rank_of));
         }
     }
@@ -906,4 +929,39 @@ fn crossings(layers: &[Vec<usize>], vs: &[Vertex], pos: &[f32]) -> usize {
         }
     }
     total
+}
+
+#[cfg(test)]
+#[test]
+fn long_chain_bounds_ranks_and_vertices() {
+    use winc_preview::markdown::mermaid::{Edge, Head, Line, Node, Shape};
+    let n = 500;
+    let nodes: Vec<Node> = (0..n)
+        .map(|i| Node {
+            id: format!("N{i}"),
+            label: format!("N{i}"),
+            shape: Shape::Rect,
+        })
+        .collect();
+    let edges: Vec<Edge> = (0..n - 1)
+        .map(|i| Edge {
+            from: i,
+            to: i + 1,
+            label: String::new(),
+            line: Line::Solid,
+            head: Head::Arrow,
+            tail: Head::None,
+            span: 16,
+        })
+        .collect();
+    let flow = Flow {
+        dir: Dir::Down,
+        nodes,
+        edges,
+        groups: Vec::new(),
+    };
+    let sizes = vec![(40.0, 20.0); n];
+    let plan = layout(&flow, &sizes, &[], &[], 12.0, Dir::Down, &[]);
+    assert_eq!(plan.centers.len(), n);
+    assert!(plan.rows.len() <= MAX_RANKS);
 }

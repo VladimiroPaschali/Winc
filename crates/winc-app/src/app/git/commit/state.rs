@@ -496,6 +496,7 @@ pub(crate) fn stages_by_hunk(entry: &Entry) -> bool {
     use winc_editor::git::Change::Deleted;
     !entry.conflicted()
         && !entry.is_dir
+        && !entry.is_submodule
         && entry.staged != Some(Deleted)
         && entry.unstaged != Some(Deleted)
 }

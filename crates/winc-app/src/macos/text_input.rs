@@ -24,6 +24,7 @@ type KeyDown = extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject);
 type DoCommand = extern "C-unwind" fn(*mut AnyObject, Sel, Sel);
 type SelectedRange = extern "C-unwind" fn(*mut AnyObject, Sel) -> NSRange;
 type Substring = extern "C-unwind" fn(*mut AnyObject, Sel, NSRange, *mut NSRange) -> *mut AnyObject;
+type FirstRect = extern "C-unwind" fn(*mut AnyObject, Sel, NSRange, *mut NSRange) -> CGRect;
 
 /// 被替换前的方法实现。
 struct Originals {
@@ -32,6 +33,7 @@ struct Originals {
     do_command: DoCommand,
     selected_range: SelectedRange,
     substring: Substring,
+    first_rect: FirstRect,
 }
 
 /// 被替换前的方法实现；内容视图类缺少其中任一方法时为 `None`，不做替换。
@@ -39,6 +41,7 @@ static ORIGINALS: OnceLock<Option<Originals>> = OnceLock::new();
 
 /// 与窗口同寿命的输入上下文。只共享文档快照，输入法查询时才读取局部文字。
 pub struct InputContext {
+    window: objc2::rc::Weak<AnyObject>,
     proxy: Option<WindowProxy>,
     editor: RefCell<Option<(Rope, Selection)>>,
 }
@@ -73,13 +76,14 @@ const SHORTCUT_FLAGS: usize = 1 << 18 | 1 << 20;
 
 /// 在窗口接收按键之前接入内容视图的输入法消息。
 pub fn hook_text_input(window: &Window, proxy: Option<WindowProxy>) -> Option<Rc<InputContext>> {
-    Some(register(ns_view(window)?, proxy))
+    Some(register(ns_view(window)?, ns_window(window)?, proxy))
 }
 
-fn register(view: &AnyObject, proxy: Option<WindowProxy>) -> Rc<InputContext> {
+fn register(view: &AnyObject, window: &AnyObject, proxy: Option<WindowProxy>) -> Rc<InputContext> {
     install(view.class());
     let view = std::ptr::from_ref(view) as usize;
     let context = Rc::new(InputContext {
+        window: objc2::rc::Weak::new(window),
         proxy,
         editor: RefCell::default(),
     });
@@ -114,8 +118,9 @@ fn install(class: &AnyClass) {
         let command = method(sel!(doCommandBySelector:))?;
         let selected = method(sel!(selectedRange))?;
         let substring = method(sel!(attributedSubstringForProposedRange:actualRange:))?;
+        let rect = method(sel!(firstRectForCharacterRange:actualRange:))?;
         // SAFETY: 方法均存在，返回的原实现非空。各函数的参数和返回值与 NSResponder 和
-        // NSTextInputClient 的声明一致，选区按值返回 NSRange，子串返回自动释放的对象。
+        // NSTextInputClient 的声明一致，选区和矩形按值返回，子串返回自动释放的对象。
         // 这些类型与 `Imp` 同为 `extern "C-unwind"` 函数指针，大小相同。
         unsafe {
             use std::mem::transmute;
@@ -132,7 +137,10 @@ fn install(class: &AnyClass) {
                 substring,
                 transmute::<Substring, Imp>(attributed_substring),
             )?;
+            let rect =
+                ffi::method_setImplementation(rect, transmute::<FirstRect, Imp>(first_rect))?;
             Some(Originals {
+                first_rect: transmute::<Imp, FirstRect>(rect),
                 selected_range: transmute::<Imp, SelectedRange>(selected),
                 substring: transmute::<Imp, Substring>(substring),
                 insert_text: transmute::<Imp, InsertText>(insert),
@@ -232,6 +240,29 @@ extern "C-unwind" fn attributed_substring(
         }
         Retained::autorelease_return(attributed)
     }
+}
+
+/// 释放窗口时，输入法仍可能向内容视图查询光标位置。winit 转换屏幕坐标需要窗口存活，
+/// 因此只在能持有该窗口直到查询结束时调用原实现。
+extern "C-unwind" fn first_rect(
+    this: *mut AnyObject,
+    cmd: Sel,
+    range: NSRange,
+    actual: *mut NSRange,
+) -> CGRect {
+    if let Some(_window) = client(this).and_then(|context| context.window.load()) {
+        return (originals().first_rect)(this, cmd, range, actual);
+    }
+    // SAFETY: AppKit 传入的 actual 为空或可写。窗口已关闭，没有对应的文字范围。
+    unsafe {
+        if let Some(actual) = actual.as_mut() {
+            *actual = NSRange {
+                location: isize::MAX as usize,
+                length: 0,
+            };
+        }
+    }
+    CGRect::ZERO
 }
 
 /// 实现 `- keyDown:`：记录按键的修饰键，再调用原实现。

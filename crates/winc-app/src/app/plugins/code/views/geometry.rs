@@ -1,0 +1,249 @@
+//! 以原始页高的前缀和定位视口，缩放时保留指针所指的页内位置。
+
+use super::*;
+use crate::app::preview::pdf::{GAP, MAX_PAGE_WIDTH};
+
+const PAD: f64 = 32.0;
+
+#[derive(Clone, Copy)]
+pub(super) struct Page {
+    pub width: f64,
+    pub height: f64,
+    before: f64,
+}
+
+pub(super) struct Book {
+    pub pages: Vec<Page>,
+    stamps: Vec<Option<Arc<str>>>,
+    unique: HashMap<Arc<str>, Option<usize>>,
+    width: f64,
+    pub text: bool,
+    pub links: bool,
+    pub history: Option<annotations::History>,
+    /// 节点和排版结果均支持源位置映射。
+    pub mapped: bool,
+}
+
+impl Book {
+    /// 同一视图内按内容标记和尺寸迁移，重复的标记只允许沿用原页号。
+    pub(super) fn unchanged(&self, other: &Self, i: usize) -> Option<usize> {
+        let stamp = self.stamps.get(i)?.as_ref()?;
+        let index = match (self.unique.get(stamp)?, other.unique.get(stamp)?) {
+            (Some(_), Some(j)) => *j,
+            _ if other.stamps.get(i)?.as_ref() == Some(stamp) => i,
+            _ => return None,
+        };
+        let (a, b) = (self.pages[i], other.pages[index]);
+        (a.width == b.width && a.height == b.height).then_some(index)
+    }
+
+    /// 校验页数和尺寸，并按逻辑页序累计高度。
+    pub fn read(value: &Json, spec: &DocumentSpec) -> Option<Self> {
+        let list = value.get("pages")?.as_array()?;
+        if !(1..=PAGES).contains(&list.len()) {
+            return None;
+        }
+        let mut pages = Vec::with_capacity(list.len());
+        let mut stamps = Vec::with_capacity(list.len());
+        let mut unique = HashMap::new();
+        let mut before = 0.0;
+        let mut width: f64 = 0.0;
+        for item in list {
+            let dimension = |field| {
+                item.get(field)?
+                    .as_number()
+                    .filter(|&n| (1.0..=SIDE).contains(&n))
+            };
+            let page = Page {
+                width: dimension("width")?,
+                height: dimension("height")?,
+                before,
+            };
+            width = width.max(page.width);
+            before += page.height;
+            let stamp = item
+                .get("stamp")
+                .and_then(Json::as_str)
+                .filter(|s| s.chars().nth(64).is_none())
+                .map(Arc::<str>::from);
+            if let Some(name) = &stamp {
+                unique
+                    .entry(name.clone())
+                    .and_modify(|i| *i = None)
+                    .or_insert(Some(pages.len()));
+            }
+            stamps.push(stamp);
+            pages.push(page);
+        }
+        let has = |name| value.get("features").is_none_or(|v| includes(v, name));
+        Some(Self {
+            history: if spec.tools.is_some()
+                && has("annotations")
+                && value.get("readOnly").and_then(Json::as_bool) == Some(false)
+            {
+                Some(annotations::History::read(value, false)?)
+            } else {
+                None
+            },
+            pages,
+            stamps,
+            unique,
+            width,
+            text: spec.text && has("text"),
+            links: spec.links && has("links"),
+            mapped: spec.source_map && has("sourceMap"),
+        })
+    }
+}
+
+pub(super) struct Port {
+    /// 切换窗格前记录的滚动条位置。
+    pub offset: f32,
+    /// 按绘制顺序排列的可见页号。
+    pub visible: Vec<usize>,
+    /// 键盘选中的链接仅在当前窗格生效。
+    pub link: Option<(usize, usize, text::Link)>,
+    /// 当前帧已绘制。
+    pub seen: bool,
+    /// 上一帧可见。
+    pub shown: bool,
+    /// 本次排版的可见画面。
+    pub scene: tiles::Scene,
+    /// 首个新图块就绪前保留的旧画面。
+    pub fallback: Option<tiles::Scene>,
+    /// 最近一次缩放结束后的像素比例。
+    pub stable: f64,
+    /// 缩放期间可复用的图块比例。
+    pub previous: f64,
+    /// 当前目标像素比例。
+    pub current: f64,
+    pub area: Rect,
+    pub clip: Rect,
+    pub scale: f64,
+    pub dpr: f32,
+    pub x: f64,
+    pub y: f64,
+    pub max: f32,
+    pub zoom: f64,
+    pub settle: Option<Instant>,
+    pub down: bool,
+    pub jump: Option<(usize, f32, f32)>,
+}
+
+impl Default for Port {
+    fn default() -> Self {
+        Self {
+            offset: 0.,
+            visible: Vec::new(),
+            link: None,
+            seen: false,
+            shown: false,
+            scene: Vec::new(),
+            fallback: None,
+            stable: 0.,
+            previous: 0.,
+            current: 0.,
+            area: Rect::default(),
+            clip: Rect::default(),
+            scale: 1.,
+            dpr: 1.,
+            x: 0.,
+            y: 0.,
+            max: 0.,
+            zoom: 1.,
+            settle: None,
+            down: true,
+            jump: None,
+        }
+    }
+}
+
+impl Port {
+    /// 页顶相对于整个视图内容的纵坐标。
+    pub(super) fn top(&self, book: &Book, i: usize) -> f64 {
+        PAD + book.pages[i].before * self.scale + i as f64 * f64::from(GAP)
+    }
+
+    /// 二分查找与窗口纵坐标相交的首个页面。
+    pub fn first(&self, book: &Book, y: f32) -> usize {
+        let y = self.y + f64::from(y - self.area.y);
+        let mut a = 0;
+        let mut b = book.pages.len();
+        while a < b {
+            let m = (a + b) / 2;
+            if self.top(book, m) + book.pages[m].height * self.scale < y {
+                a = m + 1;
+            } else {
+                b = m;
+            }
+        }
+        a.min(book.pages.len() - 1)
+    }
+
+    /// 将指定页面映射到窗口逻辑坐标。
+    pub fn rect(&self, book: &Book, i: usize) -> Rect {
+        let p = book.pages[i];
+        let w = p.width * self.scale;
+        let x = (self.content_width(book) - w) / 2. - self.x;
+        Rect::new(
+            self.area.x + x as f32,
+            self.area.y + (self.top(book, i) - self.y) as f32,
+            w as f32,
+            (p.height * self.scale) as f32,
+        )
+    }
+
+    fn content_width(&self, book: &Book) -> f64 {
+        (book.width * self.scale + PAD * 2.).max(f64::from(self.area.w))
+    }
+
+    /// 限制横向位移，避免页面完全移出视口。
+    pub fn pan(&mut self, book: &Book, dx: f32) {
+        self.x =
+            (self.x + f64::from(dx)).clamp(0., self.content_width(book) - f64::from(self.area.w));
+    }
+
+    /// 重算适配宽度和纵向滚动范围。
+    pub fn resize(&mut self, book: &Book, area: Rect, point: Option<(f32, f32)>) {
+        let (x, y) = point.unwrap_or((self.area.w / 2., 0.));
+        let i = self.first(book, self.area.y + y);
+        let u = (self.x + f64::from(x) - self.content_width(book) / 2.) / self.scale;
+        let v = (self.y + f64::from(y) - self.top(book, i)) / self.scale;
+        let initial = self.area.w == 0.;
+        self.area = area;
+        let fit = (f64::from(area.w) - 2. * PAD).clamp(1., f64::from(MAX_PAGE_WIDTH));
+        self.scale = (fit / book.width * self.zoom).min(1e6);
+        let last = book.pages.len() - 1;
+        self.max = (self.top(book, last) + book.pages[last].height * self.scale + PAD
+            - f64::from(area.h))
+        .max(0.) as f32;
+        if !initial {
+            self.x = self.content_width(book) / 2. + u * self.scale
+                - f64::from(point.map_or(area.w / 2., |p| p.0));
+            self.y = self.top(book, i) + v * self.scale - f64::from(y);
+        }
+        self.pan(book, 0.);
+        self.y = self.y.clamp(0., f64::from(self.max));
+    }
+
+    /// 应用外层容器保存的偏移和待处理的跳转。
+    pub fn sync(&mut self, book: &Book, area: Rect, scroll: f32) {
+        if self.y as f32 != scroll {
+            self.down = f64::from(scroll) > self.y;
+            self.y = f64::from(scroll);
+        }
+        if self.area.w != area.w || self.area.h != area.h {
+            self.resize(book, area, None);
+        }
+        self.area = area;
+        if let Some((i, x, y)) = self.jump.take() {
+            let p = book.pages[i];
+            self.y = (self.top(book, i) + f64::from(y) * self.scale - 32.)
+                .clamp(0., f64::from(self.max));
+            self.x = (self.content_width(book) - p.width * self.scale) / 2.
+                + f64::from(x) * self.scale
+                - f64::from(area.w) / 2.;
+            self.pan(book, 0.);
+        }
+    }
+}

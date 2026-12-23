@@ -569,15 +569,18 @@ fn utf16_byte(text: &str, mut units: usize) -> Option<usize> {
     (units == 0).then_some(text.len())
 }
 
-/// 解码带层级的文档符号或扁平的位置信息。
+/// 解码带层级的文档符号或扁平的位置信息，扁平的位置信息按范围的包含关系排成层级。
 pub(crate) fn symbols(value: Value<'_>) -> Option<Vec<DocumentSymbol>> {
     if value.is_null() {
         return Some(Vec::new());
     }
-    list(value, |item| {
+    let mut flat = false;
+    let items = list(value, |item| {
+        let location = item.field("location");
+        flat |= location.is_some();
         let range = item
             .field("range")
-            .or_else(|| item.field("location")?.field("range"))
+            .or_else(|| location?.field("range"))
             .and_then(range)?;
         Some(DocumentSymbol {
             name: item.field("name")?.text()?,
@@ -589,7 +592,33 @@ pub(crate) fn symbols(value: Value<'_>) -> Option<Vec<DocumentSymbol>> {
                 .unwrap_or(range),
             children: item.field("children").and_then(symbols).unwrap_or_default(),
         })
-    })
+    })?;
+    Some(if flat { nest(items) } else { items })
+}
+
+/// 把扁平的符号排成层级，范围落在其他符号范围之内的记为其中最内层者的下级。
+fn nest(mut items: Vec<DocumentSymbol>) -> Vec<DocumentSymbol> {
+    items.sort_by_key(|item| (item.range.start, std::cmp::Reverse(item.range.end)));
+    let mut roots = Vec::new();
+    let mut open: Vec<DocumentSymbol> = Vec::new();
+    let close = |open: &mut Vec<DocumentSymbol>, roots: &mut Vec<DocumentSymbol>| {
+        let done = open.pop()?;
+        match open.last_mut() {
+            Some(parent) => parent.children.push(done),
+            None => roots.push(done),
+        }
+        Some(())
+    };
+    for item in items {
+        while open.last().is_some_and(|parent| {
+            item.range.start >= parent.range.end || item.range.end > parent.range.end
+        }) {
+            close(&mut open, &mut roots);
+        }
+        open.push(item);
+    }
+    while close(&mut open, &mut roots).is_some() {}
+    roots
 }
 
 /// 解码全文、可见范围或增量的整数数组。

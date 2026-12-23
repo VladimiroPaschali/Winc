@@ -6,6 +6,7 @@
 //! 的 [`Metadata`] 表示：
 //! `std::fs::Metadata` 无法由远端的数据构造。
 
+mod bounded;
 mod change;
 mod dir;
 mod open;
@@ -13,13 +14,17 @@ mod save;
 #[cfg(test)]
 mod tests;
 
+pub use bounded::{
+    FileAccess, path_inside, relative_touches_git, resolve_nested, same_path, save_bounded,
+    strip_root_relative, touches_git,
+};
 pub use change::{
-    copy, copy_symlink, copy_watched, create_dir, create_dir_all, create_new, remove_all,
-    remove_file, rename, set_mode, write,
+    Destination, copy, copy_symlink, copy_watched, create_dir, create_dir_all, create_new,
+    remove_all, remove_file, rename, set_mode, write,
 };
 pub use dir::{Entry, ReadDir, read_dir};
 pub use open::{Handle, Opened, open};
-pub use save::{BeforeReplace, SaveError, SaveOptions, save};
+pub use save::{BeforeReplace, SaveError, SaveOptions, StagedSave, save, save_resolved};
 
 /// 远端文件一次读取最多返回的字节数（1 MiB）；分块读取远端文件时每块取这一长度，往返次数最少。
 pub const MAX_READ: u32 = remote::MAX_READ;

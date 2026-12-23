@@ -196,6 +196,7 @@ impl App {
     /// 拆分后画其他窗格之前也调用：每个窗格有自己的预览状态。
     pub(crate) fn advance_previews(&mut self) {
         self.poll_markdown();
+        self.poll_page_images();
         self.poll_pdf();
         self.poll_latex();
         self.advance_split();
@@ -353,6 +354,7 @@ impl App {
 
     /// 接收后台完成的结果：加载好的图片放入对应文档，绘制好的部分放入缩放缓存。
     pub(crate) fn poll_images(&mut self) {
+        self.poll_hover_image();
         while let Ok(done) = self.preview.images.receiver.try_recv() {
             self.accept_image(done);
         }
@@ -369,6 +371,7 @@ impl App {
             self.request_redraw();
         }
         self.poll_copied_images();
+        self.poll_page_images();
         self.poll_markdown();
         self.poll_pdf();
         self.poll_tables();
@@ -463,10 +466,10 @@ impl App {
 
     /// 切换源代码与预览（SVG、Markdown）；当前文件不能预览时在状态栏提示。
     pub(in crate::app) fn toggle_preview(&mut self) {
-        let Some(doc) = self.editor.active() else {
+        let Some(current) = self.display_mode() else {
             return;
         };
-        let mode = match doc.preview_mode() {
+        let mode = match current {
             PreviewMode::Preview => PreviewMode::Source,
             PreviewMode::Source | PreviewMode::Split => PreviewMode::Preview,
         };
@@ -476,6 +479,10 @@ impl App {
     /// 用户选择以 `mode` 显示当前标签（标签栏右端的三段切换、切换预览的命令）：切换成功时
     /// 为同类文件记住该方式，之后打开的同类文件按它显示，下次启动沿用。
     pub(in crate::app) fn choose_preview_mode(&mut self, mode: PreviewMode) {
+        self.prepare_preview();
+        if self.set_plugin_preview_mode(mode) {
+            return;
+        }
         self.set_preview_mode(mode);
         let Some(doc) = self.editor.active().filter(|d| d.preview_mode() == mode) else {
             return;

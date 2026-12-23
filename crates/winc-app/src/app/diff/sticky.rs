@@ -33,6 +33,7 @@ impl App {
         if let Some(source) = source {
             let tab_width = self.editor.active_tab_width();
             let doc = &mut self.editor.documents[source];
+            let line = line.min(doc.text().line_count().saturating_sub(1));
             let col = doc.x_to_col(line, units, tab_width);
             let pos = doc.text().line_col_to_pos(line, col);
             doc.collapse_selections();
@@ -101,6 +102,15 @@ impl App {
         let beside = view.line_at(other, (top + own as f64).floor() as usize);
         let deeper = beside.map_or(0, |l| view.side_mut(other).scope_depth(l, tab_width));
         own.max(deeper.min(max)) as f64
+    }
+
+    /// 刚打开的差异标签 `index` 滚动到第一处改动。固定在顶部的行按版面计算，因此在重新排版之后
+    /// 调用。
+    pub(in crate::app) fn show_first_hunk(&mut self, index: usize) {
+        if let Some(top) = self.diff_hunk_scroll(index, 0) {
+            set_scroll_line(&mut self.editor.documents[index], top);
+        }
+        self.clamp_scroll();
     }
 
     /// 返回标签 `index` 中的差异跳转到第 `hunk` 段改动时的滚动位置；没有这段改动时为 `None`。

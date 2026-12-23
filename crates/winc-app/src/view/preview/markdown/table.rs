@@ -4,7 +4,7 @@ use super::*;
 
 /// 画可横向滚动的表格被裁掉一侧的渐隐，提示可以横向滚动：`strip` 是显示区域（窗口坐标），
 /// `off` 是滚动位置。渐隐的强度随离该侧尽头的距离在 [`TABLE_FADE`] 内线性变化，裁剪到 `area` 内。
-pub(super) fn draw_table_fades(
+pub(in crate::view) fn draw_table_fades(
     wallpaper: bool,
     frame: &mut Frame<'_>,
     p: &Palette,
@@ -65,7 +65,7 @@ pub(super) fn draw_table_scrollbar(
     if hovered {
         app.preview.markdown.last_table = Some(bar.key);
     }
-    let thumb = crate::layout::hscrollbar_thumb(bar.track, off, bar.content);
+    let thumb = winc_layout::hscrollbar_thumb(bar.track, off, bar.content);
     // 滚动条状态的所属对象按表格区分：换到另一个表格时立即隐藏上一个表格的滚动条。
     let owner = ((bar.key.0 as u64) << 32) | bar.key.1 as u64;
     let look = app.scrollbar_look(

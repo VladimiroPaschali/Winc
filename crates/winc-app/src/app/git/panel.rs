@@ -12,7 +12,7 @@ use winc_editor::{Document, DocumentId, Editor};
 
 use crate::app::scroll::set_scroll_line;
 use crate::app::{App, Clock, Focus};
-use crate::theme::{ISLAND_GAP, ISLAND_MARGIN};
+use winc_theme::{ISLAND_GAP, ISLAND_MARGIN};
 
 /// 面板标题行的高度（逻辑像素）：与终端面板的标题行相同，容纳 24 像素高的按钮。
 pub(crate) const PANEL_HEADER: f32 = 32.0;
@@ -432,7 +432,7 @@ impl App {
     pub(in crate::app) fn log_max_scroll(&self) -> f64 {
         let rows = self.log_doc().map_or(0, Document::row_count);
         let list = self.log_parts().list.h;
-        crate::layout::editor_max_scroll(rows, list, self.fonts.line_height)
+        winc_layout::editor_max_scroll(rows, list, self.fonts.line_height)
     }
 
     /// 把日志列表的滚动位置限制在范围内；编辑区模式下同编辑区的文档（`App::clamp_scroll`）。
@@ -526,7 +526,7 @@ impl App {
         let list = self.log_parts().list;
         let rows = self.log_doc().map_or(0, Document::row_count);
         let scroll = self.log_doc().map_or(0.0, |d| d.scroll_line);
-        let content = crate::layout::editor_content_height(rows, list.h, lh) + self.log_list_top();
+        let content = winc_layout::editor_content_height(rows, list.h, lh) + self.log_list_top();
         ((scroll * f64::from(lh)) as f32, content)
     }
 

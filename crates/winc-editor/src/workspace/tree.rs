@@ -183,6 +183,8 @@ pub struct Workspace {
     filter: String,
     /// 过滤时为展示匹配项临时展开的目录，不计入 `expanded`；不过滤时为空。
     revealed: HashSet<PathBuf>,
+    /// 当前筛选词下手动指定的目录展开状态，不改动普通文件树的展开状态。
+    filter_folds: HashMap<PathBuf, bool>,
 }
 
 /// 尚未读取的目录：拍平时遇到的记入 `wanted`，交给后台读取后移入 `requested`，读好后移除。
@@ -216,12 +218,6 @@ pub const EXPAND_DIRS: usize = 1000;
 
 /// 递归展开最多查看的目录项数（个，取自调参）：放着大量文件的目录不拖慢界面。
 const EXPAND_ENTRIES: usize = 50_000;
-
-/// 返回 WSL 发行版 `place` 中名为 `name` 的目录显示的名称：发行版的根目录显示为 `/`。
-fn in_distro(name: &str, place: &crate::wsl::Location) -> String {
-    let name = if place.path == "/" { "/" } else { name };
-    format!("{name} [WSL: {}]", place.distro)
-}
 
 impl Workspace {
     /// 打开目录作为工作区，只读取顶层，返回就绪的文件树。
@@ -257,15 +253,12 @@ impl Workspace {
             || root.display().to_string(),
             |n| n.to_string_lossy().into_owned(),
         );
-        // 远端主机上和 WSL 发行版中的目录在名称后标出所在的位置：标题栏和状态栏上可以看出
-        // 不是本机的目录。
+        // 远端主机（含 SSH、WSL、Docker）上的目录在名称后标出所在的位置：标题栏和状态栏上
+        // 可以看出不是本机的目录。
         let name = match winc_backend::locate(&root) {
-            None => match crate::wsl::locate_here(&root) {
-                Some(place) => in_distro(&name, &place),
-                None => name,
-            },
-            Some(at) if at.path == b"/" => format!("/ [SSH: {}]", at.target.as_str()),
-            Some(at) => format!("{name} [SSH: {}]", at.target.as_str()),
+            None => name,
+            Some(at) if at.path == b"/" => format!("/ [{}]", at.target.badge()),
+            Some(at) => format!("{name} [{}]", at.target.badge()),
         };
 
         let mut workspace = Workspace {
@@ -292,6 +285,7 @@ impl Workspace {
             rows: Vec::new(),
             filter: String::new(),
             revealed: HashSet::new(),
+            filter_folds: HashMap::new(),
         };
         workspace.rebuild();
         Ok(workspace)
@@ -310,6 +304,7 @@ impl Workspace {
     pub fn set_filter(&mut self, text: &str) {
         let text = text.to_lowercase();
         if self.filter != text {
+            self.filter_folds.clear();
             if text.is_empty() {
                 self.revealed.clear();
             }
@@ -428,9 +423,8 @@ impl Workspace {
 
         let path = entry.path.clone();
 
-        // 过滤时临时展开的目录收起即可，原有的展开状态一并去掉。
-        if self.revealed.remove(&path) {
-            self.expanded.remove(&path);
+        if !self.filter.is_empty() {
+            self.filter_folds.insert(path, !entry.expanded);
         } else if !self.expanded.remove(&path) {
             self.expand_chain(path);
         }
@@ -465,9 +459,22 @@ impl Workspace {
         let Some(entry) = self.rows.get(index).filter(|e| e.kind == EntryKind::Dir) else {
             return;
         };
-        let path = entry.path.clone();
-        self.expanded.retain(|p| !p.starts_with(&path));
+        if self.filter.is_empty() {
+            self.expanded.retain(|p| !p.starts_with(&entry.path));
+        } else {
+            self.collapse_filtered(index..entry.end);
+        }
         self.rebuild();
+    }
+
+    /// 仅收起过滤结果中的目录，保留过滤前的展开状态。
+    fn collapse_filtered(&mut self, range: std::ops::Range<usize>) {
+        self.filter_folds.extend(
+            self.rows[range]
+                .iter()
+                .filter(|row| row.expanded)
+                .map(|row| (row.path.clone(), false)),
+        );
     }
 
     /// 展开目录 `path`；合并显示时，连同它下面连续的单子目录一起展开，一次就能看到最下一级的内容。
@@ -497,6 +504,8 @@ impl Workspace {
             return;
         };
         // 文件夹自己的一行收起着时先展开。
+        self.filter_folds
+            .retain(|dir, open| *open || !path.starts_with(dir));
         self.expanded.insert(folder.clone());
         let mut current = folder;
 
@@ -549,13 +558,13 @@ impl Workspace {
 
     /// 折叠全部目录；单目录工作区保留根目录展开，多目录工作区连同顶层目录一并折叠。
     pub fn collapse_all(&mut self) {
-        if self.extra.is_empty() {
+        if !self.filter.is_empty() {
+            self.collapse_filtered(0..self.rows.len());
+        } else if self.extra.is_empty() {
             let root = &self.root;
             self.expanded.retain(|p| p == root);
-            self.revealed.retain(|p| p == root);
         } else {
             self.expanded.clear();
-            self.revealed.clear();
         }
         self.rebuild();
     }
@@ -791,7 +800,7 @@ impl Workspace {
     /// 名称无效时返回 `InvalidInput`，目标已被其他项占用时返回 `AlreadyExists`。
     pub fn rename(&mut self, path: &Path, name: &str) -> io::Result<PathBuf> {
         self.refuse_folder(path)?;
-        let target = rename_at(self.folder_or_root(path), path, name)?;
+        let target = rename_at(self.folder_or_root(path), path, name)?.path;
         if target != path {
             self.relocated(path, &target);
         }
@@ -808,7 +817,7 @@ impl Workspace {
     /// `AlreadyExists`。
     pub fn move_into(&mut self, path: &Path, dir: &Path) -> io::Result<PathBuf> {
         self.refuse_folder(path)?;
-        let target = move_at(self.folder_or_root(dir), path, dir)?;
+        let target = move_at(self.folder_or_root(dir), path, dir)?.path;
         if target != path {
             self.relocated(path, &target);
         }
@@ -867,12 +876,19 @@ impl Workspace {
                 (children, self.compact)
             }
         };
-        let revealed = (!self.revealed.is_empty())
-            .then(|| self.expanded.union(&self.revealed).cloned().collect());
+        // 索引已确认这些目录下有匹配项，收起时可以跳过整棵子树。
+        // 仅在已展开部分找到的匹配项仍由 filtered 判断，避免遗漏未被索引的路径。
+        let expanded = |path: &Path| {
+            if self.revealed.contains(path) {
+                self.filter_folds.get(path) != Some(&false)
+            } else {
+                self.expanded.contains(path) || self.filter_folds.contains_key(path)
+            }
+        };
         flatten(
             &mut self.children,
             &mut self.missing,
-            revealed.as_ref().unwrap_or(&self.expanded),
+            &expanded,
             self.listing,
             (self.compact, top.1),
             top.0,
@@ -881,7 +897,7 @@ impl Workspace {
         );
         self.rows = match self.filter.as_str() {
             "" => rows,
-            text => filtered(rows, text),
+            text => filtered(rows, text, &self.filter_folds),
         };
         self.selected = selected.as_ref().and_then(|path| {
             self.rows.iter().rposition(|e| {
@@ -903,10 +919,13 @@ impl Workspace {
 
 /// 返回 `rows` 中名字含有 `text`（小写）的行和它们的上级目录，各行的 `parent`、`end` 改为过滤后
 /// 的下标。
-fn filtered(rows: Vec<Entry>, text: &str) -> Vec<Entry> {
+fn filtered(rows: Vec<Entry>, text: &str, folds: &HashMap<PathBuf, bool>) -> Vec<Entry> {
     let mut kept = vec![false; rows.len()];
     for (i, row) in rows.iter().enumerate() {
-        if kept[i] || !row.label().to_lowercase().contains(text) {
+        // 拍平时跳过了已知有匹配项的子树，保留收起的目录及其上级目录。
+        let folded =
+            row.kind == EntryKind::Dir && !row.expanded && folds.get(&row.path) == Some(&false);
+        if !folded && !row.label().to_lowercase().contains(text) {
             continue;
         }
         let mut at = Some(i);
@@ -917,9 +936,15 @@ fn filtered(rows: Vec<Entry>, text: &str) -> Vec<Entry> {
     }
     let mut moved = vec![0; rows.len()];
     let mut out: Vec<Entry> = Vec::new();
+    let mut hidden_until = 0;
     for (i, mut row) in rows.into_iter().enumerate() {
-        if !kept[i] {
+        if i < hidden_until || !kept[i] {
             continue;
+        }
+        // 先按匹配项保留上级目录，再跳过收起目录的子行，目录本身仍可再次展开。
+        if row.expanded && folds.get(&row.path) == Some(&false) {
+            hidden_until = row.end;
+            row.expanded = false;
         }
         moved[i] = out.len();
         // 上级目录总在前面且一并保留，已有新的下标。
@@ -994,7 +1019,7 @@ fn sole_folder(children: &[DirEntry]) -> Option<&DirEntry> {
 fn flatten(
     cache: &mut HashMap<PathBuf, Rc<[DirEntry]>>,
     missing: &mut Missing,
-    expanded: &HashSet<PathBuf>,
+    expanded: &impl Fn(&Path) -> bool,
     listing: Listing,
     (compact, merge): (bool, bool),
     children: Rc<[DirEntry]>,
@@ -1006,8 +1031,7 @@ fn flatten(
     for index in 0..children.len() {
         let (mut siblings, mut at) = (Rc::clone(&children), index);
         let mut chain = vec![];
-        while merge && siblings[at].kind == EntryKind::Dir && expanded.contains(&siblings[at].path)
-        {
+        while merge && siblings[at].kind == EntryKind::Dir && expanded(&siblings[at].path) {
             let inner = cached_children(cache, missing, &siblings[at].path, listing);
             if sole_folder(&inner).is_none() {
                 break;
@@ -1021,7 +1045,7 @@ fn flatten(
             chain.push(tail.clone());
             Rc::from(chain)
         });
-        let open = kind == EntryKind::Dir && expanded.contains(&tail);
+        let open = kind == EntryKind::Dir && expanded(&tail);
         let row = rows.len();
         rows.push(Entry {
             siblings,
@@ -1132,7 +1156,12 @@ fn below(base: &Path, path: &Path) -> Option<usize> {
 /// # Errors
 ///
 /// 同 [`Workspace::rename`]。
-pub fn rename_at(root: &Path, path: &Path, name: &str) -> io::Result<PathBuf> {
+pub fn rename_at(
+    root: &Path,
+    path: &Path,
+    name: &str,
+) -> io::Result<winc_backend::fs::Destination> {
+    use winc_backend::fs::Destination;
     let name = name.trim();
     let invalid = name.is_empty() || name == "." || name == ".." || name.contains('/');
 
@@ -1159,7 +1188,7 @@ pub fn rename_at(root: &Path, path: &Path, name: &str) -> io::Result<PathBuf> {
         ));
     }
     if target == path {
-        return Ok(target);
+        return Ok(Destination::unchanged(target));
     }
 
     let case_only = occupied(&target) && same_entry(path, &target);
@@ -1170,12 +1199,12 @@ pub fn rename_at(root: &Path, path: &Path, name: &str) -> io::Result<PathBuf> {
         ));
     }
 
+    let resolve = crate::document::lsp::followed_under(path);
     if case_only {
-        rename_case(path, &target)?;
+        rename_case(path, target, resolve)
     } else {
-        winc_backend::fs::rename(path, &target)?;
+        Destination::rename(path, target, resolve)
     }
-    Ok(target)
 }
 
 /// 把 `path` 移动到工作区 `root` 里的目录 `dir` 中，名字不变，返回新路径；规则见
@@ -1187,7 +1216,7 @@ pub fn rename_at(root: &Path, path: &Path, name: &str) -> io::Result<PathBuf> {
 /// # Errors
 ///
 /// 同 [`Workspace::move_into`]。
-pub fn move_at(root: &Path, path: &Path, dir: &Path) -> io::Result<PathBuf> {
+pub fn move_at(root: &Path, path: &Path, dir: &Path) -> io::Result<winc_backend::fs::Destination> {
     let invalid = |reason| Err(io::Error::new(io::ErrorKind::InvalidInput, reason));
     if path == root || !dir.starts_with(root) {
         return invalid(t!("workspace-tree-cannot-move"));
@@ -1201,7 +1230,7 @@ pub fn move_at(root: &Path, path: &Path, dir: &Path) -> io::Result<PathBuf> {
 
     let target = dir.join(name);
     if target == path {
-        return Ok(target);
+        return Ok(winc_backend::fs::Destination::unchanged(target));
     }
     if occupied(&target) {
         let dir_name = dir.file_name().unwrap_or(dir.as_os_str()).to_string_lossy();
@@ -1209,26 +1238,28 @@ pub fn move_at(root: &Path, path: &Path, dir: &Path) -> io::Result<PathBuf> {
         return Err(io::Error::new(io::ErrorKind::AlreadyExists, message));
     }
 
-    winc_backend::fs::rename(path, &target)?;
-    Ok(target)
+    let resolve = crate::document::lsp::followed_under(path);
+    winc_backend::fs::Destination::rename(path, target, resolve)
 }
 
 /// 只改大小写的改名：先改成同一目录下的临时名字，再改成 `target`。
 ///
 /// 不区分大小写的文件系统上，有的环境（部分网络位置、Wine）把只改大小写的改名当作改成自己，
 /// 名字不变也不报错。临时名字换不成 `target` 时改回原来的名字。
-fn rename_case(path: &Path, target: &Path) -> io::Result<()> {
+fn rename_case(
+    path: &Path,
+    target: PathBuf,
+    resolve: bool,
+) -> io::Result<winc_backend::fs::Destination> {
     let name = path
         .file_name()
         .map(|n| n.to_string_lossy())
         .unwrap_or_default();
     let temp = path.with_file_name(format!(".{name}.{}.rename", std::process::id()));
     winc_backend::fs::rename(path, &temp)?;
-    if let Err(e) = winc_backend::fs::rename(&temp, target) {
+    winc_backend::fs::Destination::rename(&temp, target, resolve).inspect_err(|_| {
         let _ = winc_backend::fs::rename(&temp, path);
-        return Err(e);
-    }
-    Ok(())
+    })
 }
 
 /// 是否 `path` 上已有任何条目。

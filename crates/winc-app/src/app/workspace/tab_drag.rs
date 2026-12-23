@@ -12,6 +12,7 @@
 use std::time::Instant;
 
 use super::*;
+use crate::app::plugins::sidebar_pages::PageTabIcon;
 use crate::app::workspace::files::TabGhost;
 
 /// 判定为拖动的移动距离（逻辑像素）：按下后移动不足此距离时仍视为单击。
@@ -485,15 +486,23 @@ impl App {
         let slot =
             |widths: &[f32], i: usize| -> f32 { widths[..i].iter().map(|w| w + TAB_GAP).sum() };
         let name = doc.name().into_owned();
-        let icon = doc
-            .diff
-            .as_deref()
-            .and_then(|v| v.disk_path())
-            .and_then(|p| p.file_name())
-            .map_or_else(
-                || name.split(" · ").next().unwrap_or(&name).to_owned(),
-                |n| n.to_string_lossy().into_owned(),
-            );
+        let (icon, page) = if crate::app::plugins::page_input::is_page(doc) {
+            match self.page_tab_icon(doc) {
+                PageTabIcon::File(file) => (file.to_owned(), None),
+                PageTabIcon::Symbol(symbol) => (String::new(), Some(symbol)),
+            }
+        } else {
+            let icon = doc
+                .diff
+                .as_deref()
+                .and_then(|v| v.disk_path())
+                .and_then(|p| p.file_name())
+                .map_or_else(
+                    || name.split(" · ").next().unwrap_or(&name).to_owned(),
+                    |n| n.to_string_lossy().into_owned(),
+                );
+            (icon, None)
+        };
         self.tabs.closing.push(TabGhost {
             left: slot(&widths, index),
             width: widths[index],
@@ -501,6 +510,7 @@ impl App {
             icon,
             log: doc.log.is_some(),
             terminal: doc.terminal,
+            page,
             active: self.editor.active == Some(index),
             fade,
             clock,

@@ -29,7 +29,9 @@ impl App {
             return;
         };
 
-        if self.reading_stdin(id) {
+        if self.editable_page(id) {
+            self.save_page(id, None, None);
+        } else if self.reading_stdin(id) {
             self.pick(Pick::SaveAs(id));
         } else if doc.title.is_some() {
             // 格式化工具的输出标签只用于查看，不可保存。
@@ -62,5 +64,263 @@ impl App {
         } else {
             self.write_document_with(id, None, false, true);
         }
+    }
+
+    /// 返回是否保存成功：保存标签 `id`（给出 `to` 时另存为到该路径），并在状态栏提示结果。
+    ///
+    /// 另存为会产生新文件，文件树和 `⌘P` 的文件表随之更新。
+    pub(in crate::app) fn save_document(&mut self, id: DocumentId, to: Option<PathBuf>) -> bool {
+        self.write_document(id, to, false)
+    }
+
+    /// 返回是否保存成功；行为与 [`App::save_document`] 相同，但 `quiet` 为 `true` 时保存成功
+    /// 不提示。
+    pub(in crate::app) fn write_document(
+        &mut self,
+        id: DocumentId,
+        to: Option<PathBuf>,
+        quiet: bool,
+    ) -> bool {
+        self.write_document_with(id, to, quiet, false)
+    }
+
+    /// 返回是否保存成功；行为与 [`App::write_document`] 相同，但 `background` 为 `true` 时在后台
+    /// 写出（见 `background_save.rs`），返回值表示是否已经开始写，保存结果在完成后再提示。
+    ///
+    /// 只有 `⌘S` 和自动保存使用后台写出：其他保存随后要关闭、提交，必须等写完。
+    pub(in crate::app) fn write_document_with(
+        &mut self,
+        id: DocumentId,
+        to: Option<PathBuf>,
+        quiet: bool,
+        background: bool,
+    ) -> bool {
+        self.write_document_as(id, to, quiet, background, false)
+    }
+
+    /// 同 [`Self::write_document_with`]；`as_is` 为真时不做保存前的整理（见
+    /// `Document::tidy_for_save`），原样写出。
+    fn write_document_as(
+        &mut self,
+        id: DocumentId,
+        to: Option<PathBuf>,
+        quiet: bool,
+        background: bool,
+        as_is: bool,
+    ) -> bool {
+        // 就地重命名尚未结束：文本中是临时修改，结束时撤回或由服务器的编辑替换。
+        if self.editor.document(id).is_some_and(|d| d.in_provisional()) {
+            if !quiet {
+                self.flash(t!("lsp-renaming"));
+            }
+            return false;
+        }
+        // 后台还在存上一次：需要在后台再存的，等这次存完再存一次；需要马上存的，先等这次保存完成，
+        // 两次写入不会先后颠倒。
+        if self.saving(id) {
+            // 排队再存的一次按普通保存整理：原样写出的不排队，等这次存完马上写。
+            if background && to.is_none() && !as_is {
+                self.disk.saves.again.insert(id, quiet);
+                return true;
+            }
+            self.wait_for_save(id);
+        }
+        // 另存为到已在其他标签中打开的文件时，两个标签对应同一个文件，但内容各自独立，
+        // 先保存哪一个都会覆盖另一个的内容。因此对方有未保存的修改时不保存；对方没有修改时
+        // 关闭对方的标签，内容以本次保存的为准。
+        let to = to.map(|path| self.editor.document_path(&path));
+        let other = to.as_ref().and_then(|path| {
+            self.editor
+                .documents
+                .iter()
+                .find(|d| d.id != id && d.path.as_ref() == Some(path))
+                .map(|d| (d.id, d.is_dirty()))
+        });
+        if let Some((_, true)) = other {
+            let name = to
+                .as_deref()
+                .map(winc_editor::display_name)
+                .unwrap_or_default();
+            self.notify(
+                NoticeKind::Error,
+                t!("workspace-save-as-dirty-elsewhere", name = name),
+            );
+            return false;
+        }
+
+        let Some(doc) = self.editor.document(id) else {
+            return false;
+        };
+        let target = to.as_deref().or(doc.path.as_deref());
+        let user_config = target.is_some_and(|path| self.is_user_config(path));
+        if user_config && !self.check_user_config_encoding(doc.encoding) {
+            return false;
+        }
+        let Some(doc) = self.editor.document_mut(id) else {
+            return false;
+        };
+        let saved_as = to.is_some();
+        // 所有保存都经过这里：磁盘上的文件已被其他程序修改、用户还没选择保留哪一边时不写，
+        // 切到该标签，由冲突卡片决定。关闭时选「保存」、保存时格式化期间才发现冲突，都在这里拦下。
+        if !saved_as && doc.check_overwrite() {
+            let name = doc.name().into_owned();
+            if let Some(index) = self.editor.index_of(id) {
+                self.activate_tab(index);
+            }
+            self.notify(
+                NoticeKind::Error,
+                t!("workspace-save-conflict", name = name),
+            );
+            return false;
+        }
+        // 项目配置（`.winc/config.json`）写了的以它为准，其次是用户设置；原样写出时不整理。
+        let defaults = (!as_is).then(|| {
+            let project = self.project_format();
+            let pick = |get: fn(&winc_config::Config) -> Option<bool>| {
+                project.as_ref().and_then(get).or(get(&self.config)) == Some(true)
+            };
+            winc_editor::editorconfig::SaveDefaults {
+                trim_trailing_whitespace: pick(|c| c.files_trim_trailing_whitespace),
+                insert_final_newline: pick(|c| c.files_insert_final_newline),
+            }
+        });
+        let Some(doc) = self.editor.document_mut(id) else {
+            return false;
+        };
+        if let Some(defaults) = defaults {
+            doc.tidy_for_save(to.as_deref(), quiet, defaults);
+        }
+        // 远端主机上的文档总是由后台线程写出：界面线程不发出远端的请求。必须等写完的保存在此
+        // 等待后台完成。
+        let remote = doc.path.as_deref().is_some_and(winc_backend::is_remote);
+        // 影响这个文档的改名、移动或删除尚未完成：文档的路径可能即将改变，文件可能正被删除，后台
+        // 保存推迟到它完成之后。
+        let affected = (self.editor.document(id))
+            .and_then(|doc| doc.path.as_deref())
+            .is_some_and(|path| self.file_work_affects(path));
+        if background && to.is_none() && affected {
+            if !self
+                .disk
+                .file_work
+                .deferred
+                .iter()
+                .any(|(known, _)| *known == id)
+            {
+                self.disk.file_work.deferred.push((id, quiet));
+            }
+            return true;
+        }
+        let Some(doc) = self.editor.document_mut(id) else {
+            return false;
+        };
+        if (background || remote) && to.is_none() {
+            match doc.begin_save() {
+                Ok(Some(mut job)) => {
+                    if user_config {
+                        job.require_private_permissions();
+                    }
+                    self.save_in_background(id, job, quiet);
+                    if background {
+                        return true;
+                    }
+                    self.wait_for_save(id);
+                    return (self.editor.document(id)).is_some_and(|doc| !doc.is_dirty());
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    let name = doc.name().into_owned();
+                    self.notify(
+                        NoticeKind::Error,
+                        t!("workspace-save-failed", name = name, error = e.to_string()),
+                    );
+                    return false;
+                }
+            }
+        }
+        let old_path = saved_as.then(|| doc.path.clone()).flatten();
+        let result = if user_config {
+            doc.save_private(to)
+        } else {
+            match to {
+                Some(path) => doc.save_as(path),
+                None => doc.save(),
+            }
+        };
+        let name = doc.name().into_owned();
+
+        match result {
+            Ok(()) => {
+                if !quiet {
+                    self.flash(t!("workspace-saved", name = name));
+                }
+                if let Some(old) = old_path.as_deref()
+                    && self.editor.document(id).and_then(|d| d.path.as_deref()) != Some(old)
+                {
+                    self.clear_session_breakpoints(old);
+                }
+                self.document_written(id, saved_as, other.map(|(id, _)| id));
+                true
+            }
+            // 另存为的新位置不以管理员身份重试：那是用户刚选的地方，可以换一个。
+            Err(e) if saved_as => {
+                self.notify(
+                    NoticeKind::Error,
+                    t!("workspace-save-failed", name = name, error = e.to_string()),
+                );
+                false
+            }
+            Err(e) => {
+                self.save_failed(id, &name, &e);
+                false
+            }
+        }
+    }
+
+    /// 同步保存和插件事务写入成功后，统一通知文档订阅者和工作区。
+    pub(in crate::app) fn document_written(
+        &mut self,
+        id: DocumentId,
+        saved_as: bool,
+        other: Option<DocumentId>,
+    ) {
+        let Some(revision) = self.editor.document(id).map(|d| d.revision) else {
+            return;
+        };
+        self.blame_saved(id);
+        self.git_document_saved(id);
+        self.latex_saved(id);
+        let lost_origin = saved_as && self.forget_saved_lsp_origin(id);
+        self.lsp_saved(id);
+        self.code_document_saved(id, revision, None);
+        self.run_file_saved(id);
+        self.send_breakpoints(id);
+        self.exclude_file_saved(id);
+        if let Some(snapshot) = self.config_snapshot(id) {
+            self.config_checked(id, snapshot.check(), true)
+        }
+        self.snippet_file_saved(id);
+        self.theme_file_saved(id);
+        if saved_as {
+            if let Some(other) = other {
+                self.close_documents(&[other]);
+            }
+            if lost_origin {
+                self.lsp_opened(id);
+            }
+            let path = self.editor.document(id).and_then(|d| d.path.clone());
+            if let (Some(ws), Some(path)) = (&mut self.editor.workspace, &path) {
+                ws.refresh_paths(std::slice::from_ref(path));
+            }
+            self.picker_touched(path.into_iter().collect());
+        } else if let Some(path) = self.editor.document(id).and_then(|d| d.path.clone())
+            && self
+                .editor
+                .workspace
+                .as_ref()
+                .is_some_and(|ws| ws.listing().metadata())
+        {
+            self.rescan_tree_paths(std::slice::from_ref(&path));
+        }
+        self.run_plugins_after_save(id);
     }
 }

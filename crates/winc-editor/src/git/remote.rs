@@ -132,18 +132,25 @@ fn phase_percent(part: &str) -> Option<(&str, u32)> {
     Some((digits.trim_end(), percent))
 }
 
-/// 解析 `git remote -v` 的输出，每个远程只取获取地址。
-fn parse_remotes(text: &str) -> Vec<Remote> {
-    text.lines()
-        .filter_map(|line| {
-            let (name, rest) = line.split_once('\t')?;
-            let url = rest.strip_suffix(" (fetch)")?;
-            Some(Remote {
+/// 同时保留全部远程名和有获取地址的条目。只配了推送地址的远程仍可用于发布。
+fn parse_remotes(text: &str) -> (Vec<String>, Vec<Remote>) {
+    let mut names = Vec::new();
+    let mut remotes = Vec::new();
+    for line in text.lines() {
+        let Some((name, rest)) = line.split_once('\t') else {
+            continue;
+        };
+        if names.last().is_none_or(|last| last != name) {
+            names.push(name.to_owned());
+        }
+        if let Some(url) = rest.strip_suffix(" (fetch)") {
+            remotes.push(Remote {
                 name: name.to_owned(),
                 url: url.to_owned(),
-            })
-        })
-        .collect()
+            });
+        }
+    }
+    (names, remotes)
 }
 
 /// 返回克隆插件仓库使用的命令行参数。
@@ -344,7 +351,7 @@ impl Git {
         } else {
             plugin_clone_args(url, dir)
         };
-        let git = self.clone().with_askpass(None);
+        let git = self.clone().for_plugin();
         git.run_clone(
             parent,
             dir,
@@ -385,7 +392,7 @@ impl Git {
         if !self.local || !locate::runs_here(dir) {
             return Err(Unavailable::NotInstalled.to_string());
         }
-        let git = self.clone().with_askpass(None);
+        let git = self.clone().for_plugin();
         let mut command = git.command(dir);
         crate::proxy::apply(&mut command);
         command.args(plugin_head_args(url));
@@ -459,7 +466,7 @@ impl Git {
         if !self.local || !locate::runs_here(parent) {
             return Err(Unavailable::NotInstalled.to_string());
         }
-        let git = self.clone().with_askpass(None);
+        let git = self.clone().for_plugin();
         let args = plugin_tree_args(url, dir, allow_file);
         let control = Control {
             cancel: cancel.clone(),
@@ -531,7 +538,11 @@ impl Git {
     /// # Errors
     ///
     /// `git` 运行失败或超时时返回原因。
-    pub fn remote_list(&self, root: &Path, cancel: &Cancel) -> Result<Vec<Remote>, String> {
+    pub(super) fn remote_list(
+        &self,
+        root: &Path,
+        cancel: &Cancel,
+    ) -> Result<(Vec<String>, Vec<Remote>), String> {
         let mut command = self.command(root);
         command.args(["remote", "--verbose"]);
         let stdout = self.run(&mut command, STATUS_TIMEOUT, cancel)?;

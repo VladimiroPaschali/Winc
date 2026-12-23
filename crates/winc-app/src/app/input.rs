@@ -12,6 +12,17 @@ pub(super) mod palette;
 pub(super) mod tap;
 pub(super) mod touch;
 
+/// 触摸手势、组合键与连按修饰键的输入状态。
+#[derive(Default)]
+pub(crate) struct InputState {
+    /// 当前的触摸接触点与正在识别的触摸手势。
+    pub(in crate::app) touch: touch::TouchState,
+    /// 两段组合键（如 `⌘K ⌘S`）的第一段，正在等待第二段。
+    pub(crate) pending_chord: Option<keyboard::PendingChord>,
+    /// 单按修饰键的状态，用于连按两下修饰键的快捷键。
+    pub(crate) taps: tap::Taps,
+}
+
 /// 鼠标与修饰键的状态：位置、悬停与拖动的目标、按下时所在的控件。
 pub(crate) struct Pointer {
     /// 鼠标悬停的目标。
@@ -43,9 +54,8 @@ pub(crate) struct Pointer {
     /// 在按下时就关闭或最小化窗口，松开事件会落到下层窗口：下层窗口的标题栏按钮如果正好在
     /// 这个位置（这类按钮通常在松开时触发），就会被误触发。
     pub(in crate::app) control_pressed: Option<WindowControl>,
-    /// 左键按在一个按钮上时按下的位置；按钮的操作留到松开时执行，松开时鼠标仍在同一个按钮上
-    /// 才执行，按住后移出按钮再松开则取消。
-    pub(in crate::app) deferred_press: Option<(f32, f32)>,
+    /// 左键按下时的目标，松开时仍是原目标才执行。
+    pub(in crate::app) deferred_press: Option<mouse::DeferredPress>,
     /// 按下左键时指针所在的插件行按钮。
     pub(crate) settings_plugin_pressed: Option<SettingsPart>,
     /// 当前的鼠标指针形状。
@@ -88,6 +98,8 @@ pub(crate) struct Overlays {
     pub context_menu: Option<ContextMenu>,
     /// 系统菜单打开期间，点开该菜单的按钮绘制为按下状态。
     pub menu_button: Option<MenuButton>,
+    /// 下一个菜单要在其上方展开时，菜单外框下沿的纵坐标（逻辑像素），弹出菜单时取走。
+    pub(crate) menu_above: Option<f32>,
     /// 正在等待或跟踪中的 macOS 系统菜单序号；未打开时为 `None`。
     #[cfg(target_os = "macos")]
     pub native_menu: Option<u64>,
@@ -98,6 +110,8 @@ pub(crate) struct Overlays {
     pub tooltip: animation::Tooltip,
     /// 颜色装饰器的交互式取色器浮窗；未打开时为 `None`。
     pub(crate) color_picker: Option<super::editor::color_picker::ColorPicker>,
+    /// 项目图标选择对话框；未打开时为 `None`。
+    pub(crate) project_icon_dialog: Option<super::workspace::project_icon::ProjectIconDialog>,
     /// 本帧编辑区绘制的所有颜色色块命中矩形，供点击与悬停检测。
     pub(crate) swatch_hits: std::cell::RefCell<Vec<super::editor::color_picker::SwatchHit>>,
 }
@@ -105,11 +119,13 @@ pub(crate) struct Overlays {
 impl Overlays {
     /// 是否打开了任一模态表单对话框。
     pub(in crate::app) fn has_dialog(&self) -> bool {
-        self.form_dialog.is_some() || self.plugin_input.is_some()
+        self.form_dialog.is_some()
+            || self.plugin_input.is_some()
+            || self.project_icon_dialog.is_some()
     }
 
     /// 是否有尚未关闭的 macOS 系统菜单。
-    pub(in crate::app) fn has_native_menu(&self) -> bool {
+    pub(crate) fn has_native_menu(&self) -> bool {
         #[cfg(target_os = "macos")]
         {
             self.native_menu.is_some()

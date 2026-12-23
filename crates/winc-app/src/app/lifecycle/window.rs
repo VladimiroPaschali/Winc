@@ -43,11 +43,12 @@ impl App {
 
     /// 处理光标离开窗口：清除悬停状态，并解除标签宽度的锁定。
     pub(crate) fn cursor_left(&mut self) {
+        self.leave_commit_drag();
         self.pointer.cursor_inside = false;
         if self.settings.hover.take().is_some() {
             self.request_redraw();
         }
-        self.dismiss_lsp_hover();
+        self.dismiss_pointer_hover();
         self.overlays.tooltip.lsp_dismissed = false;
         if self.tabs.width_lock.take().is_some() || self.preview.markdown.drag.clear_hover() {
             self.request_redraw();
@@ -112,6 +113,8 @@ impl App {
             return;
         }
         if let Some(window) = &self.window.handle {
+            #[cfg(all(unix, not(target_os = "macos")))]
+            crate::x11::xim::close(window);
             window.set_visible(false);
         }
     }
@@ -135,6 +138,16 @@ impl App {
     /// 打开 `targets` 里的文件（目录跳过：已经是本窗口的目录），`文件:行:列` 跳到该位置，再把
     /// 窗口切到前台。
     pub(crate) fn open_files(&mut self, targets: &[crate::cli::Target]) {
+        self.open_files_for_caller(targets, None);
+    }
+
+    /// 转交的 `--wait` 请求按实际打开的标签等待，同一文件可能同时有文本标签和插件页面。
+    pub(crate) fn open_files_for_caller(
+        &mut self,
+        targets: &[crate::cli::Target],
+        answer: Option<std::sync::mpsc::Sender<bool>>,
+    ) {
+        let mut ids = Vec::new();
         if self.window.hidden && !self.store.problems.is_empty() {
             self.refresh_config_notice(true);
         }
@@ -147,11 +160,15 @@ impl App {
                 self.open_folder(&target.path);
                 continue;
             }
-            self.open_path_or_new(&target.path);
-            self.note_opened_file(&target.path);
-            if let Some(pos) = target.pos {
-                self.jump_to_target(pos);
+            self.open_path_or_new(&target.path, target.pos);
+            if answer.is_some()
+                && let Some(doc) = self.editor.active()
+            {
+                ids.push(doc.id);
             }
+        }
+        if let Some(answer) = answer {
+            self.wait_for_tabs(ids, answer);
         }
         self.raise();
     }
@@ -167,8 +184,13 @@ impl App {
     /// 最小化时暂停显示链接：Windows 上显示链接仍随合成器的刷新回调，最小化期间不绘制，没有
     /// 一帧会将其暂停。
     pub(super) fn note_minimized(&mut self) -> bool {
-        let size = (self.window.handle.as_ref()).map(|window| window.inner_size());
-        self.window.minimized = size.is_some_and(|size| size.width == 0 || size.height == 0);
+        // Windows 上最小化的窗口内容区可能不为 0，按系统报告的状态判断。
+        self.window.minimized = self.window.handle.as_ref().is_some_and(|window| {
+            let size = window.inner_size();
+            size.width == 0
+                || size.height == 0
+                || (cfg!(windows) && window.is_minimized() == Some(true))
+        });
         #[cfg(any(target_os = "macos", windows))]
         if self.window.minimized
             && let Some(link) = &mut self.frame.display_link
@@ -327,6 +349,14 @@ impl App {
         }
     }
 
+    /// 窗口是否最大化。
+    pub(crate) fn is_maximized(&self) -> bool {
+        self.window
+            .handle
+            .as_ref()
+            .is_some_and(|window| window.is_maximized())
+    }
+
     /// 窗口是否处于全屏；隐藏的窗口不算。
     pub(crate) fn is_fullscreen(&self) -> bool {
         self.window.fullscreen && !self.window.hidden
@@ -421,6 +451,7 @@ impl App {
             return;
         }
         self.window.hidden = false;
+        self.code_subscriptions();
         #[cfg(target_os = "macos")]
         {
             self.window.hide_after_fullscreen = false;
@@ -552,7 +583,14 @@ impl App {
     /// 返回是否画成。
     pub(in crate::app) fn draw_scrolled(&mut self, renderer: &mut FrameRenderer) -> bool {
         let scrolled = self.begin_scroll_frame();
+        let damage = std::mem::replace(
+            &mut self.frame.incremental.damage,
+            super::damage::FrameDamage::Full,
+        );
+        self.frame.incremental.partial = self.begin_frame_damage(renderer, damage);
+        self.prepare_background_hover();
         let drawn = renderer.draw(|frame| view::draw(self, frame));
+        self.end_frame_damage();
         self.end_scroll_frame(scrolled);
         drawn
     }
@@ -592,6 +630,12 @@ impl App {
         }
     }
 
+    /// 测量结束后退出：按已同意退出处理当前的修改，退出时不再询问保存。
+    fn finish_bench(&mut self) {
+        self.closing.approved = self.unsaved_on_quit();
+        self.closing.quit_requested = true;
+    }
+
     /// 绘制一帧并提交。
     ///
     /// 窗口看不见时跳过绘制；当前标签还在后台读取时保留上一帧；绘制后重新判断悬停目标，
@@ -623,12 +667,6 @@ impl App {
         };
         let started = Instant::now();
         self.declare_base(&mut renderer);
-        // Wayland 上随本帧向合成器请求帧回调：之后的重画在合成器发出帧回调后进行，动画跟随
-        // 合成器的刷新，而不是计时器。本帧在 `renderer.draw` 中绘制并提交，因此在调用它之前请求。
-        #[cfg(all(unix, not(target_os = "macos")))]
-        if let Some(window) = &self.window.handle {
-            window.pre_present_notify();
-        }
         let drawn = self.draw_scrolled(&mut renderer);
         let elapsed = started.elapsed();
         self.frame.renderer = Some(renderer);
@@ -690,7 +728,7 @@ impl App {
         match next {
             Next::Continue => {}
             // 应用层看到以后结束事件循环（测量时只有一个窗口）。
-            Next::Exit => self.closing.quit_requested = true,
+            Next::Exit => self.finish_bench(),
             // 当前显示 Markdown 预览时滚动预览，到达末尾后回到开头。
             Next::Scroll if self.preview.markdown.area.h > 0.0 => {
                 let before = self.preview.markdown.scroll();
@@ -774,11 +812,11 @@ impl App {
         let searching = self.bars.find.open || self.bars.find.pending_jump.is_some();
         let done = !self.caches.highlight_pending && (!searching || self.bars.search.is_complete());
         if self.frame.bench.on_progress(done) {
-            self.closing.quit_requested = true;
+            self.finish_bench();
         }
         let scroll = self.editor.active().map_or(0.0, |doc| doc.scroll_line);
         if self.frame.bench.on_wheel_frame(scroll) {
-            self.closing.quit_requested = true;
+            self.finish_bench();
         }
     }
 
@@ -856,6 +894,8 @@ pub struct WindowState {
     pub(crate) frame: Option<winc_config::WindowFrame>,
     /// 下一次记录 `frame` 的时刻（见 `App::window_frame_tick`）；没有待记录的变化时为 `None`。
     pub(in crate::app) frame_due: Option<Instant>,
+    /// 窗口宽度变化后，较大文件重新自动换行的时刻（见 `App::window_resize_tick`）。
+    pub(in crate::app) resize_due: Option<Instant>,
     /// 最近一次已写入状态文件的（目录键，窗口位置与最大化状态），避免未变化时重复写盘。
     pub(in crate::app) persisted_frame: Option<(Option<PathBuf>, winc_config::WindowFrame)>,
     /// 窗口是否完全不可见（被遮挡、最小化或位于其他桌面）；不可见时不绘制，窗口画面标记为可清除。
@@ -874,6 +914,9 @@ pub struct WindowState {
     /// 最近一次写入 PRIMARY 选区的选区（见 `App::share_primary_selection`）；尚未写入时为 `None`。
     #[cfg(target_os = "linux")]
     pub(in crate::app) primary: Option<crate::app::selected::Picked>,
+    /// 当前正在显示的桌面门户文件对话框（见 `App::pick`）：防重入并保持 Wayland 导出标识存活。
+    #[cfg(all(unix, not(target_os = "macos")))]
+    pub(in crate::app) file_dialog: Option<crate::portal::ParentWindow>,
     /// 窗口是否仍处于启动时的遮蔽状态（见 `crate::windows::show_cloaked`）；第一帧提交后解除。
     #[cfg(windows)]
     pub(in crate::app) cloaked: bool,
@@ -905,6 +948,7 @@ impl Default for WindowState {
             settings_only: false,
             frame: None,
             frame_due: None,
+            resize_due: None,
             persisted_frame: None,
             occluded: false,
             minimized: false,
@@ -915,6 +959,8 @@ impl Default for WindowState {
             published: None,
             #[cfg(target_os = "linux")]
             primary: None,
+            #[cfg(all(unix, not(target_os = "macos")))]
+            file_dialog: None,
             #[cfg(windows)]
             cloaked: false,
             fullscreen: false,

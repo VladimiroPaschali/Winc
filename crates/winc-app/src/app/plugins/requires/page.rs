@@ -5,7 +5,7 @@ use winc_config::plugin;
 
 use super::super::contributions::plugin_bins;
 use super::*;
-use crate::layout::{RequiredListed, RequiredParts, RequiredRow, RequiredStatus, SettingRow};
+use winc_layout::{RequiredListed, RequiredParts, RequiredRow, RequiredStatus, SettingRow};
 
 /// 插件页查找需要的程序的状态。
 #[derive(Default)]
@@ -27,12 +27,12 @@ impl App {
         let listed = page.and_then(|index| Some((index, self.plugin_page_needs(index)?)));
         let Some((index, (needs, bins))) = listed else {
             self.settings.listed.plugin_required = None;
-            self.plugin_command_runs.requires.page.asked = None;
+            self.plugin_runtime.command_runs.requires.page.asked = None;
             return;
         };
         let dir = self.requires_dir();
         let asked = Some((index, dir.clone(), Arc::clone(&needs)));
-        let runs = &mut self.plugin_command_runs.requires;
+        let runs = &mut self.plugin_runtime.command_runs.requires;
         if !force && runs.page.asked == asked {
             return;
         }
@@ -141,7 +141,7 @@ impl App {
         request: u64,
         found: Vec<Option<bool>>,
     ) {
-        if request != self.plugin_command_runs.requires.page.request {
+        if request != self.plugin_runtime.command_runs.requires.page.request {
             return;
         }
         let Some(listed) = self.settings.listed.plugin_required.as_mut() else {

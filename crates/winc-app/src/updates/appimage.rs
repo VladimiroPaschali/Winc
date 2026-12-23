@@ -68,13 +68,18 @@ pub fn prepare(
     result.map(|()| appimage.to_owned())
 }
 
+/// AppImage 在退出前已完成替换，没有退出后异步安装的错误日志。
+pub fn take_last_error() -> Option<String> {
+    None
+}
+
 /// 进程退出前：要求过重新启动（`relaunch`）时，交给一个 shell 等本进程结束后运行新的
 /// AppImage；否则不做什么，下次启动时即是新版本。
 ///
 /// 等到本进程结束再启动，新版本才不会把自己交给仍在运行的旧进程（单实例，见 `instance`）。
-pub fn after_exit(appimage: &Path, relaunch: bool) {
+pub fn after_exit(appimage: &Path, relaunch: bool) -> bool {
     if !relaunch {
-        return;
+        return false;
     }
     let script = r#"while kill -0 "$1" 2>/dev/null; do sleep 0.2; done; exec "$2""#;
     let spawned = Command::new("sh")
@@ -86,7 +91,11 @@ pub fn after_exit(appimage: &Path, relaunch: bool) {
         .stderr(Stdio::null())
         .process_group(0)
         .spawn();
-    if let Err(e) = spawned {
-        eprintln!("winc: 无法重新启动：{e}");
+    match spawned {
+        Ok(_) => true,
+        Err(e) => {
+            eprintln!("winc: 无法重新启动：{e}");
+            false
+        }
     }
 }

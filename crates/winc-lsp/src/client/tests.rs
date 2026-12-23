@@ -8,7 +8,7 @@ use std::sync::mpsc::Receiver;
 
 use crate::json::Value;
 #[cfg(unix)]
-use crate::transport::{Launch, Setup};
+use crate::transport::{LOG_BYTES, Launch, Setup};
 use crate::{PositionEncoding, Range, transport};
 
 use super::*;

@@ -784,6 +784,63 @@ impl Document {
         self.set_selections(all, index);
     }
 
+    /// 返回在全部选区上执行 [`Command::Duplicate`] 的事务：选中的文字重复在选区之后，光标所在的
+    /// 行重复在下方（相同或相邻的行并成一块），选区落在副本上。副本都取自修改之前的文本。
+    pub(crate) fn duplicate(&self) -> Transaction {
+        let (all, primary) = self.selections();
+        // 每份副本的插入位置、文字和落在其上的选区的下标。
+        let mut copies: Vec<(usize, String, Vec<usize>)> = Vec::new();
+        // 光标所在的行并成的各块：起止行号（含两端）和其中光标的下标。
+        let mut blocks: Vec<(usize, usize, Vec<usize>)> = Vec::new();
+        for (i, selection) in all.iter().enumerate() {
+            if !selection.is_empty() {
+                let (from, to) = (selection.from(), selection.to());
+                copies.push((to, self.text.substring(from, to), vec![i]));
+                continue;
+            }
+            let line = self.text.line_of(selection.head);
+            match blocks.last_mut() {
+                Some((_, last, members)) if line <= *last + 1 => {
+                    *last = line;
+                    members.push(i);
+                }
+                _ => blocks.push((line, line, vec![i])),
+            }
+        }
+        for (first, last, members) in blocks {
+            let end = self.text.line_end(last);
+            let block = self.text.substring(self.text.line_start(first), end);
+            copies.push((
+                end,
+                format!("{}{block}", self.line_ending.as_str()),
+                members,
+            ));
+        }
+        // 稳定排序：选区末尾正好在行尾时，选区的副本在前，整行的副本在后。
+        copies.sort_by_key(|&(at, ..)| at);
+
+        let mut after = all.clone();
+        let mut changes = Vec::with_capacity(copies.len());
+        let mut shift = 0;
+        for (at, inserted, members) in copies {
+            let start = at + shift;
+            shift += inserted.chars().count();
+            for i in members {
+                after[i] = Selection::new(all[i].from() + shift, all[i].to() + shift);
+            }
+            changes.push(Change {
+                start,
+                removed: String::new(),
+                inserted,
+            });
+        }
+        let (after, main) = merge(after, primary);
+        let mut transaction = Transaction::new(changes, all[primary], after[main], EditKind::Other);
+        transaction.extra_before = others(&all, primary);
+        transaction.extra_after = others(&after, main);
+        transaction
+    }
+
     /// 返回把编辑命令 `command` 分给各选区执行的单位，按位置排序。
     fn units(
         &self,

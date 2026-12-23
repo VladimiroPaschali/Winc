@@ -103,7 +103,18 @@ fn global_regex_replace_all_uses_the_same_groups_as_the_preview() {
     let closed = dir.join("closed.txt");
     std::fs::write(&open, "Hello World\n").unwrap();
     std::fs::write(&closed, "Hello World\n").unwrap();
+    #[cfg(unix)]
+    let ext = {
+        let ext = dir.with_file_name("global-regex-replace-linked");
+        let _ = std::fs::remove_dir_all(&ext);
+        std::fs::create_dir_all(&ext).unwrap();
+        std::fs::write(ext.join("linked_open.txt"), "Hello World\n").unwrap();
+        std::os::unix::fs::symlink(&ext, dir.join("linked")).unwrap();
+        ext
+    };
     let mut app = app_with(&dir, false);
+    #[cfg(unix)]
+    app.open_path(&dir.join("linked/linked_open.txt"));
     app.open_path(&open);
     app.open_global_search(true);
     app.panels.global.regex = true;
@@ -111,7 +122,8 @@ fn global_regex_replace_all_uses_the_same_groups_as_the_preview() {
     app.panels.global.replace.set_text(r"\2 \1");
     app.run_global_search();
     finish_search(&mut app);
-    assert_eq!(app.panels.global.engine.total(), 2);
+    let expected = if cfg!(unix) { 3 } else { 2 };
+    assert_eq!(app.panels.global.engine.total(), expected);
     let preview = app.panels.global.preview().unwrap();
     assert_eq!(preview.apply("Hello World", 0..11), "World Hello");
 
@@ -121,6 +133,23 @@ fn global_regex_replace_all_uses_the_same_groups_as_the_preview() {
     assert_eq!(doc.name(), "open.txt");
     assert_eq!(doc.text().substring(0, 100), "World Hello\n");
     assert_eq!(std::fs::read_to_string(&closed).unwrap(), "World Hello\n");
+    #[cfg(unix)]
+    {
+        // 软链目录下已打开的文件应替换内存中的标签，而非绕过打开标签直接改写磁盘。
+        let linked_doc = app
+            .editor
+            .documents
+            .iter()
+            .find(|d| d.name() == "linked_open.txt")
+            .unwrap();
+        assert_eq!(linked_doc.text().substring(0, 100), "World Hello\n");
+        assert!(linked_doc.is_dirty());
+        assert_eq!(
+            std::fs::read_to_string(ext.join("linked_open.txt")).unwrap(),
+            "Hello World\n"
+        );
+        std::fs::remove_dir_all(&ext).unwrap();
+    }
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -131,7 +160,7 @@ fn global_search_finds_opens_and_replaces() {
     paint(&mut app);
 
     // 点击侧栏顶部的「搜索」：侧栏切换为搜索面板，焦点在查找输入框，文件树高度变为 0。
-    let (search_tab, _) = app.sidebar_tabs()[1];
+    let (search_tab, _) = app.sidebar_tabs().nth(1).unwrap();
     app.on_mouse_move(search_tab.x + 4.0, search_tab.y + 4.0);
     assert_eq!(app.pointer.hover, Hover::ViewTab(SidebarView::Search));
     app.on_mouse_down(MouseButton::Left);
@@ -255,7 +284,7 @@ fn global_search_finds_opens_and_replaces() {
     assert_eq!(left, ["Cargo.toml"]);
 
     // 点击「文件」回到文件树，焦点在文件树。
-    let (files_tab, _) = app.sidebar_tabs()[0];
+    let (files_tab, _) = app.sidebar_tabs().next().unwrap();
     app.on_mouse_move(files_tab.x + 4.0, files_tab.y + 4.0);
     app.on_mouse_down(MouseButton::Left);
     assert_eq!(app.panels.sidebar.view, SidebarView::Files);

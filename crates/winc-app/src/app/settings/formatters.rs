@@ -257,7 +257,7 @@ impl App {
     /// 接收后台算出的工具选择，并重新计算格式化页的各行；属于已作废的轮次的结果丢弃。
     ///
     /// 第一次算出自动选择之前，列表中只有写过命令的语言；算出后补上项目在用的语言，
-    /// 并按语言表的顺序排列一次。
+    /// 并按名称排列一次。
     pub(in crate::app) fn poll_tool_plans(&mut self) {
         let plans = &mut self.settings.tool_plans;
         let first = !plans.has_auto();
@@ -271,7 +271,11 @@ impl App {
         if self.settings.open {
             self.refresh_format_rows(true);
             if first {
-                let order = |id: &&str| self.editor.languages().iter().position(|l| l.id == *id);
+                let languages = self.editor.languages();
+                let order = |id: &&str| {
+                    let language = languages.iter().find(|l| l.id == *id);
+                    language.map(|l| l.name.to_lowercase())
+                };
                 self.settings.listed.format.sort_by_key(order);
                 self.settings.listed.fix.sort_by_key(order);
             }
@@ -362,7 +366,7 @@ impl App {
                 })
                 .map(|l| l.id)
                 .collect();
-            let listed = self.settings.listed.of(task);
+            let listed = self.settings.listed_of(task);
             for id in found {
                 if !listed.contains(&id) {
                     listed.push(id);
@@ -399,7 +403,8 @@ impl App {
 
     /// 返回自动选择工具时用于判断项目在用什么工具的目录。
     ///
-    /// 优先取已打开的目录；没有时取当前文件所在的目录，再没有则为 `/`。
+    /// 优先取已打开的目录；没有时取当前文件所在的目录，独立设置窗口中取所依据编辑窗口的目录，
+    /// 再没有则为 `/`。
     pub(crate) fn format_dir(&self) -> PathBuf {
         self.editor
             .root()
@@ -407,6 +412,12 @@ impl App {
             .or_else(|| {
                 let path = self.editor.active()?.path.as_ref()?;
                 path.parent().map(Path::to_path_buf)
+            })
+            .or_else(|| {
+                self.settings
+                    .lsp_context
+                    .as_ref()
+                    .map(|(_, dir)| dir.clone())
             })
             .unwrap_or_else(|| PathBuf::from("/"))
     }
@@ -692,6 +703,7 @@ impl App {
             // 右边对齐控件：不长于控件时与控件同宽，字体名更长时向左展开。
             Setting::Language
             | Setting::RenderWhitespace
+            | Setting::IndentGuides
             | Setting::BracketGuides
             | Setting::BracketGuidesHorizontal
             | Setting::VimClipboard
@@ -704,6 +716,7 @@ impl App {
             | Setting::CopyRelativePathSeparator
             | Setting::AiProtocol
             | Setting::AiCommitPrompt
+            | Setting::OpenFolderInNewWindow
             | Setting::DropFolder
             | Setting::TreeSortOrder
             | Setting::FindInFiles
@@ -730,9 +743,9 @@ impl App {
                 let target = match setting {
                     Setting::Language => MenuTarget::Locale,
                     Setting::RenderWhitespace => MenuTarget::Whitespace,
-                    Setting::BracketGuides | Setting::BracketGuidesHorizontal => {
-                        MenuTarget::BracketGuides(setting)
-                    }
+                    Setting::IndentGuides
+                    | Setting::BracketGuides
+                    | Setting::BracketGuidesHorizontal => MenuTarget::BracketGuides(setting),
                     Setting::VimClipboard => MenuTarget::VimClipboard,
                     Setting::VimKey(c) => MenuTarget::VimKey(c),
                     Setting::GitOpenWorktree => MenuTarget::OpenWorktree,
@@ -743,6 +756,7 @@ impl App {
                     }
                     Setting::AiProtocol => MenuTarget::AiProtocol,
                     Setting::GitLogPlacement => MenuTarget::LogPlacement,
+                    Setting::OpenFolderInNewWindow => MenuTarget::OpenFolderIn,
                     Setting::DropFolder => MenuTarget::DropFolder,
                     Setting::TreeSortOrder => MenuTarget::TreeSortOrder,
                     Setting::FindInFiles => MenuTarget::SearchStyle,
@@ -793,6 +807,13 @@ impl App {
             _ if setting.is_text_field() => return self.settings_start_editing(setting),
             Setting::Updates => return self.settings_check_updates(),
             Setting::OpenConfig => return self.open_global_config(),
+            Setting::DefaultApps => {
+                if let Err(e) = crate::shell_integration::open_default_apps() {
+                    let message = t!("settings-link-open-failed", error = e.to_string());
+                    self.notify(NoticeKind::Error, message);
+                }
+                return;
+            }
             Setting::ExportSettings => return self.pick(Pick::ExportSettings),
             Setting::GitTrustedRepo(index) => {
                 self.untrust_git_repo(index);
@@ -829,7 +850,7 @@ impl App {
     ///
     /// 没有被排除的语言时返回 `None`。
     pub(crate) fn skipped_on_save(&self) -> Option<String> {
-        let names: Vec<&str> = self
+        let mut names: Vec<&str> = self
             .editor
             .languages()
             .iter()
@@ -841,6 +862,7 @@ impl App {
             })
             .map(|l| l.name)
             .collect();
+        names.sort_by_key(|name| name.to_lowercase());
         (!names.is_empty()).then(|| names.join(t!("settings-list-separator")))
     }
 
@@ -852,7 +874,7 @@ impl App {
         task: Task,
         language: &'static Language,
     ) {
-        let listed = self.settings.listed.of(task);
+        let listed = self.settings.listed_of(task);
         if !listed.contains(&language.id) {
             listed.push(language.id);
             self.refresh_format_rows(false);
@@ -875,7 +897,7 @@ impl App {
     /// 「添加语言…」。
     pub(super) fn settings_remove_language(&mut self, task: Task, id: &'static str) {
         let setting = tool_setting_of(task, id);
-        let listed = self.settings.listed.of(task);
+        let listed = self.settings.listed_of(task);
         let Some(index) = listed.iter().position(|&l| l == id) else {
             return;
         };

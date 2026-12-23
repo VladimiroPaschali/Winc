@@ -22,3 +22,34 @@ fn too_many_edges_are_left_as_source() {
     assert_eq!((flow.nodes.len(), flow.edges.len()), (40, 400));
     assert_eq!(parse(&chain(30)), None);
 }
+
+#[test]
+fn flowchart_preserves_semicolons_and_entities_in_labels_and_inline_header() {
+    let Some(Diagram::Flow(flow)) = parse("flowchart LR; A[\"x #lt; y; z\"] -->|a; b| B") else {
+        panic!("expected flowchart");
+    };
+    assert_eq!(flow.dir, Dir::Right);
+    assert_eq!(flow.nodes.len(), 2);
+    assert_eq!(flow.nodes[0].label, "x < y; z");
+    assert_eq!(flow.edges.len(), 1);
+    assert_eq!(flow.edges[0].label, "a; b");
+}
+
+#[test]
+fn excessive_nodes_or_subgraph_nesting_returns_none() {
+    let nodes = (0..=MAX_NODES)
+        .map(|i| format!("N{i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert_eq!(parse(&format!("graph TD\n{nodes}")), None);
+
+    let mut nested = String::from("graph TD\n");
+    for i in 0..=MAX_NESTING {
+        nested.push_str(&format!("subgraph G{i}\n"));
+    }
+    nested.push_str("A\n");
+    for _ in 0..=MAX_NESTING {
+        nested.push_str("end\n");
+    }
+    assert_eq!(parse(&nested), None);
+}

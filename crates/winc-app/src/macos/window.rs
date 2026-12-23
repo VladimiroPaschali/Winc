@@ -177,7 +177,7 @@ impl TrafficLights {
             end: std::cell::Cell::new(if fullscreen {
                 0.0
             } else {
-                crate::theme::TRAFFIC_LIGHTS_END
+                winc_theme::TRAFFIC_LIGHTS_END
             }),
             zoom: std::cell::Cell::new(1.0),
             native: std::cell::Cell::new(None),
@@ -222,7 +222,7 @@ impl TrafficLights {
     }
 
     /// 最后一个按钮的右边缘距窗口左边缘的距离（逻辑像素），布局据此在红绿灯右侧留出空间。
-    /// 全屏时为 0，摆放之前是默认值 [`crate::theme::TRAFFIC_LIGHTS_END`]。
+    /// 全屏时为 0，摆放之前是默认值 [`winc_theme::TRAFFIC_LIGHTS_END`]。
     pub fn end(&self) -> f32 {
         self.shared.end.get()
     }
@@ -494,7 +494,7 @@ pub fn preferred_language() -> Option<String> {
 ///
 /// 仅在以 `.app` 应用包运行时生效（`CFBundleIdentifier` 存在），避免测试或直接运行二进制时修改偏好。
 /// 必须在初始化 `NSApplication`（`EventLoop::build`）之前调用，以在本次进程生效。
-pub fn sync_apple_languages(choice: winc_i18n::LocaleChoice) {
+pub fn sync_apple_languages(choice: &winc_i18n::LocaleChoice) {
     // SAFETY: `NSBundle`、`NSUserDefaults`、`NSArray`、`NSString` 均为 Foundation 公开 API，
     // 返回值先判空再使用，传入的对象在本块内有效并由 Foundation 按引用计数持有。
     unsafe {
@@ -521,8 +521,16 @@ pub fn sync_apple_languages(choice: winc_i18n::LocaleChoice) {
                 let tag = match locale {
                     winc_i18n::Locale::EnUs => "en",
                     winc_i18n::Locale::ZhCn => "zh-Hans",
-                    winc_i18n::Locale::ZhHant => "zh-Hant",
                 };
+                let Some(lang) = ns_string(tag) else {
+                    return;
+                };
+                let array: *mut AnyObject = msg_send![class!(NSArray), arrayWithObject: &*lang];
+                if !array.is_null() {
+                    let () = msg_send![defaults, setObject: array, forKey: &*key];
+                }
+            }
+            winc_i18n::LocaleChoice::Custom(tag) => {
                 let Some(lang) = ns_string(tag) else {
                     return;
                 };

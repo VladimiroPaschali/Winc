@@ -121,8 +121,12 @@ pub fn inject_remote(program: &[u8], args: &mut [Vec<u8>]) -> Option<String> {
     if !name.eq_ignore_ascii_case(b"ssh") && !name.eq_ignore_ascii_case(b"ssh.exe") {
         return None;
     }
+    set_remote_nonce(args.last_mut()?)
+}
+
+/// 把在远端运行的命令 `command` 中的随机数换成新生成的并返回它，见 [`inject_remote`]。
+pub fn set_remote_nonce(command: &mut Vec<u8>) -> Option<String> {
     let mark = winc_pty::scripts::REMOTE_NONCE.as_bytes();
-    let command = args.last_mut()?;
     let at = command.windows(mark.len()).rposition(|part| part == mark)?;
     let nonce = match nonce() {
         Ok(nonce) => nonce,

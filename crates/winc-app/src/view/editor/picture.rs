@@ -56,6 +56,10 @@ fn draw_split_content(app: &mut App, frame: &mut Frame<'_>, divider: Rect) {
     let active = app.split_divider_active();
     let line = if active { p.accent } else { p.border };
     frame.rect(divider, line);
+    if let Some(tab) = app.preview_page() {
+        crate::view::plugin_page::draw_panel(app, frame, tab, area);
+        return;
+    }
     if kind == Some(winc_editor::PreviewKind::Latex) {
         crate::view::preview::latex::draw(app, frame, area);
         return;
@@ -142,7 +146,7 @@ fn draw_gif_toolbar(app: &mut App, frame: &mut Frame<'_>, area: Rect, playing: b
     app.hits.gif_toggle = button.intersect(area);
     let hovered = app.pointer.hover == Hover::GifToggle;
     if hovered {
-        frame.rect_clipped(button, crate::theme::RADIUS_POPUP - 4.0, p.hover, area);
+        frame.rect_clipped(button, winc_theme::RADIUS_POPUP - 4.0, p.hover, area);
     }
     let icon = if playing {
         crate::icons::pause

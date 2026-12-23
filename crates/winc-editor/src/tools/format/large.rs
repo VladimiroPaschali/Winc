@@ -37,16 +37,8 @@ impl Formatter {
 
         let program = self.locate_program(plan, &tool)?;
 
-        let place = crate::wsl::locate_here(&plan.file);
-        let file = match &place {
-            Some(place) => PathBuf::from(&place.path),
-            None => plan.file.clone(),
-        };
+        let file = plan.file.clone();
         let temp = if uses_temp_file(&plan.args) {
-            if place.is_some() {
-                let message = t!("format-temp-file-local-only", tool = tool.as_str());
-                return Err(FormatError::Failed(message));
-            }
             let created = temp::TempFile::create_with(&plan.file, |f| {
                 let mut writer = std::io::BufWriter::with_capacity(128 << 10, f);
                 job.text.write_to(&mut writer)?;
@@ -63,7 +55,6 @@ impl Formatter {
             &file,
             temp.as_ref().map(temp::TempFile::path),
             &[],
-            place.as_ref(),
         );
 
         let stdin_writer: Option<process::StdinWriter> = if temp.is_some() {
@@ -113,7 +104,7 @@ impl Formatter {
                     other => map_run_error(other, &tool, job.timeout),
                 })?;
 
-        let stderr = String::from_utf8_lossy(&stderr_bytes);
+        let stderr = winc_backend::local::decode_console_output(&stderr_bytes);
         let name = display_name(&plan.file);
         let transcript = || build_transcript(&tool, &args, &name, status, &stderr);
 

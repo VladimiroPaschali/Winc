@@ -17,26 +17,32 @@ pub const ROOT_FIELDS: &[&str] = &[
     "platforms",
     "requires",
     "problemPatterns",
+    "main",
     "contributes",
 ];
 
 /// 需要的程序对象（`requires` 的一项）的键，出现其他键时该项无效。
 pub const REQUIREMENT_FIELDS: &[&str] = &["program", "fallback", "message", "url", "install"];
 
-/// 只允许启动指定程序的权限对象的键，`args` 之外的键都必须出现。
-pub const PERMISSION_FIELDS: &[&str] = &["kind", "command", "args"];
+/// 进程和文件权限对象可用的字段。
+pub const PERMISSION_FIELDS: &[&str] = &["kind", "command", "args", "scope"];
 
-/// 权限的种类，同时是允许启动任意程序的权限字符串。
-pub const PERMISSION_KINDS: &[&str] = &["process"];
+/// 权限的种类及其简写。
+pub const PERMISSION_KINDS: &[&str] = &["process", "file", "edit"];
+
+/// 文件权限的访问范围。
+pub const FILE_SCOPES: &[&str] = &["workspace", "all"];
 
 /// `contributes` 的键，出现其他键时报告问题。
 pub const CONTRIBUTION_FIELDS: &[&str] = &[
     "themes",
+    "localizations",
     "languages",
     "grammarFragments",
     "settings",
     "inputs",
     "languageServers",
+    "debuggers",
     "formatters",
     "fixers",
     "snippets",
@@ -45,7 +51,11 @@ pub const CONTRIBUTION_FIELDS: &[&str] = &[
     "menus",
     "buttons",
     "dialogs",
+    "pages",
 ];
+
+/// 界面语言包条目的键。
+pub const LOCALIZATION_FIELDS: &[&str] = &["id", "name", "path"];
 
 /// 为已有语言增加文件类型的语言条目的键。
 pub const LANGUAGE_FILE_FIELDS: &[&str] =
@@ -85,6 +95,21 @@ pub const EDITOR_FIELDS: &[&str] = &[
 /// 语言条目中 `folding` 对象的键。
 pub const FOLDING_FIELDS: &[&str] = &["imports"];
 
+/// 调试适配器条目的键。
+pub const DEBUGGER_FIELDS: &[&str] = &[
+    "type",
+    "language",
+    "command",
+    "args",
+    "env",
+    "port",
+    "arguments",
+    "program",
+    "platforms",
+    "localBin",
+    "when",
+];
+
 /// 语言服务器与修复命令条目的键。
 pub const TOOL_FIELDS: &[&str] = &["language", "command", "platforms", "localBin", "when"];
 
@@ -105,8 +130,18 @@ pub const SNIPPET_FILE_FIELDS: &[&str] = &["language", "path"];
 pub const SNIPPET_ANY_LANGUAGE: &[&str] = &["*"];
 
 /// 快捷键条目的键。
-pub const KEYBINDING_FIELDS: &[&str] =
-    &["command", "snippet", "language", "key", "platforms", "when"];
+pub const KEYBINDING_FIELDS: &[&str] = &[
+    "command",
+    "snippet",
+    "steps",
+    "language",
+    "key",
+    "platforms",
+    "when",
+];
+
+/// 快捷键中单个步骤可用的键。
+pub const STEP_FIELDS: &[&str] = &["command", "snippet"];
 
 /// 命令条目的键。
 pub const COMMAND_FIELDS: &[&str] = &[
@@ -145,6 +180,7 @@ pub const OUTPUT_FIELDS: &[&str] = &["to", "path", "language", "title"];
 pub const OUTPUT_TARGETS: &[&str] = &[
     "notify",
     "replaceSelection",
+    "replaceSelectionAndKeep",
     "insert",
     "replaceDocument",
     "newDocument",
@@ -199,13 +235,26 @@ pub const MENU_FIELDS: &[&str] = &["command", "where", "title", "icon", "positio
 pub const MENU_POSITIONS: &[&str] = &["start", "end"];
 
 /// 菜单项 `where` 的取值。
-pub const MENU_LOCATIONS: &[&str] = &["file", "folder", "tab", "editor", "selection", "project"];
+pub const MENU_LOCATIONS: &[&str] = &[
+    "file",
+    "folder",
+    "tab",
+    "editor",
+    "selection",
+    "project",
+    "commit",
+    "change",
+    "branch",
+    "tag",
+    "stash",
+    "repository",
+];
 
 /// 按钮条目的键。
 pub const BUTTON_FIELDS: &[&str] = &["command", "where", "title", "icon", "when"];
 
 /// 按钮 `where` 的取值。
-pub const BUTTON_LOCATIONS: &[&str] = &["tabBar", "statusBar", "toolbar"];
+pub const BUTTON_LOCATIONS: &[&str] = &["tabBar", "statusBar", "toolbar", "sidebar"];
 
 /// 设置条目的键。
 pub const SETTING_FIELDS: &[&str] = &[
@@ -322,6 +371,38 @@ pub const DIALOG_FOOTER_BUTTON_FIELDS: &[&str] = &["title", "command", "action"]
 
 /// 对话框底部按钮 `action` 的取值。
 pub const DIALOG_FOOTER_ACTIONS: &[&str] = &["apply"];
+
+/// 代码插件主进程 `main` 对象的键。
+pub const MAIN_FIELDS: &[&str] = &[
+    "command",
+    "files",
+    "platforms",
+    "documents",
+    "binaries",
+    "completion",
+];
+
+/// `main.completion` 可用的键。
+pub const COMPLETION_FIELDS: &[&str] = &["languages", "triggerCharacters", "transform"];
+
+/// `main.binaries` 中表示系统与架构的键。
+pub const BINARY_TARGETS: &[&str] = &[
+    "macos-arm64",
+    "macos-x64",
+    "linux-arm64",
+    "linux-x64",
+    "windows-arm64",
+    "windows-x64",
+];
+
+/// `main.binaries` 单个条目的键。
+pub const BINARY_FIELDS: &[&str] = &["url", "sha256", "size"];
+
+/// 页面条目的键。
+pub const PAGE_FIELDS: &[&str] = &["id", "title", "opens", "where", "icon", "preview"];
+
+/// 页面 `where` 的取值。
+pub const PAGE_PLACES: &[&str] = &["tab", "sidebar", "panel", "preview"];
 
 /// `platforms` 中的系统名称。
 pub const PLATFORM_NAMES: &[&str] = &["macos", "linux", "windows"];

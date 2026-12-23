@@ -21,7 +21,7 @@ use winit::keyboard::{Key, NamedKey};
 
 use super::*;
 use crate::app::animation::{Clock, TREE_ANIMATION};
-use crate::layout::SidebarView;
+use winc_layout::SidebarView;
 
 /// 大纲标题行上下各留的空隙（逻辑像素）：列表间隔（`SIDEBAR_LIST_GAP`）的一半，与提交视图中
 /// 储藏一组的标题相同，侧栏底部保存的各栏等高。上面是分隔线，下面是侧栏卡片的下沿或符号列表。
@@ -469,7 +469,7 @@ impl App {
         if cache.as_ref().is_none_or(|(k, _)| *k != key) {
             let mut found: HashMap<&str, f32> = HashMap::new();
             for (entry, top) in laid.blocks.iter().zip(&laid.tops) {
-                for (id, y) in &entry.block.anchors {
+                for (id, y, _) in &entry.block.anchors {
                     found.entry(id.as_str()).or_insert(top + y);
                 }
             }

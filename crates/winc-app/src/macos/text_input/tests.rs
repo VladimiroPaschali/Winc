@@ -55,7 +55,7 @@ fn probe_view() -> (Retained<AnyObject>, Rc<InputContext>) {
     static CLASS: std::sync::LazyLock<&AnyClass> = std::sync::LazyLock::new(build_probe);
     // SAFETY: 模拟视图的 new 返回持有的新实例。
     let view: Retained<AnyObject> = unsafe { msg_send![*CLASS, new] };
-    let context = register(&view, None);
+    let context = register(&view, &view, None);
     (view, context)
 }
 
@@ -74,12 +74,19 @@ fn build_probe() -> &'static AnyClass {
     ) -> *mut AnyObject {
         std::ptr::null_mut()
     }
+    extern "C-unwind" fn no_rect(_: *mut AnyObject, _: Sel, _: NSRange, _: *mut NSRange) -> CGRect {
+        CGRect::ZERO
+    }
     let mut builder = ClassBuilder::new(c"WincTextInputProbe", class!(NSObject)).unwrap();
     type Flag = extern "C-unwind" fn(*mut AnyObject, Sel) -> Bool;
     type Plain = extern "C-unwind" fn(*mut AnyObject, Sel);
     // SAFETY: 每个函数的参数依次为 self、_cmd 与方法的其余参数，返回类型与声明一致。
     unsafe {
         builder.add_method(sel!(selectedRange), no_selection as SelectedRange);
+        builder.add_method(
+            sel!(firstRectForCharacterRange:actualRange:),
+            no_rect as FirstRect,
+        );
         builder.add_method(
             sel!(attributedSubstringForProposedRange:actualRange:),
             no_text as Substring,

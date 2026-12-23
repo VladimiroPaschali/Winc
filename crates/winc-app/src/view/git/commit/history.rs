@@ -44,10 +44,20 @@ pub(super) fn draw_history(
     };
     let p = &*app.palette;
     let clip = app.layout.sidebar.intersect(area);
+    let active_divider = app.commit_drawer_divider_active(crate::app::CommitDrawer::History);
     frame.rect_clipped(
-        Rect::new(area.x, area.y, area.w, 1.0),
+        Rect::new(
+            area.x,
+            area.y,
+            area.w,
+            if active_divider { 2.0 } else { 1.0 },
+        ),
         0.0,
-        p.separator,
+        if active_divider {
+            p.accent
+        } else {
+            p.separator
+        },
         clip,
     );
     let band = |y: f32| Rect::new(area.x + 8.0, y, area.w - 16.0, COMMIT_ROW);
@@ -113,7 +123,7 @@ pub(super) fn draw_history(
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64);
     for (n, line) in app.history_lines().into_iter().enumerate() {
-        let row = band(rows.y + n as f32 * COMMIT_ROW - app.git.commit.history.scroll);
+        let row = band(rows.y + n as f32 * COMMIT_ROW - app.git.commit.history.drawer.scroll);
         if row.bottom() <= rows_clip.y || row.y >= rows_clip.bottom() {
             continue;
         }
@@ -160,7 +170,7 @@ fn draw_history_fades(app: &App, frame: &mut Frame<'_>, rows: Rect) {
     if height <= 0.0 {
         return;
     }
-    let scroll = app.git.commit.history.scroll;
+    let scroll = app.git.commit.history.drawer.scroll;
     let below = app.history_max_scroll() - scroll;
     let color = app.palette.sidebar_bg;
     frame.within(rows, |frame| {
@@ -408,7 +418,7 @@ fn card_lines<'a>(
     let mut lines: Vec<Cow<'a, str>> = Vec::new();
     for paragraph in message.lines() {
         let measure = |text: &str| frame.measure(Font::ui(size), text);
-        let wrapped = crate::layout::wrap_text(paragraph, room, measure);
+        let wrapped = winc_layout::wrap_text(paragraph, room, measure);
         match wrapped.is_empty() {
             true => lines.push(Cow::Borrowed("")),
             false => lines.extend(wrapped.into_iter().map(Cow::Borrowed)),

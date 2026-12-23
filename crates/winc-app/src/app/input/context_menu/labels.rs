@@ -4,13 +4,47 @@ use winc_i18n::t;
 
 use super::*;
 
+/// 子菜单 `items` 这一行用谁的图标：第一项打开整个目录组时用它的，其余子菜单没有图标。
+pub(super) fn submenu_lead(items: &[MenuEntry]) -> Option<MenuCommand> {
+    match items.first() {
+        Some(&MenuEntry::Item(command @ MenuCommand::OpenGroup(_), _)) => Some(command),
+        _ => None,
+    }
+}
+
 impl App {
+    pub(super) fn submenu_label(&self, title: &str, items: &[MenuEntry]) -> MenuLabel {
+        if let Some(MenuCommand::OpenGroup(index)) = submenu_lead(items) {
+            self.recent_label(index)
+        } else {
+            MenuLabel::plain(title)
+        }
+    }
+
     /// 返回命令 `command` 的菜单项文字。
     pub(crate) fn menu_label(&self, command: MenuCommand) -> MenuLabel {
         match command {
+            MenuCommand::PageOption(i) => {
+                let target = self.overlays.context_menu.as_ref().map(|menu| &menu.target);
+                match target {
+                    Some(MenuTarget::PreviewProviders(_, options, _)) => {
+                        MenuLabel::plain(options.get(i).map_or("", |(_, s)| s.as_str()))
+                    }
+                    Some(MenuTarget::PageSelect(_, _, options, _)) => {
+                        MenuLabel::plain(options.get(i).map_or("", String::as_str))
+                    }
+                    _ => MenuLabel::plain(""),
+                }
+            }
             MenuCommand::PluginContribution(index) => {
                 MenuLabel::plain(self.plugin_menu_title(index))
             }
+            MenuCommand::Locale(i) => MenuLabel::plain(
+                self.locale_choices()
+                    .get(i)
+                    .map(|(_, label)| label.as_str())
+                    .unwrap_or_default(),
+            ),
             MenuCommand::CommitChangelistMove(Some(id)) => {
                 let name = self
                     .git
@@ -22,6 +56,7 @@ impl App {
                 MenuLabel::plain(name)
             }
             MenuCommand::PluginButton(index) => MenuLabel::plain(&self.plugin_button_title(index)),
+            MenuCommand::OpenWith(index) => MenuLabel::plain(&self.open_with_label(index)),
             MenuCommand::Language(index)
             | MenuCommand::UseLanguage(index)
             | MenuCommand::SkipOnSave(index) => MenuLabel::plain(
@@ -86,9 +121,13 @@ impl App {
                     .get(i)
                     .map_or("", |source| &source.name),
             ),
-            MenuCommand::NamedTheme(dark, i) => {
-                MenuLabel::plain(self.themes.list(dark).get(i).map_or("", ThemeEntry::name))
-            }
+            MenuCommand::NamedTheme(dark, i) => MenuLabel::plain(
+                self.appearance
+                    .themes
+                    .list(dark)
+                    .get(i)
+                    .map_or("", ThemeEntry::name),
+            ),
             MenuCommand::ImportKeymap(i) => {
                 let source = self.settings.import_sources.get(i);
                 let name = source.map_or("", |s| s.name.as_str());
@@ -96,6 +135,23 @@ impl App {
                     title: t!("settings-keys-import-from", name = name),
                     subtitle: None,
                     tooltip: source.map(|s| winc_editor::display_path(&s.dir, None)),
+                }
+            }
+            MenuCommand::DebugSelect(i) => {
+                let entry = self.debug_choices().into_iter().nth(i);
+                let (name, subtitle) = entry.map_or_else(Default::default, |entry| {
+                    let name = self.debug_label(&entry);
+                    let subtitle = if entry.file {
+                        t!("debug-menu-file", kind = entry.config.adapter)
+                    } else {
+                        entry.config.adapter
+                    };
+                    (name, subtitle)
+                });
+                MenuLabel {
+                    title: name,
+                    subtitle: Some(subtitle),
+                    tooltip: None,
                 }
             }
             MenuCommand::RunSelect(i) => {
@@ -247,20 +303,31 @@ impl App {
             }
             MenuCommand::ToolAuto | MenuCommand::ToolPreset(_) => self.tool_label(command),
             MenuCommand::LspServerChoice(i) => self.lsp_server_label(i),
-            MenuCommand::LspLogOf(i) => match &self.overlays.context_menu {
-                Some(ContextMenu {
+            MenuCommand::LspInfo(i) | MenuCommand::LspLogOf(i) => {
+                let Some(ContextMenu {
                     target: MenuTarget::Lsp(id),
                     ..
-                }) => self.lsp_log_label(*id, i),
-                _ => MenuLabel::plain(""),
-            },
-            MenuCommand::LogSquashCommits => {
-                let target = self.overlays.context_menu.as_ref().map(|m| &m.target);
-                let count = match target {
-                    Some(MenuTarget::LogCommits(oids)) => oids.len(),
-                    _ => 0,
+                }) = &self.overlays.context_menu
+                else {
+                    return MenuLabel::plain("");
                 };
-                MenuLabel::plain(&t!("menu-log-squash-count", count = count))
+                if matches!(command, MenuCommand::LspInfo(_)) {
+                    self.lsp_info_label(*id, i)
+                } else {
+                    self.lsp_log_label(*id, i)
+                }
+            }
+            MenuCommand::LogSquashCommits | MenuCommand::LogDropCommit => {
+                match self.overlays.context_menu.as_ref().map(|m| &m.target) {
+                    Some(MenuTarget::LogCommits(oids)) => {
+                        MenuLabel::plain(&if matches!(command, MenuCommand::LogSquashCommits) {
+                            t!("menu-log-squash-count", count = oids.len())
+                        } else {
+                            t!("menu-log-drop-count", count = oids.len())
+                        })
+                    }
+                    _ => MenuLabel::plain(command.label()),
+                }
             }
             MenuCommand::LogCheckout | MenuCommand::LogCherryPick | MenuCommand::LogNewWorktree => {
                 self.log_commit_label(command)
@@ -285,10 +352,9 @@ impl App {
             MenuCommand::FormRemote(i) => {
                 MenuLabel::plain(self.git.remotes.get(i).map_or("", String::as_str))
             }
-            MenuCommand::LogRepo(_)
-            | MenuCommand::LogAuthor(1..)
-            | MenuCommand::LogSince(1..)
-            | MenuCommand::LogPath(1..) => MenuLabel::plain(&self.log_filter_label(command)),
+            MenuCommand::LogSince(days @ 1..) => {
+                MenuLabel::plain(&crate::app::git::log::since_label(days))
+            }
             MenuCommand::GitBranch(..)
             | MenuCommand::GitFetch
             | MenuCommand::GitPush
@@ -350,7 +416,11 @@ impl App {
                 }
             }
             _ => {
-                let branch = self.current_branch_label();
+                let branch = if in_log && self.active_log_root() != self.git.root.as_deref() {
+                    "HEAD".to_owned()
+                } else {
+                    self.current_branch_label()
+                };
                 MenuLabel::plain(&t!("menu-log-cherry-pick-onto", branch = branch))
             }
         }
@@ -505,8 +575,8 @@ impl App {
 
     /// 返回标签列表第 `i` 项的菜单文字。
     ///
-    /// 标题为标签上的名字；存在同名标签时，标题下方以小字显示标签栏所标的上级目录，
-    /// 用于区分同名文件。完整路径显示在悬停提示中（主目录显示为 `~`）。
+    /// 标题为标签上的名字。存在同名标签时，标题下方以小字显示标签栏所标的上级目录或插件名称，
+    /// 用于区分同名标签。完整路径显示在悬停提示中（主目录显示为 `~`）。
     fn tab_list_label(&self, i: usize) -> MenuLabel {
         let docs = self.editor.tabs();
         let Some(doc) = docs.get(i) else {
@@ -514,7 +584,7 @@ impl App {
         };
         MenuLabel {
             title: doc.name().into_owned(),
-            subtitle: crate::app::workspace::tab_names::tab_folder(docs, i),
+            subtitle: self.tab_hint(i),
             tooltip: doc
                 .path
                 .as_deref()

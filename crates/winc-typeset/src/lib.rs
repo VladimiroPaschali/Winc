@@ -49,6 +49,7 @@ mod slice;
 mod table;
 mod words;
 
+pub use block::closed_around;
 pub use code::runs_in_terminal;
 pub use memo::Memo;
 pub use memo::{key as memo_key, shift};
@@ -61,8 +62,8 @@ pub struct LaidBlock {
     pub height: f32,
     /// 要画的项，按绘制先后排列。
     pub items: Vec<Item>,
-    /// 标题的锚点（小写、空格换成 `-`、去掉标点）和所在高度，`[跳转](#标题)` 用。
-    pub anchors: Vec<(String, f32)>,
+    /// 标题的锚点（小写、空格换成 `-`、去掉标点）、上边缘和高度，`[跳转](#标题)` 用。
+    pub anchors: Vec<(String, f32, f32)>,
     /// 块里能选中的文字连起来：段落、单元格、代码行之间是换行，折行处不加。
     ///
     /// 选中、复制、查找都按它，位置是字符偏移。
@@ -153,7 +154,7 @@ impl LaidBlock {
     pub fn new(
         height: f32,
         items: Vec<Item>,
-        anchors: Vec<(String, f32)>,
+        anchors: Vec<(String, f32, f32)>,
         text: Box<str>,
         chars: usize,
         memo: Box<[u64]>,
@@ -446,6 +447,8 @@ pub enum Item {
     Link {
         /// 范围。
         rect: Rect,
+        /// 同一链接的各行共用首次绘制时的项序号。
+        occurrence: usize,
         /// 链接的地址。
         url: Arc<str>,
         /// 跨越所有折行的链接文字。预览控件为 `None`。
@@ -778,6 +781,8 @@ pub struct Raw {
     pub kind: RawKind,
     /// 输入法正在组合的文字（仅限正文），排入光标所在的行，见 `reveal`。
     pub preedit: Option<Arc<str>>,
+    /// 文档中的链接引用定义，用于单段实时重排时解析引用式链接与图片。
+    pub link_defs: Option<Arc<str>>,
 }
 
 /// 显示原文的叶子块的种类。
@@ -815,6 +820,7 @@ impl Raw {
             caret,
             kind: RawKind::Plain,
             preedit,
+            link_defs: None,
         };
         raw.kind = if prose { RawKind::Prose } else { raw.guess() };
         raw
@@ -859,20 +865,37 @@ enum RawState {
     Rule,
 }
 
+/// 统计 `prefix` 中包含的引用层级数（`>` 的个数）。
+fn quote_depth(prefix: &str) -> usize {
+    prefix.bytes().filter(|&b| b == b'>').count()
+}
+
 /// `line` 是否为代码块或公式的围栏（三个以上的反引号或波浪号，或 `$$`）。
 fn is_fence(line: &str) -> bool {
     let line = line.trim();
     ["```", "~~~", "$$"].iter().any(|f| line.starts_with(f))
 }
 
-/// 返回围栏代码块原文 `text` 中两行围栏之间的代码；还没有结尾围栏时到末尾为止。
-fn fenced_code(text: &str) -> &str {
+/// 返回围栏代码块原文 `text` 中两行围栏之间的纯代码；`depth > 0` 时剥离续行上对应层数的
+/// 外层引用前缀 `> `，还没有结尾围栏时到末尾为止。
+fn fenced_code_in(text: &str, depth: usize) -> std::borrow::Cow<'_, str> {
     let body = text.split_once('\n').map_or("", |(_, body)| body);
-    match body.rsplit_once('\n') {
-        Some((code, last)) if is_fence(last) => code,
-        None if is_fence(body) => "",
-        _ => body,
+    if depth == 0 {
+        let code = match body.rsplit_once('\n') {
+            Some((code, last)) if is_fence(last) => code,
+            None if is_fence(body) => "",
+            _ => body,
+        };
+        return std::borrow::Cow::Borrowed(code);
     }
+    let mut lines: Vec<&str> = body
+        .split('\n')
+        .map(|line| &line[winc_preview::markdown::cells::strip_quote_prefix(line, depth).0..])
+        .collect();
+    if lines.last().is_some_and(|last| is_fence(last)) {
+        lines.pop();
+    }
+    std::borrow::Cow::Owned(lines.join("\n"))
 }
 
 /// 返回光标位于叶子块内容之后的空行上时需要排版的空行（原文起点，相对顶层块）。
@@ -906,7 +929,12 @@ fn reveal(raw: &Raw) -> (Block, Vec<usize>, bool) {
     let blanks = blanks(raw);
     let at = (caret <= content).then_some(caret);
     let preedit = raw.preedit.as_deref().filter(|_| at.is_some());
-    let mut block = winc_preview::markdown::reveal::reveal(&text[..content], at, preedit);
+    let mut block = winc_preview::markdown::reveal::reveal_with_defs(
+        &text[..content],
+        at,
+        preedit,
+        raw.link_defs.as_deref().unwrap_or(""),
+    );
     if let Block::Paragraph(inline) | Block::Heading(_, inline) = &mut block {
         inline.source = raw.leaf.start;
     }
@@ -1035,10 +1063,6 @@ impl Cx<'_, '_> {
             _ => self.drift(),
         };
         let first_item = out.items.len();
-        if let Block::Paragraph(inline) | Block::Heading(_, inline) = block {
-            out.anchors
-                .extend(inline.ids.iter().map(|id| (id.clone(), y)));
-        }
         let flow = match block {
             Block::Paragraph(inline) => self.flow(inline, x, y, width, para, &mut out.items),
             Block::Heading(level, inline) => self.heading(*level, inline, x, y, width, env, out),
@@ -1099,11 +1123,11 @@ impl Cx<'_, '_> {
                     ..env
                 };
                 let indent = base * 2.0;
-                // 正文里的编号链到这里（见 `winc_preview::markdown` 的脚注引用）。
-                out.anchors.push((format!("fn-{label}"), y));
                 // 列比缩进还窄时宽度不能为负：其中的图表按宽度缩放字号。
                 let width = (width - indent).max(1.0);
                 let flow = self.blocks(blocks, x + indent, y, width, env, out);
+                // 正文里的编号链到这里（见 `winc_preview::markdown` 的脚注引用）。
+                out.anchors.push((format!("fn-{label}"), y, flow.height));
                 let marker = format!("{label}.");
                 self.marker(
                     &marker,
@@ -1124,6 +1148,11 @@ impl Cx<'_, '_> {
                 self.details(id, *open, summary, blocks, x, y, width, env, out)
             }
         };
+        if let Block::Paragraph(inline) | Block::Heading(_, inline) = block {
+            let ids = inline.ids.iter();
+            out.anchors
+                .extend(ids.map(|id| (id.clone(), y, flow.height)));
+        }
         if drift != Drift::NONE {
             for item in &mut out.items[first_item..] {
                 item.shift_source(drift);
@@ -1313,8 +1342,9 @@ impl Cx<'_, '_> {
 pub struct Out {
     /// 要画的项，按绘制先后排列。
     pub items: Vec<Item>,
-    /// 锚点（标题、脚注和 HTML 写的锚点）和所在高度（逻辑像素，相对块的左上角）。
-    pub anchors: Vec<(String, f32)>,
+    /// 锚点（标题、脚注和 HTML 写的锚点）和所在标题、脚注、段落的上边缘与高度（逻辑像素，相对
+    /// 块的左上角）。
+    pub anchors: Vec<(String, f32, f32)>,
     /// 比正文宽、可以横向滚动的表格。
     pub scrolls: Vec<Scroller>,
     /// 显示原文的块中渲染结果的第一项和上边缘（相对块的左上角）。
@@ -1352,15 +1382,34 @@ fn details_id(block: &Block) -> u64 {
     memo::key(|h| block.hash(h))
 }
 
+/// 返回折叠块、高图的开合标识：由内容哈希 `base`、顶层块的重复序号 `repeat` 和块中的出现次数
+/// 得出，并在 `toggles` 中计数。
+fn toggle_key(base: u64, repeat: u32, toggles: &mut HashMap<u64, u32>) -> u64 {
+    let n = toggles.entry(base).or_default();
+    let id = memo::key(|h| (base, repeat, *n).hash(h));
+    *n += 1;
+    id
+}
+
 impl Cx<'_, '_> {
-    /// 返回折叠块、高图的开合标识：由内容哈希 `base`、顶层块的重复序号和块中的出现次数得出。
+    /// 返回当前顶层块中内容哈希为 `base` 的折叠块、高图的开合标识（见 [`toggle_key`]）。
     pub(crate) fn toggle_id(&mut self, base: u64) -> u64 {
-        let repeat = self.repeat;
-        let n = self.toggles.entry(base).or_default();
-        let id = memo::key(|h| (base, repeat, *n).hash(h));
-        *n += 1;
-        id
+        toggle_key(base, self.repeat, &mut self.toggles)
     }
 }
 
 pub(crate) use winc_preview::markdown::slug;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fenced_code_strips_blockquote_prefix_only_at_container_depth() {
+        let quoted = "```rust\n> let x = 1;\n> println!(\"{x}\");\n> ```";
+        assert_eq!(fenced_code_in(quoted, 1), "let x = 1;\nprintln!(\"{x}\");");
+        // 顶层代码块内以 `> ` 开头的文本不应被误剥离。
+        let top_level = "```txt\n> literal line\n```";
+        assert_eq!(fenced_code_in(top_level, 0), "> literal line");
+    }
+}

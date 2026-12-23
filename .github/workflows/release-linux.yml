@@ -10,6 +10,11 @@ on:
         description: arm64 or x64
         required: true
         type: string
+      environment:
+        description: GitHub environment holding signing secrets (release or nightly)
+        required: false
+        type: string
+        default: release
 
 permissions:
   contents: read
@@ -21,7 +26,7 @@ jobs:
     # The signing keys are secrets of the release environment: a job gets them only on a v* tag
     # and after a maintainer approves the run. No deployment is recorded.
     environment:
-      name: release
+      name: ${{ inputs.environment }}
       deployment: false
     timeout-minutes: 60
     env:

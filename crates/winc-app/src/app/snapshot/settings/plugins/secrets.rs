@@ -6,7 +6,7 @@ use winc_editor::shell::BackgroundOutput;
 use super::*;
 use crate::app::plugins::secrets::{self, DOTS};
 use crate::credentials;
-use crate::layout::PluginInputPart;
+use winc_layout::PluginInputPart;
 
 const TOKEN: Setting = Setting::PluginValue(0, 0, SettingType::Secret);
 const SPARE: Setting = Setting::PluginValue(0, 2, SettingType::Secret);
@@ -56,14 +56,19 @@ fn secret_app(dir: &Path, id: &str) -> App {
 
 /// 返回最近一次后台运行的环境变量 `name` 的值。
 fn env(app: &App, name: &str) -> String {
-    let run = app.plugin_command_runs.background.back().unwrap();
+    let run = app.plugin_runtime.command_runs.background.back().unwrap();
     let found = run.entry.config.env.iter().find(|(key, _)| key == name);
     found.map(|(_, value)| value.clone()).unwrap()
 }
 
 /// 以失败结束最早的后台运行，标准错误为 `stderr`，失败说明为 `failure`。
 fn fail(app: &mut App, stderr: &str, failure: &str) {
-    let run = app.plugin_command_runs.background.pop_front().unwrap();
+    let run = app
+        .plugin_runtime
+        .command_runs
+        .background
+        .pop_front()
+        .unwrap();
     if let Some(problems) = &run.problems {
         problems.push(1, stderr.as_bytes());
     }
@@ -173,6 +178,15 @@ fn commands_get_secret_settings_and_their_output_is_masked() {
     let mut short = "exit status: 1\n4567 failed".to_owned();
     secrets::mask(&mut short, &["tok-4567".to_owned()], true);
     assert_eq!(short, "exit status: 1\n4567 failed");
+    // 首行含长度不同于 DOTS 的机密值时不得因旧字节偏移 panic，且无头原始截断输出的首行后半段也须遮盖。
+    let s31 = "s".repeat(31);
+    let s50 = "k".repeat(50);
+    let mut mixed = format!("{s31}\n{s31}{}", "x".repeat(4060));
+    secrets::mask(&mut mixed, &[s31.clone(), s50], true);
+    assert!(mixed.starts_with(&format!("{DOTS}\n{DOTS}x")));
+    let mut raw_tail = format!("4567 {}", "x".repeat(4100));
+    secrets::mask(&mut raw_tail, &["tok-4567".to_owned()], true);
+    assert!(raw_tail.starts_with(&format!("{DOTS} x")));
     delete_for_test(&dir).unwrap();
 }
 
@@ -199,7 +213,7 @@ fn secret_inputs_start_empty_are_not_remembered_and_are_masked() {
         let saved = app.state.plugin_inputs(Some(&project), id);
         assert!(saved.is_none_or(|values| !values.contains_key("otp")));
     }
-    app.plugin_command_runs.background.pop_front();
+    app.plugin_runtime.command_runs.background.pop_front();
     fail(&mut app, "", "exit status: 1\ncode 564738 expired");
     let notice = app.notices.top().unwrap().detail.clone().unwrap();
     assert!(notice.contains(&format!("code {DOTS} expired")), "{notice}");
