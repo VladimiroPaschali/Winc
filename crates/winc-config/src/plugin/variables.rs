@@ -41,6 +41,26 @@ pub enum ContextVariable {
     HostArch,
     /// 插件所在的目录。
     PluginDir,
+    /// Git 菜单所在仓库的根目录。
+    GitRepository,
+    /// Git 菜单所指的完整提交号。
+    GitCommit,
+    /// Git 菜单所指的分支名。
+    GitBranch,
+    /// Git 菜单所指的标签名。
+    GitTag,
+    /// Git 菜单所指的储藏，例如 `stash@{0}`。
+    GitStash,
+}
+
+impl ContextVariable {
+    /// 是否为只有 Git 菜单提供的变量。
+    pub fn is_git(self) -> bool {
+        matches!(
+            self,
+            Self::GitRepository | Self::GitCommit | Self::GitBranch | Self::GitTag | Self::GitStash
+        )
+    }
 }
 
 impl ContextVariable {
@@ -101,6 +121,11 @@ pub fn references(mut text: &str) -> impl Iterator<Item = (&str, Option<Referenc
                 "host:os" => ContextVariable::HostOs,
                 "host:arch" => ContextVariable::HostArch,
                 "plugin:dir" => ContextVariable::PluginDir,
+                "git:repository" => ContextVariable::GitRepository,
+                "git:commit" => ContextVariable::GitCommit,
+                "git:branch" => ContextVariable::GitBranch,
+                "git:tag" => ContextVariable::GitTag,
+                "git:stash" => ContextVariable::GitStash,
                 _ => {
                     let reference = if let Some(key) = name.strip_prefix("setting:") {
                         Reference::Setting(key)
@@ -114,6 +139,7 @@ pub fn references(mut text: &str) -> impl Iterator<Item = (&str, Option<Referenc
                         || name.starts_with("selection:")
                         || name.starts_with("host:")
                         || name.starts_with("plugin:")
+                        || name.starts_with("git:")
                     {
                         Reference::Unknown(name)
                     } else {
@@ -236,6 +262,11 @@ pub(super) fn variable_name(variable: ContextVariable) -> &'static str {
         ContextVariable::HostOs => "host:os",
         ContextVariable::HostArch => "host:arch",
         ContextVariable::PluginDir => "plugin:dir",
+        ContextVariable::GitRepository => "git:repository",
+        ContextVariable::GitCommit => "git:commit",
+        ContextVariable::GitBranch => "git:branch",
+        ContextVariable::GitTag => "git:tag",
+        ContextVariable::GitStash => "git:stash",
     }
 }
 

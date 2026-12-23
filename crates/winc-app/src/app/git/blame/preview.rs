@@ -4,8 +4,8 @@
 use std::collections::VecDeque;
 
 use super::*;
-use crate::theme::BLAME_HOVER_DELAY;
 use winc_editor::git::{BlameFile, BlamePatch, BlamePreview};
+use winc_theme::BLAME_HOVER_DELAY;
 
 /// 行尾追溯标注上过滤点击/切行后微抖的最小移动距离（逻辑像素）。
 const BLAME_HOVER_MOVE: f32 = 4.0;
@@ -104,16 +104,11 @@ impl PreviewCache {
 
 impl App {
     fn inline_blame_preview_location(&self, line: usize) -> Option<(&Path, &str, &BlameFile, u32)> {
-        let doc = self.editor.active()?;
-        if !self.inline_blame_on(doc.id)
-            || self.hits.inline_blame?.1 != line
-            || doc.text().line_of(doc.selection.head) != line
-            || !doc.selection.is_empty()
-            || !doc.extra_selections().is_empty()
-        {
+        let (key, cursor_line) = self.active_inline_blame_key()?;
+        if cursor_line != line || self.hits.inline_blame?.1 != line {
             return None;
         }
-        let entry = self.git.blame.data.get(&BlameKey::Doc(doc.id))?;
+        let entry = self.git.blame.data.get(&key)?;
         let commit = entry
             .blame
             .commits

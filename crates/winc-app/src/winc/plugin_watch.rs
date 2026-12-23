@@ -1,6 +1,7 @@
 //! 在后台监视读取插件时读过的目录，将清单更新交给所有窗口。
 
 use std::collections::BTreeMap;
+use std::sync::atomic::AtomicU64;
 use std::sync::mpsc::{self, RecvTimeoutError, SyncSender};
 use std::sync::{Mutex, PoisonError};
 use std::thread;
@@ -18,13 +19,23 @@ pub(super) struct PluginWatch {
     wake: SyncSender<()>,
     started: Instant,
     dev: Vec<PathBuf>,
+    requested: Arc<AtomicU64>,
+    pub(super) deferred_unlocks: Vec<(String, u64)>,
 }
 
 impl PluginWatch {
+    pub(super) fn request_refresh(&self) -> u64 {
+        let seq = self.requested.fetch_add(1, Ordering::AcqRel) + 1;
+        let _ = self.wake.try_send(());
+        seq
+    }
+
     fn start(dir: PathBuf, dev: Vec<PathBuf>, proxy: EventLoopProxy<Envelope>) -> Self {
         let (wake, changes) = mpsc::sync_channel(1);
         let stop = Arc::new(AtomicBool::new(false));
         let stopping = Arc::clone(&stop);
+        let requested = Arc::new(AtomicU64::new(0));
+        let req = Arc::clone(&requested);
         let notify = wake.clone();
         let started = Instant::now();
         let dev_dirs = dev.clone();
@@ -68,6 +79,7 @@ impl PluginWatch {
                 if stopping.load(Ordering::Acquire) {
                     return;
                 }
+                let seq = req.load(Ordering::Acquire);
                 // 监视的目录有增减时再读一遍：登记之前和重新登记期间的改动没有事件。
                 let (mut catalog, changed) = load();
                 if changed {
@@ -78,11 +90,14 @@ impl PluginWatch {
                     || proxy
                         .send_event(Envelope {
                             to: Recipient::Active,
-                            event: UserEvent::PluginsLoaded(started, catalog),
+                            event: UserEvent::PluginsLoaded(started, seq, catalog),
                         })
                         .is_err()
                 {
                     return;
+                }
+                if req.load(Ordering::Acquire) > seq {
+                    continue;
                 }
                 if changes.recv().is_err() {
                     return;
@@ -104,6 +119,8 @@ impl PluginWatch {
             wake,
             started,
             dev,
+            requested,
+            deferred_unlocks: Vec::new(),
         }
     }
 }
@@ -228,7 +245,11 @@ impl Winc {
                 .as_ref()
                 .is_some_and(|watcher| watcher.dev != dev)
         {
-            self.plugin_watcher = None;
+            if let Some(watcher) = self.plugin_watcher.take() {
+                for (plugin, _) in &watcher.deferred_unlocks {
+                    self.shared.unlock_plugin_fs(plugin);
+                }
+            }
             self.plugin_catalog = None;
         }
         if self.plugin_watcher.is_none() {
@@ -244,17 +265,33 @@ impl Winc {
 
     pub(super) fn refresh_plugin_watch(&self) {
         if let Some(watcher) = &self.plugin_watcher {
-            let _ = watcher.wake.try_send(());
+            watcher.request_refresh();
         }
     }
 
-    pub(super) fn apply_plugins(&mut self, started: Instant, catalog: Arc<PluginCatalog>) {
-        if !self
-            .plugin_watcher
-            .as_ref()
-            .is_some_and(|watcher| watcher.started == started)
-        {
+    pub(super) fn apply_plugins(
+        &mut self,
+        started: Instant,
+        seq: u64,
+        catalog: Arc<PluginCatalog>,
+    ) {
+        let Some(watcher) = self.plugin_watcher.as_mut() else {
             return;
+        };
+        if watcher.started != started {
+            return;
+        }
+        let mut ready = Vec::new();
+        watcher.deferred_unlocks.retain(|(plugin, required)| {
+            if *required <= seq {
+                ready.push(plugin.clone());
+                false
+            } else {
+                true
+            }
+        });
+        for plugin in ready {
+            self.shared.unlock_plugin_fs(&plugin);
         }
         self.plugin_catalog = Some(Arc::clone(&catalog));
         for slot in &mut self.windows {
@@ -327,5 +364,28 @@ mod tests {
             &reads,
             &event(create, "/home/me/winc/themes")
         ));
+    }
+
+    #[test]
+    fn deferred_fs_unlock_waits_for_matching_catalog_seq() {
+        let mut winc = Winc::new(None, None);
+        let (wake, _rx) = mpsc::sync_channel(1);
+        let started = Instant::now();
+        winc.plugin_watcher = Some(PluginWatch {
+            stop: Arc::new(AtomicBool::new(true)),
+            wake,
+            started,
+            dev: Vec::new(),
+            requested: Arc::new(AtomicU64::new(2)),
+            deferred_unlocks: vec![("acme.foo".into(), 2)],
+        });
+        winc.shared.lock_plugin_fs("acme.foo");
+        let catalog = Arc::new(PluginCatalog::load(PathBuf::new(), &[], || true));
+
+        winc.apply_plugins(started, 1, Arc::clone(&catalog));
+        assert!(winc.shared.is_plugin_fs_locked("acme.foo"));
+
+        winc.apply_plugins(started, 2, catalog);
+        assert!(!winc.shared.is_plugin_fs_locked("acme.foo"));
     }
 }

@@ -25,8 +25,8 @@ use winc_editor::format::Cancel;
 use winc_editor::{Document, DocumentId, LARGE_FILE, looks_binary};
 use winc_i18n::t;
 
-use crate::layout::{GIT_LANE, Ruler};
-use crate::theme::GUTTER_MARK_STRIP;
+use winc_layout::{GIT_LANE, Ruler};
+use winc_theme::GUTTER_MARK_STRIP;
 
 use crate::app::{App, UserEvent};
 
@@ -330,6 +330,10 @@ impl App {
     /// 读取，返回 [`BaseState::Pending`]。
     fn line_change_base(&mut self, index: usize) -> BaseState {
         let doc = &self.editor.documents[index];
+        // 插件给出行标记的文档不再比较。
+        if self.has_plugin_line_marks(doc.id) {
+            return BaseState::None;
+        }
         let Some(path) = doc
             .path
             .clone()

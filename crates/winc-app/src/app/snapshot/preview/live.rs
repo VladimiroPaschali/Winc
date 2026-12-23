@@ -113,7 +113,7 @@ fn deleting_selected_link_label_in_live_preview_removes_whole_link() {
 fn live_find_marks_follow_source_bytes_and_query_changes() {
     let text = "开头的中文段落\n\n第一处\n\n第二处\n";
     let (mut app, dir) = live_doc("md-find-marks", text);
-    assert!(app.run_action(crate::keymap::Action::Find));
+    assert!(app.run_action(winc_keymap::Action::Find));
     for query in ["第一处", "第二处"] {
         app.bars.find.input.set_text(query);
         app.bars.search.query = query.into();
@@ -124,5 +124,49 @@ fn live_find_marks_follow_source_bytes_and_query_changes() {
         let row = y.round() as usize;
         assert_eq!(app.markdown_find_marks(), Some(&[row][..]));
     }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// 回车续出有序列表项后撤销：选区回到回车之前的光标，重做回到新的一项，之后的输入不替换原文。
+#[test]
+fn undoing_a_live_rewrite_restores_the_caret() {
+    use winit::keyboard::{Key, NamedKey};
+    let (mut app, dir) = live_doc("md-undo-caret", "1. One\n2. Two\n3. Three\n");
+    app.editor.active_mut().unwrap().selection = winc_core::Selection::point(6);
+    assert!(app.markdown_key(&Key::Named(NamedKey::Enter), false));
+    let after = app.editor.active().unwrap().selection;
+    app.run(winc_editor::Command::Undo);
+    assert_eq!(
+        app.editor.active().unwrap().selection,
+        winc_core::Selection::point(6)
+    );
+    app.run(winc_editor::Command::Redo);
+    assert_eq!(app.editor.active().unwrap().selection, after);
+
+    // 词内切换加粗、块间空行上带补行切换加粗：撤销回到原来的光标，重做回到标记内的选区。
+    app.editor.active_mut().unwrap().selection = winc_core::Selection::point(4);
+    app.live_format("**");
+    let bold_after = app.editor.active().unwrap().selection;
+    app.run(winc_editor::Command::Undo);
+    assert_eq!(
+        app.editor.active().unwrap().selection,
+        winc_core::Selection::point(4)
+    );
+    app.run(winc_editor::Command::Redo);
+    assert_eq!(app.editor.active().unwrap().selection, bold_after);
+
+    let (mut gap_app, gap_dir) = live_doc("md-undo-gap-format", "Above\n\nBelow\n");
+    gap_app.editor.active_mut().unwrap().selection = winc_core::Selection::point(6);
+    gap_app.live_format("**");
+    let gap_after = gap_app.editor.active().unwrap().selection;
+    gap_app.run(winc_editor::Command::Undo);
+    assert_eq!(
+        gap_app.editor.active().unwrap().selection,
+        winc_core::Selection::point(6)
+    );
+    gap_app.run(winc_editor::Command::Redo);
+    assert_eq!(gap_app.editor.active().unwrap().selection, gap_after);
+
+    let _ = std::fs::remove_dir_all(gap_dir);
     let _ = std::fs::remove_dir_all(dir);
 }

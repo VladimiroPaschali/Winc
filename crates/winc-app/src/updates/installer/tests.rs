@@ -43,3 +43,23 @@ fn a_verified_installer_is_kept_for_exit() {
     assert_eq!(verified, Some((setup, sha256.to_owned())));
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn last_install_error_is_read_once_and_cleared() {
+    let dir = std::env::temp_dir().join(format!("winc-installer-err-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let log = dir.join("install-error.log");
+    std::fs::write(
+        &log,
+        "\u{feff}installer failed with 1603\r\nstack trace\r\n",
+    )
+    .unwrap();
+
+    assert_eq!(
+        take_last_error_in(&dir).as_deref(),
+        Some("installer failed with 1603")
+    );
+    assert!(!log.exists());
+    assert_eq!(take_last_error_in(&dir), None);
+    let _ = std::fs::remove_dir_all(&dir);
+}

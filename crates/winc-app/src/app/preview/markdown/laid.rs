@@ -15,7 +15,8 @@ pub(crate) use winc_typeset::{DETAILS, Memo};
 use crate::app::{App, Focus};
 
 mod block;
-use block::{has_toggles, lay_block, live_raw, with_cx};
+pub(crate) use block::has_toggles;
+use block::{lay_block, live_raw, with_cx};
 
 /// 没有设置 `markdown.size` 时正文字号与编辑器字号之比：编辑器字号 13 逻辑像素时，正文为
 /// 16 逻辑像素。
@@ -1439,16 +1440,11 @@ pub(crate) const FOLD: &str = "\u{1}fold:";
 /// 表格工具栏按钮链接的地址前缀，其后为操作名（见 [`table_tools`]）。
 pub(crate) const TABLE: &str = "\u{1}table:";
 
-/// 标题锚点 `anchor`（`[跳转](#标题)` 里 `#` 后面的部分）在内容里的高度（逻辑像素）；
-/// 找不到该标题时返回 `None`。
+/// 锚点 `anchor`（`[跳转](#标题)` 里 `#` 后面的部分）在内容里的上边缘和高度（逻辑像素），
+/// 找不到时返回 `None`。脚注引用是编号所在那一行，脚注是整条脚注，标题是标题自身，HTML 写的
+/// 锚点是所在的标题或段落。
 ///
 /// `anchor` 先做百分号解码再转小写；以 `fnref-` 开头的锚点指向引用脚注的编号。
-pub(crate) fn anchor_top(app: &App, anchor: &str) -> Option<f32> {
-    anchor_box(app, anchor).map(|(top, _)| top)
-}
-
-/// 锚点 `anchor` 的范围：上边缘（取法同 [`anchor_top`]）和高度。脚注引用是编号所在那一行，脚注是
-/// 整条脚注，标题是标题所在的块。
 pub(crate) fn anchor_box(app: &App, anchor: &str) -> Option<(f32, f32)> {
     let laid = app.preview.markdown.layout.as_ref()?;
     let anchor = crate::app::preview::markdown::percent_decode(anchor).to_lowercase();
@@ -1461,8 +1457,8 @@ pub(crate) fn anchor_box(app: &App, anchor: &str) -> Option<(f32, f32)> {
             None => block
                 .anchors
                 .iter()
-                .find(|(slug, _)| *slug == anchor)
-                .map(|(_, y)| (*y, block.height - y)),
+                .find(|(slug, ..)| *slug == anchor)
+                .map(|(_, y, h)| (*y, *h)),
         }?;
         Some((top + y, h))
     })

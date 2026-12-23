@@ -296,6 +296,9 @@ pub(super) fn apply(plugin: &mut Plugin, locales: &LocaleTables, locale: Locale)
     for button in &mut plugin.buttons {
         resolve(&mut button.title, REQUIRED, problems);
     }
+    for page in &mut plugin.pages {
+        resolve(&mut page.title, REQUIRED, problems);
+    }
     for dialog in &mut plugin.dialogs {
         resolve(&mut dialog.title, REQUIRED, problems);
         resolve(&mut dialog.description, None, problems);

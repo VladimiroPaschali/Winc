@@ -6,7 +6,7 @@ use cpui_render::Rect;
 
 use super::*;
 use crate::app::input::context_menu::{MenuButton, MenuIcon, MenuTarget, menu_below};
-use crate::theme::{BUTTON, TAB_GAP};
+use winc_theme::{BUTTON, TAB_GAP};
 
 /// 工具栏「更多」按钮在按钮区域中使用的序号，不与任何按钮的序号相同。
 pub(crate) const MORE_BUTTON: usize = usize::MAX;

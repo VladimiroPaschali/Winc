@@ -115,6 +115,8 @@ pub(crate) struct PreviewState {
     pub(crate) pdf: pdf::PdfPreview,
     /// LaTeX 文档的编译，各窗格共用。
     pub(crate) latex: latex::LatexBuilds,
+    /// 插件页面标签的布局缓存。
+    pub(crate) pages: crate::plugin_page::PageLayouts,
     /// 分栏预览时在前的一边（左边或上边）占分栏前宽度或高度的比例，取值 0 到 1，`None` 表示
     /// 各占一半。
     ///

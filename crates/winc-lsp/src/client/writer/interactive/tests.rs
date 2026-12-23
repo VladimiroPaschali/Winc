@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::json::Value;
-use crate::{Diagnostic, DiagnosticTags, Severity};
+use crate::{Diagnostic, DiagnosticCode, DiagnosticTags, Severity};
 
 /// 返回从 `line` 行 `start` 列到 `end` 列的协议范围。
 fn span(line: usize, start: usize, end: usize) -> Range {
@@ -26,7 +26,7 @@ fn code_action_context_echoes_diagnostic_tags() {
         severity: Some(Severity::Hint),
         message: "unused import".into(),
         source: Some("rustc".into()),
-        code: Some("unused_imports".into()),
+        code: Some(DiagnosticCode::String("unused_imports".into())),
         tags: DiagnosticTags {
             unnecessary: true,
             deprecated: true,
@@ -54,14 +54,27 @@ fn code_action_context_echoes_diagnostic_tags() {
         "unused_imports"
     );
 
-    let mut plain = String::new();
+    let mut numeric = String::new();
     let request = InteractiveRequest::Actions {
         range: span(0, 3, 3),
         diagnostics: vec![Diagnostic {
+            code: Some(DiagnosticCode::Number(2304)),
             tags: DiagnosticTags::default(),
             ..diagnostic
         }],
     };
-    encode(&mut plain, 8, "file:///a.rs", &request);
-    assert!(!plain.contains("\"tags\""));
+    encode(&mut numeric, 8, "file:///a.ts", &request);
+    assert!(!numeric.contains("\"tags\""));
+    let numeric_value = Value::parse(&numeric).unwrap();
+    let numeric_code = numeric_value
+        .field("params")
+        .and_then(|params| params.field("context"))
+        .and_then(|context| context.field("diagnostics"))
+        .and_then(Value::array)
+        .and_then(|mut items| items.next())
+        .and_then(|item| item.field("code"))
+        .unwrap();
+    assert_eq!(numeric_code.0, "2304");
+    assert_eq!(numeric_code.number::<i32>(), Some(2304));
+    assert_eq!(numeric_code.text(), None);
 }

@@ -20,10 +20,7 @@ fn touch_later(path: &Path) {
 fn changes(dir: &Path, paths: &[&str]) -> Changes {
     Changes {
         paths: paths.iter().map(|p| dir.join(p)).collect(),
-        rescan: false,
-        git: false,
-        repository: false,
-        git_config: false,
+        ..Default::default()
     }
 }
 

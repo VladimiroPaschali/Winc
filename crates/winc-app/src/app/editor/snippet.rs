@@ -30,7 +30,17 @@ impl App {
         span: Option<Range<usize>>,
         additional: Vec<Change>,
     ) -> Option<()> {
-        self.insert_parsed_snippet(&Snippet::parse(source), span, additional)
+        self.insert_parsed_snippet_with(&Snippet::parse(source), span, additional, true)
+    }
+
+    /// 同 [`Self::insert_code_snippet`]，但禁用 `$CLIPBOARD` 变量（用于不受信任的插件补全）。
+    pub(in crate::app) fn insert_code_snippet_without_clipboard(
+        &mut self,
+        source: &str,
+        span: Option<Range<usize>>,
+        additional: Vec<Change>,
+    ) -> Option<()> {
+        self.insert_parsed_snippet_with(&Snippet::parse(source), span, additional, false)
     }
 
     /// 在选区或指定范围插入已解析的代码片段。
@@ -39,6 +49,16 @@ impl App {
         snippet: &Snippet,
         span: Option<Range<usize>>,
         additional: Vec<Change>,
+    ) -> Option<()> {
+        self.insert_parsed_snippet_with(snippet, span, additional, true)
+    }
+
+    fn insert_parsed_snippet_with(
+        &mut self,
+        snippet: &Snippet,
+        span: Option<Range<usize>>,
+        additional: Vec<Change>,
+        allow_clipboard: bool,
     ) -> Option<()> {
         self.sync_snippet();
         let doc = self
@@ -69,7 +89,11 @@ impl App {
                 .take_while(|ch| matches!(ch, ' ' | '\t'))
                 .collect();
             let mut expansion = snippet.expand(&indent, doc.indent().unit(), |name| {
-                shared.resolve(doc, selection, root, &mut self.clipboard, name)
+                if allow_clipboard {
+                    shared.resolve(doc, selection, root, &mut self.clipboard, name)
+                } else {
+                    shared.resolve_preview(doc, selection, root, name)
+                }
             });
             let len = expansion.text.chars().count();
             if !expansion
@@ -350,8 +374,7 @@ impl App {
             .cloned()
             .map(Hit::SnippetChoice)
             .collect();
-        suggest.selected = 0;
-        suggest.first = 0;
+        (suggest.selected, suggest.first, suggest.rows) = (0, 0, 0);
     }
 
     /// 用选中的可选文本替换活动制表位中的全部镜像。

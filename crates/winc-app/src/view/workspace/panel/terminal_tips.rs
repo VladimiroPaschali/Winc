@@ -5,8 +5,8 @@ use winc_i18n::t;
 
 use crate::app::App;
 use crate::app::terminal::HeaderHit;
-use crate::keymap::Action;
-use crate::layout::with_key;
+use winc_keymap::Action;
+use winc_layout::with_key;
 
 /// 返回终端面板标题行上 `hit` 处的悬停提示（按钮矩形和提示文本）；没有提示时返回 `None`。
 pub(super) fn header_tip(app: &App, hit: HeaderHit) -> Option<(Rect, String)> {
@@ -126,8 +126,7 @@ pub(super) fn header_tip(app: &App, hit: HeaderHit) -> Option<(Rect, String)> {
             Some((
                 rect,
                 with_key(
-                    aux_panel_label(
-                        app,
+                    app.aux_panel_label(
                         app.terminal.group_dock(app.terminal_group_under_pointer()?),
                         true,
                     ),
@@ -157,20 +156,5 @@ pub(super) fn header_tip(app: &App, hit: HeaderHit) -> Option<(Rect, String)> {
             Some((rect, label))
         }
         _ => None,
-    }
-}
-
-/// 显示或隐藏辅助栏 `dock` 的按钮的名称：按它在编辑区下方还是右侧说「隐藏下方辅助栏」等，
-/// `open` 为面板现在是否展开（展开时说隐藏）。
-pub(super) fn aux_panel_label(
-    app: &App,
-    dock: crate::app::terminal::Dock,
-    open: bool,
-) -> &'static str {
-    match (app.dock_right(dock), open) {
-        (false, true) => t!("workspace-aux-hide-bottom"),
-        (false, false) => t!("workspace-aux-show-bottom"),
-        (true, true) => t!("workspace-aux-hide-right"),
-        (true, false) => t!("workspace-aux-show-right"),
     }
 }

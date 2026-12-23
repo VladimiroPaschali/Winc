@@ -1,5 +1,5 @@
 name: Bug report
-description: Report a reproducible defect in winc.
+description: Report a reproducible defect in Winc.
 title: "[Bug]: "
 type: Bug
 body:
@@ -11,18 +11,22 @@ body:
     id: area
     attributes:
       label: Area
-      description: The part of winc where the problem appears.
+      description: The part of Winc where the problem appears.
       options:
         - Editor
         - Vim mode
-        - Syntax highlighting / navigation
+        - Syntax highlighting
+        - Language servers
         - Formatting
+        - Debugger
         - Search
-        - File tree
-        - Preview
+        - Files / file tree
+        - Markdown / preview
         - Git
         - Terminal
         - SSH remote / WSL
+        - Plugins
+        - AI
         - Interface / themes
         - Settings / shortcuts
         - Command line
@@ -32,18 +36,41 @@ body:
     validations:
       required: true
   - type: dropdown
+    id: package
+    attributes:
+      label: Package
+      description: How Winc was installed.
+      options:
+        - macOS disk image (.dmg)
+        - Homebrew
+        - Linux AppImage
+        - Linux deb
+        - Linux rpm
+        - Arch Linux (pacman)
+        - Windows installer (.exe / NSIS)
+        - Windows installer (.msi)
+        - Windows portable (.zip)
+        - winget
+        - Scoop
+        - Built from source
+        - Other
+    validations:
+      required: true
+  - type: dropdown
     id: platform
     attributes:
       label: Platform
       description: >-
         The system and processor where the problem occurs. The issue is labeled with it. On
-        macOS, Apple menu → About This Mac shows Apple silicon or Intel.
+        macOS, Apple menu → About This Mac shows Apple silicon or Intel; on Windows, Settings →
+        System → About shows x64-based or ARM-based processor.
       options:
         - macOS (Apple silicon)
         - macOS (Intel)
         - Linux (x86_64)
         - Linux (ARM64)
-        - Windows
+        - Windows (x86_64)
+        - Windows (ARM64)
     validations:
       required: true
   - type: textarea
@@ -51,34 +78,18 @@ body:
     attributes:
       label: Version and system information
       description: >-
-        In winc, open Settings → About and click the version number to copy this information,
-        then paste it here. If winc cannot start, enter the version (`winc --version`), the system
-        version and, on Linux, the desktop environment and whether it uses Wayland or X11. For SSH
-        remote or WSL problems, also name the system of the remote host or the distribution.
+        In Winc, open Settings → About and click the version number to copy this information,
+        then paste it here. If Winc cannot start, enter the version (`winc --version`), the system
+        version and, on Linux, the desktop environment and whether it uses Wayland or X11. For
+        display, scaling, title bar, or input method problems, also note your display scale (for
+        example 125% or 200%), whether the system title bar is enabled, and on Linux the input
+        method framework (fcitx5 or IBus). For SSH remote or WSL problems, name the remote OS or
+        distribution.
       placeholder: |
-        Winc 0.1.970 (arm64)
-        macOS 15.1 (24B83)
+        Winc 0.3.1030 (arm64)
+        macOS 15.3
     validations:
       required: true
-  - type: dropdown
-    id: package
-    attributes:
-      label: Package
-      description: How winc was installed. Needed for install and update problems.
-      options:
-        - macOS disk image
-        - Linux AppImage
-        - Linux deb
-        - Linux rpm
-        - Arch repository
-        - Windows installer (NSIS)
-        - Windows installer (MSI)
-        - Windows portable ZIP
-        - winget
-        - Scoop
-        - Built from source
-    validations:
-      required: false
   - type: textarea
     id: description
     attributes:
@@ -114,5 +125,3 @@ body:
           required: true
         - label: I removed private code, file paths, and personal data from this report.
           required: true
-        - label: This is not a security vulnerability report.
-          required: false

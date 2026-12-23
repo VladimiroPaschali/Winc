@@ -6,7 +6,9 @@
 
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, ChildStdin};
+#[cfg(all(test, unix))]
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
@@ -51,15 +53,12 @@ impl Helper {
     /// # Errors
     ///
     /// `command` 无法启动时返回错误。
+    #[cfg(all(test, unix))]
     pub(super) fn spawn(
         mut command: Command,
         to_local: impl Fn(&str) -> PathBuf + Send + 'static,
         record: impl Fn(Report) + Send + 'static,
     ) -> io::Result<Helper> {
-        // Windows 上图形程序启动命令行程序时默认弹出控制台窗口：`CREATE_NO_WINDOW`（0x0800_0000）
-        // 可避免这一点。
-        #[cfg(windows)]
-        std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000);
         let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

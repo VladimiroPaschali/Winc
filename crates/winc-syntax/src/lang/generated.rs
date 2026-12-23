@@ -4,10 +4,12 @@ mod part1;
 mod part2;
 mod part3;
 mod part4;
+mod part5;
 pub(super) use part1::*;
 pub(super) use part2::*;
 pub(super) use part3::*;
 pub(super) use part4::*;
+pub(super) use part5::*;
 
 use super::Language;
 
@@ -112,6 +114,7 @@ pub(super) static LANGUAGES: &[&Language] = &[
     &VUE,
     &SVELTE,
     &ASTRO,
+    &ANGULAR,
     &LIQUID,
     &NUNJUCKS,
     &JINJA,
@@ -139,5 +142,6 @@ pub(super) static LANGUAGES: &[&Language] = &[
     &GDSCRIPT,
     &MERMAID,
     &NUSHELL,
+    &QML,
     &VERILOG,
 ];

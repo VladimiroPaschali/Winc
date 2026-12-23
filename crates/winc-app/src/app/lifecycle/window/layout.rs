@@ -3,6 +3,10 @@
 use winc_config::plugin::ButtonLocation;
 
 use super::*;
+use crate::app::bar_buttons::PLACED;
+
+/// 分栏时每一边的最小宽度或高度（逻辑像素，取自调参）。
+const SPLIT_MIN: f32 = 240.0;
 
 impl App {
     /// 重新计算各区域的矩形。
@@ -20,6 +24,7 @@ impl App {
         // 都属于原来的文档，回车会在新标签里跳到错误的位置，所以关掉。`close_picker` 会再次
         // 调用本函数，那时面板已经关了。
         if self.overlays.picker.open
+            && self.overlays.picker.tab_windows.is_none()
             && self.editor.active().map(|d| d.id) != self.overlays.picker.doc
         {
             self.close_picker();
@@ -70,13 +75,13 @@ impl App {
             rows,
             self.gutter_width(),
             status_height,
-            self.left_end(),
+            (self.left_end(), self.sidebar_view_count()),
         );
         // 缩略图的行高取整到物理像素，行与行之间不出现半个像素的接缝；至少两个物理像素，微缩
         // 字形才有笔画可见。
         self.layout.minimap_row_height = (MINIMAP_ROW * scale).floor().max(2.0) / scale;
 
-        self.place_git_panel();
+        self.place_git_and_plugin_panels();
         self.place_terminal();
         self.place_docked_outline();
         self.place_window_controls();
@@ -98,9 +103,10 @@ impl App {
         self.sync_plugin_selection();
         self.sync_plugin_buttons();
         if !self.showing_background_pane()
-            && !self
-                .visible_plugin_buttons(ButtonLocation::Toolbar)
-                .is_empty()
+            && (self.toolbar_has_builtin()
+                || !self
+                    .visible_plugin_buttons(ButtonLocation::Toolbar)
+                    .is_empty())
         {
             self.layout.reserve_plugin_toolbar();
         }
@@ -126,10 +132,14 @@ impl App {
             self.layout.picker.y = bottom - self.layout.picker.h;
         }
 
+        self.place_open_editors();
         self.place_outline();
         self.place_tree_filter();
-        // 搜索有自己的列表，不能命中工作区文件树原来的区域。
-        if self.panels.sidebar.view == SidebarView::Search {
+        // 搜索和插件页面有自己的内容，不能命中工作区文件树原来的区域。
+        if matches!(
+            self.panels.sidebar.view,
+            SidebarView::Search | SidebarView::Plugin(_)
+        ) {
             let tree = self.layout.tree;
             self.layout.tree = Rect::new(tree.x, tree.y, 0.0, 0.0);
         }
@@ -144,12 +154,14 @@ impl App {
 
     /// 在编辑区里放置随当前标签变化的部分：标签栏右端的按钮、分栏预览、合并的两侧、缩略图。
     pub(in crate::app) fn place_editor_parts(&mut self) {
+        self.select_document_pane();
+        self.prepare_preview();
         self.place_terminal_return();
         self.place_preview_button();
-        self.place_browser_button();
-        self.place_run_button();
+        self.place_bar_buttons();
         self.place_plugin_buttons();
         self.place_split();
+        self.place_preview_page();
         self.place_merge_panes();
         self.place_minimap();
     }
@@ -181,11 +193,12 @@ impl App {
     /// 在可预览与不可预览的文件之间切换时，按钮组按比例从右侧展开或收起，标签栏随之让出或
     /// 收回空间。
     fn place_preview_button(&mut self) {
-        let present = self.editor.active().is_some_and(|d| d.can_preview());
+        let present = self.can_show_preview();
+        let extra = self.provider_width();
         let share = self.motion.module_fx.preview.share(present);
         let l = &mut self.layout;
         l.preview = Rect::default();
-        let full = crate::layout::PREVIEW_GROUP_W;
+        let full = winc_layout::PREVIEW_GROUP_W + extra;
         if share <= 0.0 || l.tabs.w < full * 2.0 {
             return;
         }
@@ -199,20 +212,24 @@ impl App {
         l.tabs.w -= (full + TAB_GAP) * share;
     }
 
-    /// 当前文件是网页（`App::browser_page`）时，在标签栏右端留出「在浏览器中打开」按钮，标签栏
-    /// 让出该处；出现、消失的动画同预览切换。
-    fn place_browser_button(&mut self) {
-        let fx = &self.motion.module_fx;
-        let share = fx.browser.share(self.browser_page().is_some());
-        self.layout.browser = self.take_tab_button(share);
-    }
-
-    /// 当前文件能在终端中运行（`App::may_run_active_file`）时，在标签栏右端留出「运行当前文件」
-    /// 按钮，标签栏让出该处；出现、消失的动画同预览切换。
-    fn place_run_button(&mut self) {
-        let fx = &self.motion.module_fx;
-        let share = fx.run_file.share(self.may_run_active_file());
-        self.layout.run_file = self.take_tab_button(share);
+    /// 在标签栏和工具栏的右端放置内置按钮（[`PLACED`]），标签栏让出按钮所占的宽度。出现、消失的
+    /// 动画同预览切换。
+    fn place_bar_buttons(&mut self) {
+        let bar = self.layout.plugin_toolbar.inset(TAB_GAP, 0.0);
+        let mut right = bar.right();
+        self.layout.bar_buttons = std::array::from_fn(|i| {
+            let (share, _) = PLACED[i].reveal(self);
+            if PLACED[i].bar != ButtonLocation::Toolbar {
+                return self.take_tab_button(share);
+            }
+            if share <= 0.0 || right - bar.x < BUTTON {
+                return Rect::default();
+            }
+            let h = BUTTON_SMALL.min(bar.h);
+            let rect = Rect::new(right - BUTTON, bar.y + (bar.h - h) / 2.0, BUTTON, h);
+            right = rect.x - TAB_GAP;
+            rect
+        });
     }
 
     /// 在标签栏右端按出现的比例 `share`（0 到 1）留出一个按钮，标签栏让出该处，返回按钮的位置；
@@ -248,7 +265,7 @@ impl App {
             doc.shows_text()
                 && doc.diff.is_none()
                 && doc.log.is_none()
-                && doc.preview_mode() != winc_editor::PreviewMode::Preview
+                && self.display_mode() != Some(winc_editor::PreviewMode::Preview)
         }) && !self.combined_active();
         let l = &mut self.layout;
         if self.config.minimap != Some(true) || !shows_code || l.editor.w < MINIMAP_MIN {
@@ -263,28 +280,37 @@ impl App {
         );
     }
 
+    /// 分栏时两侧都须容纳最小宽度或高度。
+    pub(in crate::app) fn preview_fits(&self, area: Rect) -> bool {
+        let span = if self.split_position().vertical() {
+            area.h
+        } else {
+            area.w
+        };
+        span >= SPLIT_MIN * 2.0
+    }
+
     /// 分栏预览：编辑区按 [`App::split_position`] 左右或上下分开，一边是行号栏和文字，另一边
     /// 画预览，中间一道分隔线。
     ///
     /// 在前的一边（左边或上边）占的比例按 `split_share`（默认各占一半），两边都至少留
     /// `SPLIT_MIN`。编辑区太窄（上下分栏时太矮）、两边都放不下 `SPLIT_MIN` 时不分，只显示源代码。
     fn place_split(&mut self) {
-        // 分栏时每一边的最小宽度或高度（逻辑像素，取自调参）。
-        const SPLIT_MIN: f32 = 240.0;
         // 分隔线两侧各放宽的可拖动范围（逻辑像素，取自调参）。
         const GRIP: f32 = 4.0;
         let share = self.preview.split_share.unwrap_or(0.5);
         let position = self.split_position();
+        let split = self.display_mode();
+        let fits = self.preview_fits(self.layout.editor);
         let l = &mut self.layout;
         l.split = Rect::default();
         l.split_divider = Rect::default();
-        let split = self.editor.active().map(|d| d.preview_mode());
         let total = if position.vertical() {
             l.editor.h
         } else {
             l.editor.w
         };
-        if split != Some(winc_editor::PreviewMode::Split) || total < SPLIT_MIN * 2.0 {
+        if split != Some(winc_editor::PreviewMode::Split) || !fits {
             return;
         }
         let first = (total * share).round().clamp(SPLIT_MIN, total - SPLIT_MIN);

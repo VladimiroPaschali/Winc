@@ -336,7 +336,7 @@ pub(super) fn draw_selection(
                 if let Some(c) = columns {
                     let to = selection.to().min(line_end) - line_start;
                     c.layout(
-                        slice,
+                        (slice, doc.open_field(line)),
                         rule.with_advance(text::Advance::GRID),
                         to,
                         &mut cells,
@@ -557,26 +557,31 @@ pub(in crate::view) fn draw_modal_caret(
                 frame.rect_clipped(edge, 0.0, p.caret, clip);
             }
         }
-        CaretShape::Underline if app.blink.visible => {
+        CaretShape::Underline => {
             let line = Rect::new(block.x, block.bottom() - 2.0, block.w, 2.0);
-            frame.rect_clipped(line, 0.0, p.caret, clip);
+            app.note_blink_rect(line.intersect(clip));
+            if app.blink.visible {
+                frame.rect_clipped(line, 0.0, p.caret, clip);
+            }
         }
-        CaretShape::Block if app.blink.visible => {
-            frame.rect_clipped(block, 1.0, p.caret, clip);
-            if let Some((chars, col)) = under {
-                let c = chars[col];
-                if app.render_control_characters()
-                    && let Some(label) = text::control_label(c)
-                {
-                    draw_control_label(app, frame, (x, y, width), label, p.editor_bg, clip);
-                } else if !c.is_whitespace() && !c.is_control() {
-                    let font = (Font::mono(app.fonts.code), cell, width);
-                    let at = (x, baseline);
-                    draw_grid_cluster(frame, font, at, (chars, col), p.editor_bg, clip);
+        CaretShape::Block => {
+            app.note_blink_rect(block.intersect(clip));
+            if app.blink.visible {
+                frame.rect_clipped(block, 1.0, p.caret, clip);
+                if let Some((chars, col)) = under {
+                    let c = chars[col];
+                    if app.render_control_characters()
+                        && let Some(label) = text::control_label(c)
+                    {
+                        draw_control_label(app, frame, (x, y, width), label, p.editor_bg, clip);
+                    } else if !c.is_whitespace() && !c.is_control() {
+                        let font = (Font::mono(app.fonts.code), cell, width);
+                        let at = (x, baseline);
+                        draw_grid_cluster(frame, font, at, (chars, col), p.editor_bg, clip);
+                    }
                 }
             }
         }
-        CaretShape::Underline | CaretShape::Block => {}
     }
 }
 
@@ -617,13 +622,14 @@ pub(in crate::view) fn draw_extra_caret(
 
 /// 在一行的顶边 `y` 处、横坐标 `x` 绘制一道光标竖线；处于闪烁周期的熄灭阶段时不绘制。
 pub(in crate::view) fn caret_bar(app: &App, frame: &mut Frame<'_>, x: f32, y: f32, clip: Rect) {
+    let bar = Rect::new(
+        app.metrics.text_x(x).x(0),
+        y + 1.0,
+        2.0,
+        app.fonts.line_height - 2.0,
+    );
+    app.note_blink_rect(bar.intersect(clip));
     if app.blink.visible {
-        let bar = Rect::new(
-            app.metrics.text_x(x).x(0),
-            y + 1.0,
-            2.0,
-            app.fonts.line_height - 2.0,
-        );
         frame.rect_clipped(bar, 1.0, app.palette.caret, clip);
     }
 }

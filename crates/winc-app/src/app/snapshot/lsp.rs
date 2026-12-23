@@ -10,6 +10,7 @@ use super::*;
 
 mod diagnostics;
 mod interactive;
+mod plugin;
 mod remote;
 mod rename;
 mod snippet;
@@ -23,7 +24,8 @@ const TIMEOUT: Duration = Duration::from_secs(5);
 /// 固定应答初始化、打开文档和关闭请求的测试服务器。
 ///
 /// 代码操作依次为来源、重构（不可用）和快速修复三类，菜单按类别分组后快速修复在前。
-/// 逐条记录收到的消息及进程号，供测试核对同步顺序。第三个参数为 `every` 时为每个打开的文档
+/// 逐条记录收到的消息及进程号，供测试核对同步顺序；每条经 `dd` 合并后一次写入，多个服务器
+/// 共用记录文件时各条不会交错。第三个参数为 `every` 时为每个打开的文档
 /// 发布诊断，否则只为第一个参数的 URI 发布；为 `quiet` 时悬停没有结果，补全只有一个候选；
 /// 为 `inlay` 时另外提供内联提示：第 0 行 `()` 之后的返回类型，带说明和写进代码的修改。为 `pull`
 /// 时不发布诊断，改为声明拉取诊断：首次请求返回结果 `r1`，带上 `r1` 的请求返回未变。保存后
@@ -53,7 +55,7 @@ reject() {
 }
 while IFS=' ' read -r header length && IFS= read -r blank; do
     body=$(/bin/dd bs=1 count="${length%?}" 2>/dev/null)
-    printf '{"testPid":"%s",%s\n' "$$" "${body#\{}" >> "$trace"
+    printf '{"testPid":"%s",%s\n' "$$" "${body#\{}" | /bin/dd obs=1048576 2>/dev/null >> "$trace"
     case "$body" in
         *'"method":"initialize"'*)
             if [ "$fail" = fail ]; then

@@ -8,22 +8,8 @@ use winc_config::PluginSource;
 use winc_editor::format::Cancel;
 use winit::keyboard::{Key, NamedKey};
 
-use super::git::{
-    file_url, git_commit_all, init_repo, local_git, plugin_app, reload_plugins, temp_dirs,
-    write_manifest,
-};
+use super::git::{file_url, git_commit_all, init_repo, local_git, temp_dirs, write_manifest};
 use super::*;
-
-fn enter(app: &mut App) -> bool {
-    app.alert_key(&Key::Named(NamedKey::Enter), false)
-}
-
-fn alert_names(app: &App, id: &str) -> bool {
-    app.overlays
-        .alert
-        .as_ref()
-        .is_some_and(|alert| alert.message.contains(id))
-}
 
 fn write_plugin(dir: &Path, id: &str, version: &str) {
     write_manifest(dir, id, id, version);
@@ -93,12 +79,9 @@ fn plugins_from_one_repo_check_once_update_by_path_and_keep_each_record() {
     assert_eq!(*calls.lock().unwrap(), 1);
     assert_eq!(app.settings.listed.plugin_update_count(), 2);
 
-    // 「全部更新」由一次克隆更新两个插件，每个插件仍然确认替换。
+    // 「全部更新」由一次克隆直接更新两个同源插件，无需逐个确认替换。
     app.update_all_plugins();
-    assert!(alert_names(&app, "acme.a"));
-    assert!(enter(&mut app));
-    assert!(alert_names(&app, "acme.b"));
-    assert!(enter(&mut app));
+    assert!(app.overlays.alert.is_none());
     assert!(!app.plugin_update_all_running());
     assert_eq!(marker(&root, "acme.a"), "2.0.0");
     assert_eq!(marker(&root, "acme.b"), "2.0.0");
@@ -112,7 +95,7 @@ fn plugins_from_one_repo_check_once_update_by_path_and_keep_each_record() {
     git_commit_all(&git, &repo, "move b");
     reload_plugins(&mut app, &root);
     app.update_plugin_from_git(&root.join("acme.b"));
-    assert!(enter(&mut app));
+    assert!(app.overlays.alert.is_none());
     assert_eq!(marker(&root, "acme.b"), "3.0.0");
     assert_eq!(
         recorded(&app, "acme.b").path.as_deref(),
@@ -126,7 +109,7 @@ fn plugins_from_one_repo_check_once_update_by_path_and_keep_each_record() {
     git_commit_all(&git, &repo, "a 3");
     reload_plugins(&mut app, &root);
     app.update_plugin_from_git(&root.join("acme.a"));
-    assert!(enter(&mut app));
+    assert!(app.overlays.alert.is_none());
     assert_eq!(marker(&root, "acme.a"), "3.0.0");
     assert_eq!(recorded(&app, "acme.a").path.as_deref(), Some("plugins/a"));
 
@@ -257,12 +240,12 @@ fn a_source_with_more_than_32_plugins_scrolls_installs_the_chosen_and_stops_past
     // 各行在 Tab 顺序中只占一项：从行上按 Tab 到「全选」，Shift+Tab 回到原来的行。
     app.plugin_input_key(&Key::Named(NamedKey::Tab));
     let focus = app.overlays.plugin_input.as_ref().unwrap().focus;
-    assert_eq!(focus, crate::layout::PluginInputPart::Remember);
+    assert_eq!(focus, winc_layout::PluginInputPart::Remember);
     app.pointer.modifiers = winit::keyboard::ModifiersState::SHIFT;
     app.plugin_input_key(&Key::Named(NamedKey::Tab));
     app.pointer.modifiers = winit::keyboard::ModifiersState::empty();
     let focus = app.overlays.plugin_input.as_ref().unwrap().focus;
-    assert_eq!(focus, crate::layout::PluginInputPart::Field(39));
+    assert_eq!(focus, winc_layout::PluginInputPart::Field(39));
 
     // 滚轮回到顶部后点击第一行取消勾选，再点击「安装」。
     app.wheel_plugin_input(layout.max_scroll * 2.0);

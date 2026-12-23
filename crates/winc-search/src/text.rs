@@ -494,10 +494,20 @@ pub fn encode(text: &str, encoding: Encoding) -> Result<Vec<u8>, char> {
 pub struct EscapeOrigin {
     /// 显示的一行（不含换行符）对应的文件中的写法；同样内容的行按出现的顺序排列。
     lines: std::collections::HashMap<String, Vec<String>>,
+    /// 键、各行原文和向量分配的容量，构建时累计，避免保存时再扫描全表。
+    storage: usize,
     /// 修改或新增的行是否直接写字符：直接写字符的行多于含转义的行时为真。
     raw: bool,
     /// 文件是否按 ISO-8859-1 存放；与保存的编码不同时原来的写法不能用。
     latin1: bool,
+}
+
+impl EscapeOrigin {
+    /// 长期保留原貌所需的堆空间估算，包括散列表的空槽和控制字节。
+    pub fn retained_bytes(&self) -> usize {
+        let slots = self.lines.capacity().next_power_of_two();
+        self.storage + slots * (size_of::<(String, Vec<String>)>() + 1)
+    }
 }
 
 /// 按 `encoding` 解码后的 `.properties` 文字 `text` 中有 `\uXXXX` 转义时，返回把转义换成字符后的
@@ -543,11 +553,13 @@ pub fn unicode_escapes_view(
         escaped += usize::from(raw != line);
         direct += usize::from(!raw.is_ascii());
         if raw != line || !line.is_ascii() {
-            origin
-                .lines
-                .entry(line.to_owned())
-                .or_default()
-                .push(raw.to_owned());
+            let lines = origin.lines.entry(line.to_owned()).or_insert_with(|| {
+                origin.storage += line.len() + size_of::<String>();
+                Vec::with_capacity(1)
+            });
+            let capacity = lines.capacity();
+            lines.push(raw.to_owned());
+            origin.storage += raw.len() + (lines.capacity() - capacity) * size_of::<String>();
         }
     }
     origin.raw = !latin1 && direct > escaped;
@@ -591,14 +603,19 @@ pub fn encode_with(
     if origin.latin1 != latin1 {
         return encode(text, encoding);
     }
+    // 只有同一行文字对应多种原始写法时才需要记录索引，避免按文件行数分配散列表。
     let mut used: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
     let mut out = String::with_capacity(text.len());
     for (content, end) in split_lines(text) {
         match origin.lines.get(content) {
             Some(raws) => {
-                let n = used.entry(content).or_default();
-                out.push_str(&raws[*n % raws.len()]);
-                *n += 1;
+                if raws.len() == 1 {
+                    out.push_str(&raws[0]);
+                } else {
+                    let n = used.entry(content).or_default();
+                    out.push_str(&raws[*n % raws.len()]);
+                    *n += 1;
+                }
             }
             None if origin.raw => out.push_str(content),
             None => {

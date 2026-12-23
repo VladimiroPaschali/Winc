@@ -15,14 +15,9 @@ use super::branch::{Then, local_name};
 use crate::app::NoticeKind;
 use crate::app::{AlertButton, App, UserEvent};
 
-/// 返回工作树路径的显示文本，发行版路径使用斜杠。
+/// 返回工作树路径的显示文本。
 pub(crate) fn worktree_display_path(path: &Path, root: Option<&Path>) -> String {
-    let text = winc_editor::display_path(path, root);
-    if winc_editor::wsl::locate_here(path).is_some() {
-        text.replace('\\', "/")
-    } else {
-        text
-    }
+    winc_editor::display_path(path, root)
 }
 
 /// 返回工作树位置中分支名称占位符之前的目录。

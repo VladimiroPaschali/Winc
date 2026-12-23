@@ -129,13 +129,17 @@ fn inside(root: &Path, path: &Path) -> Option<PathBuf> {
 fn referenced(plugin: &Plugin) -> impl Iterator<Item = &Path> {
     let grammars =
         (plugin.definitions.iter()).filter_map(|spec| spec.grammar.as_ref()?.as_ref().ok());
-    let icons = plugin
-        .buttons
-        .iter()
-        .filter_map(|button| match &button.icon {
+    fn file(icon: &Option<ButtonIcon>) -> Option<&PathBuf> {
+        match icon {
             Some(ButtonIcon::File(path)) => Some(path),
             _ => None,
-        });
+        }
+    }
+    let icons = (plugin
+        .buttons
+        .iter()
+        .filter_map(|button| file(&button.icon)))
+    .chain(plugin.pages.iter().filter_map(|page| file(&page.icon)));
     // 与当前版本不兼容的插件只读清单、译文和文档。
     (plugin.compatible.then_some(()).into_iter()).flat_map(move |()| {
         (plugin.themes.iter())

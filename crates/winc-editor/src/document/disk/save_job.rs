@@ -9,7 +9,7 @@
 
 use super::*;
 
-use winc_backend::fs::{SaveError, SaveOptions};
+use winc_backend::fs::{SaveError, SaveOptions, StagedSave};
 use winc_i18n::t;
 
 /// 一次要在后台做的保存，由 [`Document::begin_save`] 创建。
@@ -37,10 +37,8 @@ enum Snapshot {
     /// 普通文档的文本、编码，以及上次读写时文件的修改时间和大小。
     Rope {
         rope: Rope,
-        encoding: Encoding,
+        format: SaveFormat,
         known: (Option<Stamp>, u64),
-        /// 按 Unicode 转义保存时各行原来的写法。
-        origin: Option<std::sync::Arc<super::charset::EscapeOrigin>>,
     },
 }
 
@@ -52,6 +50,13 @@ pub struct Saved {
     result: io::Result<Written>,
     /// 文件已被其他程序修改而没有写入时，文件当前的修改时间和大小。
     changed: Option<(Option<Stamp>, u64)>,
+}
+
+impl Saved {
+    /// 后台写入的文本版本。
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
 }
 
 /// 交给另一个进程写出的保存（以管理员身份写入），由 [`Document::begin_handed_save`] 创建：内容已
@@ -76,8 +81,8 @@ impl HandedSave {
             let metadata = winc_backend::fs::metadata(&self.target)?;
             Ok(Written {
                 fresh: None,
-                mtime: metadata.modified,
-                len: metadata.len,
+                remote: None,
+                metadata,
             })
         });
         Saved {
@@ -94,8 +99,8 @@ impl HandedSave {
 struct Written {
     /// 重新打开的刚写好的文件；打不开时为 `None`，继续引用原来的原文件。
     fresh: Option<LargeText>,
-    mtime: Option<Stamp>,
-    len: u64,
+    remote: Option<PathBuf>,
+    metadata: Metadata,
 }
 
 impl SaveJob {
@@ -117,7 +122,8 @@ impl SaveJob {
                 self.private,
                 |out| text.write_as(out, *encoding),
             )
-            .map(|written| Written {
+            .map(|(written, remote)| Written {
+                remote,
                 fresh: winc_backend::fs::open(&self.target, 0)
                     .and_then(|opened| read_large(&self.target, opened, Some(*encoding), None))
                     .inspect_err(|e| {
@@ -128,14 +134,12 @@ impl SaveJob {
                     })
                     .ok()
                     .and_then(|(text, found)| (found == *encoding).then_some(text)),
-                mtime: written.modified,
-                len: written.len,
+                metadata: written,
             }),
             Snapshot::Rope {
                 rope,
-                encoding,
+                format,
                 known,
-                origin,
             } => {
                 let found = winc_backend::fs::metadata(&self.target).ok();
                 let found = found.map(|metadata| (metadata.modified, metadata.len));
@@ -143,14 +147,13 @@ impl SaveJob {
                     changed = found;
                     Err(io::Error::other(t!("editor-original-changed")))
                 } else {
-                    let origin = origin.as_deref();
-                    write_rope(&self.target, rope, *encoding, origin, self.private).map(|written| {
-                        Written {
+                    write_rope(&self.target, rope, format, self.private, None, None, |_| {}).map(
+                        |(written, remote)| Written {
+                            remote,
                             fresh: None,
-                            mtime: written.modified,
-                            len: written.len,
-                        }
-                    })
+                            metadata: written,
+                        },
+                    )
                 }
             }
         };
@@ -188,9 +191,8 @@ impl Document {
             Content::Rope(_) if !winc_backend::is_remote(path) => return Ok(None),
             Content::Rope(rope) => Snapshot::Rope {
                 rope: rope.clone(),
-                encoding: self.encoding,
+                format: self.save_format(),
                 known: (self.disk_mtime, self.disk_len),
-                origin: self.escape_origin.clone(),
             },
             Content::Large(large) if large.original_changed() => {
                 return Err(io::Error::other(t!("editor-original-changed")));
@@ -265,8 +267,12 @@ impl Document {
         } else {
             self.history.mark_saved_version(saved.version);
         }
-        self.disk_mtime = written.mtime;
-        self.disk_len = written.len;
+        self.source = Some(loaded::Source::new(
+            written.remote.map(Arc::from),
+            &written.metadata,
+        ));
+        self.disk_mtime = written.metadata.modified;
+        self.disk_len = written.metadata.len;
         self.conflict = false;
         self.deleted_on_disk = false;
         Ok(())
@@ -288,17 +294,45 @@ pub(in crate::document) fn write_atomic(
     in_memory: bool,
     private: bool,
     write: impl FnOnce(&mut dyn Write) -> io::Result<()>,
-) -> io::Result<Metadata> {
-    let in_distro = crate::wsl::locate_here(path).is_some();
-    let keep_identity = |target: &Path, temp: &Path| crate::wsl::keep_identity(target, temp);
+) -> io::Result<(Metadata, Option<PathBuf>)> {
+    write_checked(path, bom, in_memory, private, None, None, write)
+}
+
+fn write_checked(
+    path: &Path,
+    bom: bool,
+    in_memory: bool,
+    private: bool,
+    expected: Option<&Option<Metadata>>,
+    bounded: Option<(&Path, bool)>,
+    write: impl FnOnce(&mut dyn Write) -> io::Result<()>,
+) -> io::Result<(Metadata, Option<PathBuf>)> {
+    with_save_options(bom, in_memory, private, expected, |options| {
+        if let Some((root, allow_git)) = bounded {
+            winc_backend::fs::save_bounded(path, root, allow_git, options, write)
+                .map(|metadata| (metadata, None))
+        } else {
+            winc_backend::fs::save_resolved(path, options, write)
+        }
+    })
+}
+
+fn with_save_options<T>(
+    bom: bool,
+    in_memory: bool,
+    private: bool,
+    expected: Option<&Option<Metadata>>,
+    save: impl FnOnce(&SaveOptions<'_>) -> Result<T, SaveError>,
+) -> io::Result<T> {
     let options = SaveOptions {
         bom,
         in_memory,
         private,
-        prefer_in_place: in_distro,
-        before_replace: in_distro.then_some(&keep_identity),
+        prefer_in_place: false,
+        before_replace: None,
+        expected,
     };
-    match winc_backend::fs::save(path, &options, write) {
+    match save(&options) {
         Ok(written) => Ok(written),
         Err(SaveError::ReadOnly) => Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
@@ -310,32 +344,90 @@ pub(in crate::document) fn write_atomic(
     }
 }
 
-/// 把 `rope` 按编码 `encoding` 写到 `target`，先写临时文件再改名替换，返回写入后的文件信息。
-///
-/// 非 UTF-8 编码（GBK、UTF-16 等）按原编码写回；遇到该编码无法表示的字符时不写入，并在错误
-/// 信息中指出该字符。
-///
-/// 按 Unicode 转义保存时未修改的行按 `origin` 中原来的写法写回。
+/// 按文档格式保存文字。`observe` 按顺序接收写入的字节（含 BOM），仅保存成功时结果有效。
+/// 非 UTF-8 编码遇到无法表示的字符时不写入。Unicode 转义保留未修改行的原有写法。
 pub(super) fn write_rope(
     target: &Path,
     rope: &Rope,
-    encoding: Encoding,
-    origin: Option<&charset::EscapeOrigin>,
+    format: &SaveFormat,
     private: bool,
-) -> io::Result<Metadata> {
+    expected: Option<&Option<Metadata>>,
+    bounded: Option<(&Path, bool)>,
+    mut observe: impl FnMut(&[u8]),
+) -> io::Result<(Metadata, Option<PathBuf>)> {
+    let encoding = format.encoding;
     if matches!(encoding, Encoding::Utf8 | Encoding::Utf8Bom) {
-        return write_atomic(
+        return write_checked(
             target,
             encoding == Encoding::Utf8Bom,
             true,
             private,
+            expected,
+            bounded,
             |out| {
-                rope.chunks()
-                    .try_for_each(|chunk| out.write_all(chunk.as_bytes()))
+                observe(encoding.bom());
+                for chunk in rope.chunks() {
+                    out.write_all(chunk.as_bytes())?;
+                    observe(chunk.as_bytes());
+                }
+                Ok(())
             },
         );
     }
-    let bytes = charset::encode_with(&rope.to_string(), encoding, origin)
-        .map_err(|c| unencodable(c, encoding))?;
-    write_atomic(target, false, true, private, |out| out.write_all(&bytes))
+    let encoded = format.encode(&rope.to_string())?;
+    let bytes = format.payload(&encoded);
+    write_checked(target, false, true, private, expected, bounded, |out| {
+        out.write_all(bytes)?;
+        observe(bytes);
+        Ok(())
+    })
+}
+
+impl SaveFormat {
+    fn encode(&self, text: &str) -> io::Result<Vec<u8>> {
+        charset::encode_with(text, self.encoding, self.escape_origin.as_deref())
+            .map_err(|c| unencodable(c, self.encoding))
+    }
+
+    fn payload<'a>(&self, bytes: &'a [u8]) -> &'a [u8] {
+        if matches!(self.encoding, Encoding::Utf16Le | Encoding::Utf16Be) && !self.utf16_bom {
+            bytes.strip_prefix(self.encoding.bom()).unwrap_or(bytes)
+        } else {
+            bytes
+        }
+    }
+
+    /// 在后台按原有编码写好关闭文档的基线，UTF-8 直接借用共享文字。
+    ///
+    /// # Errors
+    ///
+    /// 文件版本不符、只读、编码无法表示文字或写入失败时返回错误。
+    pub fn stage_text_copy(
+        &self,
+        path: &Path,
+        root: &Path,
+        allow_git: bool,
+        text: &str,
+        private: bool,
+        expected: Metadata,
+    ) -> io::Result<StagedSave> {
+        let encoded;
+        let bytes = if matches!(self.encoding, Encoding::Utf8 | Encoding::Utf8Bom) {
+            text.as_bytes()
+        } else {
+            encoded = self.encode(text)?;
+            self.payload(&encoded)
+        };
+        with_save_options(
+            self.encoding == Encoding::Utf8Bom,
+            true,
+            private,
+            Some(&Some(expected)),
+            |options| {
+                StagedSave::prepare_bounded(path, root, allow_git, options, |out| {
+                    out.write_all(bytes)
+                })
+            },
+        )
+    }
 }

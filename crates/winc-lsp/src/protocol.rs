@@ -20,10 +20,28 @@ pub struct Diagnostic {
     pub message: String,
     /// 诊断来源。
     pub source: Option<String>,
-    /// 诊断编号的显示文本。
-    pub code: Option<String>,
+    /// 诊断编号，保留服务器给出的整数或字符串类型。
+    pub code: Option<DiagnosticCode>,
     /// 服务器附加的标记。
     pub tags: DiagnosticTags,
+}
+
+/// 诊断编号，对应协议的 `integer | string`；回传 `codeAction` 时原样编码。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DiagnosticCode {
+    /// 整数编号（如 TypeScript 的 `2304`）。
+    Number(i32),
+    /// 字符串编号（如 rustc 的 `"E0425"`）。
+    String(String),
+}
+
+impl std::fmt::Display for DiagnosticCode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Number(number) => write!(f, "{number}"),
+            Self::String(text) => f.write_str(text),
+        }
+    }
 }
 
 /// 诊断的附加标记，对应协议的 `DiagnosticTag`。
@@ -44,6 +62,17 @@ pub struct Diagnostics {
     pub version: Option<i32>,
     /// 本次发布的全部诊断。
     pub items: Vec<Diagnostic>,
+}
+
+/// 服务器报告的文档中未启用的代码范围。
+#[derive(Debug)]
+pub struct InactiveRegions {
+    /// 可与发送时的 URI 逐字节比较的文档 URI。
+    pub uri: String,
+    /// 生成范围时的协议文档版本。
+    pub version: Option<i32>,
+    /// 本次发布的全部范围，列按协商的编码计数。
+    pub regions: Vec<Range>,
 }
 
 /// 定义或引用所在的位置。
@@ -180,6 +209,8 @@ pub struct Capabilities {
     pub completion: Option<CompletionOptions>,
     /// 格式化、重命名、语义标记及其他交互功能。
     pub interactive: InteractiveOptions,
+    /// 服务器在 `initialize` 响应 `serverInfo.version` 中报告的版本号。
+    pub server_version: Option<String>,
 }
 
 /// 仅使用语言服务器结果的符号跳转目标。
@@ -267,6 +298,14 @@ pub struct CompletionItem {
 }
 
 impl CompletionItem {
+    /// 创建名称为 `label`、其余字段为空的候选，不带服务器的原文。
+    pub fn new(label: String) -> Self {
+        Self {
+            label,
+            ..Self::default()
+        }
+    }
+
     /// 是否保留了候选原文，可以向声明支持的服务器获取详情。
     pub fn resolvable(&self) -> bool {
         self.original.is_some()
@@ -418,7 +457,17 @@ pub(crate) fn diagnostics(value: Value<'_>) -> Option<Diagnostics> {
     })
 }
 
-/// 解码一条诊断。将整数编号转为可显示的文字，未识别的级别视为未指定，未识别的标记忽略。
+/// 解码文档标识和未启用的代码范围。
+pub(crate) fn inactive_regions(value: Value<'_>) -> Option<InactiveRegions> {
+    let doc = value.field("textDocument")?;
+    Some(InactiveRegions {
+        uri: crate::server::canonical_uri(&doc.field("uri")?.text()?),
+        version: doc.field("version").and_then(Value::number),
+        regions: list(value.field("regions")?, range)?,
+    })
+}
+
+/// 解码一条诊断。保留编号的整数或字符串类型，未识别的级别视为未指定，未识别的标记忽略。
 fn diagnostic(value: Value<'_>) -> Option<Diagnostic> {
     let mut tags = DiagnosticTags::default();
     for tag in value
@@ -447,7 +496,8 @@ fn diagnostic(value: Value<'_>) -> Option<Diagnostic> {
         source: value.field("source").and_then(Value::text),
         code: value.field("code").and_then(|code| {
             code.text()
-                .or_else(|| code.number::<i32>().map(|n| n.to_string()))
+                .map(DiagnosticCode::String)
+                .or_else(|| code.number::<i32>().map(DiagnosticCode::Number))
         }),
         tags,
     })
@@ -544,6 +594,12 @@ pub(crate) fn capabilities(value: Value<'_>) -> Option<Capabilities> {
         caps.field(name)
             .is_some_and(|value| value.is_true() || value.0.starts_with('{'))
     };
+    let server_version = value
+        .field("serverInfo")
+        .filter(|info| info.0.starts_with('{'))
+        .and_then(|info| info.field("version"))
+        .and_then(Value::string)
+        .and_then(|version| parse_server_version(&version));
     Some(Capabilities {
         encoding,
         sync: SyncOptions {
@@ -577,6 +633,7 @@ pub(crate) fn capabilities(value: Value<'_>) -> Option<Capabilities> {
                     .unwrap_or_default(),
                 resolve: p.field("resolveProvider").is_some_and(Value::is_true),
             }),
+        server_version,
     })
 }
 
@@ -733,6 +790,31 @@ pub(crate) fn completion_item(
     })
 }
 
+/// 提取 `serverInfo.version` 中的单行版本号。
+///
+/// 部分服务器（如 `gopls`）会把构建信息序列化为 JSON 字符串返回，优先取出其中的 `Main.Version`
+/// 或 `Version` 字段；无可读字段时不把原始 JSON 暴露给界面。
+fn parse_server_version(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let candidate = if trimmed.starts_with('{') {
+        let obj = Value(trimmed);
+        obj.field("Main")
+            .filter(|main| main.0.starts_with('{'))
+            .and_then(|main| main.field("Version"))
+            .or_else(|| obj.field("Version"))
+            .or_else(|| obj.field("version"))
+            .and_then(Value::string)?
+    } else {
+        std::borrow::Cow::Borrowed(trimmed)
+    };
+    candidate
+        .lines()
+        .next()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_owned)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -755,5 +837,30 @@ mod tests {
                 description: Some("fn(self) -> Result<T, Self::Error>".to_owned()),
             })
         );
+    }
+
+    #[test]
+    fn capabilities_reads_server_version_from_server_info() {
+        let with_version = capabilities(Value(
+            r#"{"capabilities":{},"serverInfo":{"name":"rust-analyzer","version":" 0.3.2345\nextra"}}"#,
+        ))
+        .unwrap();
+        assert_eq!(with_version.server_version.as_deref(), Some("0.3.2345"));
+
+        // gopls 在 serverInfo.version 中返回序列化的 JSON 构建信息。
+        let gopls = capabilities(Value(
+            r#"{"capabilities":{},"serverInfo":{"name":"gopls","version":"{\"GoVersion\":\"go1.24.0\",\"Main\":{\"Path\":\"golang.org/x/tools/gopls\",\"Version\":\"v0.18.1\"}}"}}"#,
+        ))
+        .unwrap();
+        assert_eq!(gopls.server_version.as_deref(), Some("v0.18.1"));
+
+        let raw_json_without_version = capabilities(Value(
+            r#"{"capabilities":{},"serverInfo":{"name":"x","version":"{\"GoVersion\":\"go1.24.0\"}"}}"#,
+        ))
+        .unwrap();
+        assert_eq!(raw_json_without_version.server_version, None);
+
+        let without_version = capabilities(Value(r#"{"capabilities":{}}"#)).unwrap();
+        assert_eq!(without_version.server_version, None);
     }
 }

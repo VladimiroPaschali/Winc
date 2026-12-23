@@ -148,7 +148,12 @@ pub(super) fn encode(out: &mut String, id: RequestId, uri: &str, request: &Inter
                 }
                 if let Some(code) = &item.code {
                     out.push_str(r#","code":"#);
-                    json::string(out, code);
+                    match code {
+                        crate::DiagnosticCode::Number(number) => {
+                            let _ = write!(out, "{number}");
+                        }
+                        crate::DiagnosticCode::String(text) => json::string(out, text),
+                    }
                 }
                 if let Some(severity) = item.severity {
                     use crate::Severity::*;

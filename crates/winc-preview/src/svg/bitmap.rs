@@ -6,7 +6,7 @@ impl<'a, 'input> Parser<'a, 'input> {
     /// 处理 `<image>`：内嵌（`data:` URL）或同目录的位图。
     ///
     /// 解码后的位图一直保留到绘图释放。一张 SVG 中各不相同的位图合计不超过单张图片解码的上限
-    /// （`crate::image::PIXELS_MAX` 像素，按 RGBA 计），超出的不绘制并记入 `missing`。
+    /// （按 RGBA 计），超出的不绘制并记入 `missing`。
     pub(super) fn image(
         &mut self,
         node: Node<'a, 'input>,
@@ -27,7 +27,7 @@ impl<'a, 'input> Parser<'a, 'input> {
         let pixels = match self.images.get(link) {
             Some(cached) => cached.clone(),
             None => {
-                let budget = crate::image::PIXELS_MAX * 4;
+                let budget = self.image_limit.unwrap_or(crate::image::PIXELS_MAX) * 4;
                 let loaded = self.load_image(link).filter(|p| {
                     let bytes = self.image_bytes + p.rgba.len() as u64;
                     if bytes > budget {
@@ -88,6 +88,10 @@ impl<'a, 'input> Parser<'a, 'input> {
     ///
     /// 网络上的图片、嵌入的 SVG 图片、找不到或无法解码的图片不绘制，并记入 `missing`。
     fn load_image(&mut self, link: &str) -> Option<Pixels> {
+        if self.image_limit == Some(0) {
+            self.miss(winc_i18n::t!("preview-svg-missing-image-undecodable"));
+            return None;
+        }
         let bytes = if let Some(data) = link.strip_prefix("data:") {
             let (meta, payload) = data.split_once(',')?;
             if meta.ends_with(";base64") {
@@ -130,6 +134,12 @@ impl<'a, 'input> Parser<'a, 'input> {
         };
         if bytes.trim_ascii_start().starts_with(b"<") {
             self.miss(winc_i18n::t!("preview-svg-missing-nested-svg"));
+            return None;
+        }
+        if let Some(limit) = self.image_limit
+            && crate::image::check_header(&bytes, limit).is_err()
+        {
+            self.miss(winc_i18n::t!("preview-svg-missing-image-undecodable"));
             return None;
         }
         match crate::image::decode_bytes(&bytes) {

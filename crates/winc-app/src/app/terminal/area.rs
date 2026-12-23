@@ -457,7 +457,10 @@ impl App {
                     .flat_map(TermTab::panes)
                     .any(|tab| tab.busy().is_some())
         });
-        busy && self.confirm_terminal_quit(CloseRequest::Tabs(documents.to_vec()))
+        busy && self.confirm_terminal_quit(CloseRequest::Tabs(
+            self.editor.panes.focused,
+            documents.to_vec(),
+        ))
     }
 
     /// 面板终端拖入编辑器的目标，与文件标签使用相同的边缘拆分和标签插入位置。
@@ -552,7 +555,7 @@ impl App {
 
 /// 返回编辑区中的终端占用的范围：窗格的内容 `body` 向上延伸一个终端标签栏的高度，终端的内容
 /// 仍从 `body` 的上沿开始。
-fn lifted(body: Rect) -> Rect {
+pub(super) fn lifted(body: Rect) -> Rect {
     let lift = header_height(Rect::new(body.x, body.y - HEADER, body.w, 0.0));
     Rect::new(body.x, body.y - lift, body.w, body.h + lift)
 }

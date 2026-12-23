@@ -200,7 +200,8 @@ impl<'a, F: FnMut(&str) -> Variable> Builder<'a, F> {
                         }
                     }
                     if let Some(transform) = transform {
-                        let replacement = transform.apply(&self.text[byte..]);
+                        let budget = MAX_TEXT.saturating_sub(byte);
+                        let replacement = transform.apply_bounded(&self.text[byte..], budget);
                         self.text.truncate(byte);
                         self.stops.truncate(index);
                         self.chars = start;

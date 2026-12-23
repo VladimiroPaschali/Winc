@@ -742,6 +742,56 @@ pub struct Columns {
     pub starts: Vec<usize>,
 }
 
+/// 逐字符切分表格（CSV、TSV）的字段，列宽、对齐和着色共用。
+///
+/// 引号内的分隔符不分列，`"a, b"` 是一个字段。以引号开头的字段可以含有换行，换行后的文字仍属于
+/// 该字段，见 [`Fields::open`]。
+#[derive(Debug, Clone, Copy)]
+pub struct Fields {
+    /// 当前字段的序号，从 0 起。
+    pub field: usize,
+    /// 是否在引号内。
+    quoted: bool,
+    /// 当前字段是否还没有字符。
+    empty: bool,
+    /// 当前字段是否以引号开头。
+    enclosed: bool,
+}
+
+impl Fields {
+    /// 从一行的开头起切分。`open` 是这一行开头所在的引号内字段的序号，行首不在引号内时为 `None`。
+    pub fn new(open: Option<usize>) -> Fields {
+        Fields {
+            field: open.unwrap_or(0),
+            quoted: open.is_some(),
+            empty: open.is_none(),
+            enclosed: open.is_some(),
+        }
+    }
+
+    /// 读入一个字符，返回它是否为结束当前字段的分隔符。是则 `field` 已改为下一个字段。
+    pub fn separates(&mut self, c: char, separator: char) -> bool {
+        if c == separator && !self.quoted {
+            *self = Fields {
+                field: self.field + 1,
+                ..Fields::new(None)
+            };
+            return true;
+        }
+        if c == '"' {
+            self.quoted = !self.quoted;
+            self.enclosed |= self.empty;
+        }
+        self.empty = false;
+        false
+    }
+
+    /// 在此处换行时，下一行开头所在的引号内字段的序号，换行结束整行时为 `None`。
+    pub fn open(&self) -> Option<usize> {
+        (self.quoted && self.enclosed).then_some(self.field)
+    }
+}
+
 /// 相邻两列之间的最小空隙（显示列）。
 ///
 /// 取能分开相邻两列内容的最小值 1：为 0 时相邻列的内容连在一起，取值更大则占用更多水平空间。
@@ -772,12 +822,12 @@ impl Columns {
     ///
     /// `cells` 依次是每个字符起始处的显示列，末尾多一项，为这些字符绘制结束处的显示列；`fields`
     /// 依次是每个字符所属的字段序号（从 0 起）。分隔符属于其前面的字段，其后的字符从下一列的
-    /// 起始显示列开始；引号内的分隔符不分列。
+    /// 起始显示列开始。`open` 见 [`Fields::new`]，不为 `None` 时这一行从该字段所在的列开始。
     ///
     /// 缓冲区由调用方复用：每帧绘制都要为每个可见行计算一次，复用后无需逐行分配内存。
     pub fn layout(
         &self,
-        line: RopeSlice<'_>,
+        (line, open): (RopeSlice<'_>, Option<usize>),
         rule: impl Into<CellRule>,
         limit: usize,
         cells: &mut Vec<usize>,
@@ -788,20 +838,17 @@ impl Columns {
         if let Some(fields) = fields.as_deref_mut() {
             fields.clear();
         }
-        let (mut cell, mut field, mut quoted) = (0, 0, false);
+        let mut at = Fields::new(open);
+        let mut cell = open.map_or(0, |field| self.starts.get(field).copied().unwrap_or(0));
         let mut behind = Behind::default();
         for c in line.chars().take(limit) {
             cells.push(cell);
             if let Some(fields) = fields.as_deref_mut() {
-                fields.push(field);
+                fields.push(at.field);
             }
-            if c == '"' {
-                quoted = !quoted;
-            }
-            if c == self.separator && !quoted {
+            if at.separates(c, self.separator) {
                 cell += 1;
-                field += 1;
-                if let Some(&start) = self.starts.get(field) {
+                if let Some(&start) = self.starts.get(at.field) {
                     cell = cell.max(start);
                 }
             } else {
@@ -814,15 +861,16 @@ impl Columns {
 
 /// 逐个字段调用 `f(字段序号, 显示宽度)`，字段序号从 0 起。
 ///
-/// 分隔符结束当前字段，其宽度不计入字段。换行（`\n`、`\r`）开始新的一行并重置引号状态；
-/// 引号内的分隔符不结束字段。
+/// 分隔符结束当前字段，其宽度不计入字段。换行（`\n`、`\r`）开始新的一行，引号内的字段含有换行时
+/// 每一行各算一次宽度。`open` 见 [`Fields::new`]，返回 `chunks` 之后的一行的 `open`。
 fn for_each_field<'a>(
+    open: Option<usize>,
     chunks: impl IntoIterator<Item = &'a str>,
     separator: char,
     rule: CellRule,
     mut f: impl FnMut(usize, usize),
-) {
-    let (mut field, mut width, mut quoted) = (0, 0, false);
+) -> Option<usize> {
+    let (mut at, mut width) = (Fields::new(open), 0);
     for chunk in chunks {
         // ASCII 字节无需解码和查宽度表：0x20 至 0x7E 的可打印字符占 1 个显示列，其余控制字符按
         // `rule` 计宽（制表符和换行在下面单独处理）。
@@ -832,9 +880,9 @@ fn for_each_field<'a>(
                 if b >= 0xC0
                     && let Some(c) = chunk[i..].chars().next()
                 {
-                    if c == separator && !quoted {
+                    let field = at.field;
+                    if at.separates(c, separator) {
                         f(field, width);
-                        field += 1;
                         width = 0;
                     } else {
                         // 序列中的字符按它前面的两个字符计（键帽之前是 ASCII 数字）。
@@ -847,16 +895,13 @@ fn for_each_field<'a>(
             }
             let c = b as char;
             if c == '\n' || c == '\r' {
-                f(field, width);
-                (field, width, quoted) = (0, 0, false);
+                f(at.field, width);
+                (at, width) = (Fields::new(at.open()), 0);
                 continue;
             }
-            if c == '"' {
-                quoted = !quoted;
-            }
-            if c == separator && !quoted {
+            let field = at.field;
+            if at.separates(c, separator) {
                 f(field, width);
-                field += 1;
                 width = 0;
             } else if c == '\t' {
                 width += char_cells(c, width, rule);
@@ -869,7 +914,8 @@ fn for_each_field<'a>(
             }
         }
     }
-    f(field, width);
+    f(at.field, width);
+    at.open()
 }
 
 /// 按列对齐时各列的最大宽度，可以随改动增量更新，输入时不必重新测量整个文件。
@@ -902,35 +948,42 @@ impl ColumnWidths {
             widths: Vec::new(),
             holders: Vec::new(),
         };
-        widths.add(chunks);
+        widths.add(None, chunks);
         widths
     }
 
     /// 把文字 `removed` 替换为 `inserted` 后更新各列宽度。
     ///
-    /// 两段都必须是完整的行：从行首开始，到换行或文件末尾结束。
+    /// 两段都必须是完整的行：从行首开始，到换行或文件末尾结束。`open` 是两段的第一行开头所在的
+    /// 引号内字段，见 [`Fields::new`]。
     ///
-    /// 某一列最宽的字段全部被删除时结果不再准确，返回 `false`，调用方应重新测量整个文件。
+    /// 某一列最宽的字段全部被删除，或改动使其后的行进入或离开引号时，结果不再准确，返回 `false`，
+    /// 调用方应重新测量整个文件。
     pub fn update<'a, 'b>(
         &mut self,
+        open: Option<usize>,
         removed: impl IntoIterator<Item = &'a str>,
         inserted: impl IntoIterator<Item = &'b str>,
     ) -> bool {
-        self.add(inserted);
+        let after = self.add(open, inserted);
         let (widths, holders) = (&self.widths, &mut self.holders);
         let mut exact = true;
-        for_each_field(removed, self.separator, self.rule, |field, width| {
+        let before = for_each_field(open, removed, self.separator, self.rule, |field, width| {
             if widths.get(field) == Some(&width) {
                 holders[field] = holders[field].saturating_sub(1);
                 exact &= holders[field] > 0;
             }
         });
-        exact
+        exact && before == after
     }
 
-    fn add<'a>(&mut self, chunks: impl IntoIterator<Item = &'a str>) {
+    fn add<'a>(
+        &mut self,
+        open: Option<usize>,
+        chunks: impl IntoIterator<Item = &'a str>,
+    ) -> Option<usize> {
         let (widths, holders) = (&mut self.widths, &mut self.holders);
-        for_each_field(chunks, self.separator, self.rule, |field, width| {
+        for_each_field(open, chunks, self.separator, self.rule, |field, width| {
             if field >= widths.len() {
                 widths.resize(field + 1, 0);
                 holders.resize(field + 1, 0);
@@ -940,7 +993,7 @@ impl ColumnWidths {
             } else if width == widths[field] {
                 holders[field] += 1;
             }
-        });
+        })
     }
 
     /// 各列的起始显示列；列宽不超过 [`MAX_COLUMN_WIDTH`]。
@@ -969,19 +1022,22 @@ pub struct Aligned<'a> {
     pub columns: &'a Columns,
     /// 列宽计算规则。
     pub rule: CellRule,
+    /// 要换算的行开头所在的引号内字段，见 [`Fields::new`]。
+    pub open: Option<usize>,
 }
 
 impl CellLayout for Aligned<'_> {
     fn col_to_cell(&self, line: RopeSlice<'_>, col: usize) -> usize {
         let mut cells = Vec::new();
-        self.columns.layout(line, self.rule, col, &mut cells, None);
+        self.columns
+            .layout((line, self.open), self.rule, col, &mut cells, None);
         cells[cells.len() - 1]
     }
 
     fn cell_to_col(&self, line: RopeSlice<'_>, cell: usize) -> usize {
         let mut cells = Vec::new();
         self.columns
-            .layout(line, self.rule, usize::MAX, &mut cells, None);
+            .layout((line, self.open), self.rule, usize::MAX, &mut cells, None);
         nearest_col(&cells, cell)
     }
 }

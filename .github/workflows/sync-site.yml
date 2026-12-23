@@ -1,0 +1,38 @@
+name: Release · Sync winc.si
+
+# Notifies DEEIX-AI/Winc.si whenever a GitHub Release is published or edited so the website
+# repository updates public/releases/ and src/changelog/ automatically.
+
+on:
+  release:
+    types: [published, edited]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to sync (for example v0.3.1030)"
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  dispatch:
+    name: Notify Winc.si
+    if: >-
+      github.repository == 'DEEIX-AI/Winc'
+      && (github.event_name == 'workflow_dispatch' || !github.event.release.draft)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Dispatch sync workflow in Winc.si
+        env:
+          GH_TOKEN: ${{ secrets.WINC_SITE_DISPATCH_TOKEN }}
+          TAG: ${{ inputs.tag || github.event.release.tag_name }}
+        run: |
+          if [[ -z "${GH_TOKEN:-}" ]]; then
+            echo "::notice::WINC_SITE_DISPATCH_TOKEN is not set; skipping automatic Winc.si dispatch."
+            exit 0
+          fi
+          gh api --method POST repos/DEEIX-AI/Winc.si/dispatches \
+            -f event_type=winc-release \
+            -f "client_payload[tag]=$TAG"
+          echo "Dispatched winc-release for ${TAG} to DEEIX-AI/Winc.si." >> "$GITHUB_STEP_SUMMARY"

@@ -294,7 +294,7 @@ impl App {
 
     /// 打开或关闭暂存区视图：与设置中「Git」一页的「显示暂存区」是同一项（`git.stagingArea`）。
     pub(in crate::app) fn toggle_staging_area(&mut self) {
-        self.settings_toggle(crate::layout::Setting::GitStagingArea);
+        self.settings_toggle(winc_layout::Setting::GitStagingArea);
     }
 
     /// 按设置使提交视图成为暂存区视图或勾选式。
@@ -358,6 +358,32 @@ impl App {
         let Some(entry) = entries.find(|e| e.path == path) else {
             return Vec::new();
         };
+        let mut items = Vec::new();
+        // 变更列表模式沿用 IDEA 习惯：未跟踪文件提供「添加到 Git」，有更改文件提供「提交文件…」；
+        // 暂存区视图沿用 VS Code 习惯：由 `change_items` 提供「暂存 / 取消暂存 / 回滚」。
+        if !self.git.commit.staging() {
+            if entry.untracked() {
+                items.push(MenuEntry::Item(MenuCommand::GitAddFile, true));
+            }
+            items.push(MenuEntry::Item(MenuCommand::GitCommitFile, true));
+        }
+        items.extend(self.change_items(entry));
+        items
+    }
+
+    /// 变更列表模式下从文件右键「提交文件…」触发：切到提交面板、仅勾选该文件并聚焦提交信息框。
+    pub(in crate::app) fn commit_file(&mut self, path: &Path) {
+        if let Some(status) = self.git.status.as_ref() {
+            for entry in &status.entries {
+                self.git.commit.set_checked(entry, entry.path == path);
+            }
+        }
+        self.show_commit_sidebar();
+        self.set_focus(Focus::CommitMessage);
+        self.request_redraw();
+    }
+
+    pub(in crate::app) fn change_items(&self, entry: &Entry) -> Vec<MenuEntry> {
         let mut items = Vec::new();
         // 暂存与取消暂存只在暂存区视图中提供：勾选式下界面上没有暂存区。
         let staging = self.git.commit.staging();
@@ -445,7 +471,7 @@ impl App {
             self.pump_staging();
             return;
         }
-        self.git_refresh();
+        self.git_refresh_status();
         if std::mem::take(&mut self.git.commit.commit_queued) {
             self.git_commit_resumed();
         }

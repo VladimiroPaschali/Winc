@@ -20,9 +20,17 @@ export function msiVersion(version) {
 }
 
 // The update channel served by winc.si. Packages and appcasts are deployed under its URL; a
-// prerelease version (with "-", such as 1.2.0-beta.1) goes to the beta channel.
-export const channelOf = (version) => version.includes("-") ? "beta" : "stable";
-export const channelBase = (version) => `https://winc.si/releases${channelOf(version) === "beta" ? "/beta" : ""}`;
+// nightly prerelease (such as 1.2.0-nightly.1) goes to the nightly channel, and other prereleases
+// (such as 1.2.0-beta.1) go to the beta channel.
+export const channelOf = (version) => {
+  if (/-nightly(?:\.|$)/.test(version)) return "nightly";
+  if (version.includes("-")) return "beta";
+  return "stable";
+};
+export const channelBase = (version) => {
+  const channel = channelOf(version);
+  return `https://winc.si/releases${channel === "stable" ? "" : `/${channel}`}`;
+};
 
 function releaseConfig({ version, thumbprint, key }) {
   if (thumbprint && !/^[0-9A-Fa-f]{40}$/.test(thumbprint)) throw new Error("--thumbprint must be a 40-digit SHA-1 certificate thumbprint");

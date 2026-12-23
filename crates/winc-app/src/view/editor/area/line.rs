@@ -31,6 +31,53 @@ const SWATCH_SCALE: f32 = 0.6;
 /// 当前行追溯至少要有的宽度（逻辑像素，取自调参）：约能写下作者名的开头几个字；再窄时不写，
 /// 不只剩一个「…」。
 const INLINE_BLAME_MIN: f32 = 48.0;
+/// 提交说明至少要能露出的宽度（逻辑像素）：不足时省去「 · 说明」，只保留「作者, 时间」，
+/// 避免在窄窗格（如并排差异）里出现「 · feat:…」之类的无效残片。
+const INLINE_BLAME_SUMMARY_MIN: f32 = 64.0;
+
+/// 在行尾绘制当前行追溯标注（普通编辑器与差异视图共用），返回可悬停的命中矩形与行号。
+///
+/// 空间不足 [`INLINE_BLAME_MIN`] 或起点超出可视左边缘时不绘制；剩余空间能放下完整「作者, 时间」
+/// 但放不下有效说明时自动退化为「作者, 时间」，悬停仍可查看完整提交详情。
+pub(in crate::view) fn draw_inline_blame_tail(
+    app: &App,
+    frame: &mut Frame<'_>,
+    clip: Rect,
+    origin: (f32, f32),
+    baseline: f32,
+    line: usize,
+    text: &str,
+) -> Option<(Rect, usize)> {
+    let (x, y) = origin;
+    let avail = clip.right() - x;
+    if x < clip.x || avail < INLINE_BLAME_MIN {
+        return None;
+    }
+    let p = &*app.palette;
+    let size = app.fonts.ui_small;
+    let shown = if let Some((meta, _)) = text.split_once(" · ")
+        && frame.measure(Font::ui(size), text) > avail
+    {
+        let sep = frame.measure(Font::ui(size), " · ");
+        let meta_w = frame.measure(Font::ui(size), meta);
+        if avail - meta_w - sep >= INLINE_BLAME_SUMMARY_MIN {
+            crate::view::truncate_end(frame, text, size, avail)
+        } else {
+            crate::view::truncate_end(frame, meta, size, avail)
+        }
+    } else {
+        crate::view::truncate_end(frame, text, size, avail)
+    };
+    let hovered = app.pointer.hover == Hover::InlineBlame(line);
+    let color = match hovered {
+        true if app.command_held() => p.accent,
+        true => p.text_muted,
+        false => p.text_dim,
+    };
+    let end = frame.text(Font::ui(size), (x, baseline), &shown, color, clip);
+    let hit = Rect::new(x, y, (end - x).max(0.0), app.fonts.line_height).intersect(clip);
+    (hit.w > 0.0 && hit.h > 0.0).then_some((hit, line))
+}
 
 impl Screen<'_> {
     /// 绘制第 `line` 行。
@@ -71,6 +118,17 @@ impl Screen<'_> {
         let (text_rect, lh) = (self.text_rect, self.lh);
         // 第一段的顶边和基线按 `f64` 计算（见 `Screen::line_y`），基线的算法同 `baseline_in`。
         let y = self.line_y(line);
+        let rows = self.doc.rows_of(line);
+        if self.app.frame.incremental.partial
+            && !frame.damaged(Rect::new(
+                self.editor.x,
+                y as f32,
+                self.editor.w,
+                rows as f32 * lh,
+            ))
+        {
+            return;
+        }
         let metrics = self.app.metrics.mono;
         let lead = (lh - (metrics.ascent + metrics.descent)) / 2.0 + metrics.ascent;
         let baseline = (y + f64::from(lead)).round();
@@ -83,7 +141,6 @@ impl Screen<'_> {
         let head = &chars[..];
         // 按整行断开且该行超出 `head` 时改取可见的行内窗口，否则绘制 `head`；读到了行尾但超过
         // `MAX_LINE_CHARS` 个字符的行同样超出 `head`。
-        let rows = self.doc.rows_of(line);
         let window = (rows > 1 && long)
             .then(|| {
                 let parts = visible_parts(y, rows, text_rect, lh);
@@ -137,7 +194,7 @@ impl Screen<'_> {
         let aligned = self.columns.map(|c| {
             let fields = Some(&mut *column_fields);
             c.layout(
-                slice,
+                (slice, self.doc.open_field(line)),
                 rule.with_advance(text::Advance::GRID),
                 chars.len(),
                 column_cells,
@@ -297,7 +354,10 @@ impl Screen<'_> {
         self.draw_change_marks(frame, row);
         self.draw_blame(frame, row);
         if line_numbers {
-            if self.doc.lsp_attached() && self.lsp_action == Some(row.line) {
+            if self.doc.lsp_attached()
+                && self.lsp_action == Some(row.line)
+                && !self.has_breakpoint(row.line)
+            {
                 *lsp_actions = Some(self.draw_quick_fix(frame, row));
             } else {
                 self.draw_bookmark(frame, row);
@@ -334,7 +394,8 @@ impl Screen<'_> {
         if first_col < colored {
             tokens.clear();
             if let Some(separator) = self.doc.delimiter() {
-                winc_syntax::columns::column_tokens(&head[..colored], separator, tokens);
+                let open = self.doc.open_field(row.line);
+                winc_syntax::columns::column_tokens(&head[..colored], separator, open, tokens);
             } else {
                 tokens.extend_from_slice(lexical);
             }
@@ -359,6 +420,8 @@ impl Screen<'_> {
                 merged_tokens,
             );
         }
+        let shown = (first_col, row.chars.len());
+        (self.app).plugin_highlight_line(self.doc, row.line, shown, tokens, merged_tokens);
     }
 
     /// 绘制缩进参考线和括号对引导线。
@@ -379,31 +442,37 @@ impl Screen<'_> {
         horizontal.clear();
         self.bracket_guides(row, vertical, horizontal);
 
-        for level in (0..*guide_indent).step_by(self.indent_unit.max(1)) {
-            if vertical.iter().any(|guide| guide.cells as usize == level) {
-                continue;
+        let indent_mode = self.app.indent_guides();
+        if indent_mode != winc_config::BracketGuides::Off {
+            for level in (0..*guide_indent).step_by(self.indent_unit.max(1)) {
+                if vertical.iter().any(|guide| guide.cells as usize == level) {
+                    continue;
+                }
+                let active = self
+                    .active_guide
+                    .as_ref()
+                    .is_some_and(|(at, lines)| *at == level && lines.contains(&row.line));
+                if indent_mode == winc_config::BracketGuides::Active && !active {
+                    continue;
+                }
+                let x = (self.origin_x + level as f32 * self.cell).round();
+                // 折成多段且后续各段与第一段缩进相同时，参考线绘制到最后一段；后续各段不缩进时
+                // 只绘制在整行的第一段上。
+                let spanned = match (level < breaks.indent / text::SUB, row.first_part) {
+                    (true, _) => breaks.rows(),
+                    (false, 0) => 1,
+                    (false, _) => 0,
+                };
+                let height = self.lh * spanned as f32;
+                let guide = Rect::new(x, row.y, 1.0, height);
+                let p = &*self.app.palette;
+                let color = if active {
+                    p.indent_guide_active
+                } else {
+                    p.indent_guide
+                };
+                frame.rect_clipped(guide, 0.0, color, self.text_rect);
             }
-            let x = (self.origin_x + level as f32 * self.cell).round();
-            // 折成多段且后续各段与第一段缩进相同时，参考线绘制到最后一段；后续各段不缩进时
-            // 只绘制在整行的第一段上。
-            let spanned = match (level < breaks.indent / text::SUB, row.first_part) {
-                (true, _) => breaks.rows(),
-                (false, 0) => 1,
-                (false, _) => 0,
-            };
-            let height = self.lh * spanned as f32;
-            let guide = Rect::new(x, row.y, 1.0, height);
-            let active = self
-                .active_guide
-                .as_ref()
-                .is_some_and(|(at, lines)| *at == level && lines.contains(&row.line));
-            let p = &*self.app.palette;
-            let color = if active {
-                p.indent_guide_active
-            } else {
-                p.indent_guide
-            };
-            frame.rect_clipped(guide, 0.0, color, self.text_rect);
         }
 
         // 括号对竖线穿过本行显示的各段，软换行的后续各段也延续竖线。
@@ -1002,22 +1071,16 @@ impl Screen<'_> {
         {
             let x = app.metrics.text_x(origin_x).x(units + 4 * text::SUB);
             let x = message_end.map_or(x, |end| x.max(end + 4.0 * self.cell));
-            let right = self.tail_right();
-            if x >= text_rect.x && right - x >= INLINE_BLAME_MIN {
-                let size = app.fonts.ui_small;
-                let shown = crate::view::truncate_end(frame, text, size, right - x);
-                let hovered = app.pointer.hover == Hover::InlineBlame(row.line);
-                let color = match hovered {
-                    true if app.command_held() => p.accent,
-                    true => p.text_muted,
-                    false => p.text_dim,
-                };
-                let clip = Rect::new(text_rect.x, text_rect.y, right - text_rect.x, text_rect.h);
-                let end = frame.text(Font::ui(size), (x, tail_baseline), &shown, color, clip);
-                let hit = Rect::new(x, tail_y, (end - x).max(0.0), self.lh).intersect(clip);
-                if hit.w > 0.0 && hit.h > 0.0 {
-                    *inline_blame_hit = Some((hit, row.line));
-                }
+            let clip = Rect::new(
+                text_rect.x,
+                text_rect.y,
+                (self.tail_right() - text_rect.x).max(0.0),
+                text_rect.h,
+            );
+            if let Some(hit) =
+                draw_inline_blame_tail(app, frame, clip, (x, tail_y), tail_baseline, row.line, text)
+            {
+                *inline_blame_hit = Some(hit);
             }
         }
 
@@ -1287,7 +1350,7 @@ impl Screen<'_> {
         // 灯泡占用同一位置，该行有可用操作时只显示灯泡，灯泡按圆点的颜色着色。
         if let Some((_, color, nth)) = gutter
             && self.app.line_numbers_shown()
-            && !self.doc.bookmarks().contains(row.line)
+            && !self.marked(row.line)
             && self.lsp_action != Some(row.line)
         {
             let rect = self.draw_problem_dot(frame, row, color);
@@ -1342,11 +1405,26 @@ impl Screen<'_> {
         run(at, last, TokenKind::Text);
     }
 
-    /// 将本行标为未使用的诊断覆盖的列（相对 `row.chars`）写入 `out`，升序且合并重叠的部分。
+    /// 按起点合并未启用代码和标为未使用的诊断，将本行需淡化的列写入 `out`。
     ///
-    /// 级别为错误或警告的诊断仍以波浪线标出，文字不变淡。只取 `row.chars` 内的列，超长行截断后
-    /// 未显示的部分不计入。
+    /// 错误和警告本身不引起淡化。列相对 `row.chars`，超长行截断后未显示的部分不计入。
     fn faded_columns(&self, row: &Row<'_>, out: &mut Vec<Range<usize>>) {
+        let len = row.chars.len();
+        let mut add = |range: Range<usize>| {
+            let start = range.start.saturating_sub(row.line_start).min(len);
+            let end = range.end.saturating_sub(row.line_start).min(len);
+            if start >= end {
+                return;
+            }
+            match out.last_mut() {
+                Some(last) if start <= last.end => last.end = last.end.max(end),
+                _ => out.push(start..end),
+            }
+        };
+        let mut inactive = self
+            .doc
+            .inactive_regions(row.line_start..row.line_start + len)
+            .peekable();
         let line = row.line;
         for (range, diagnostic) in self.doc.lsp_diagnostics(line..line + 1) {
             if !diagnostic.tags.unnecessary
@@ -1357,18 +1435,12 @@ impl Screen<'_> {
             {
                 continue;
             }
-            let len = row.chars.len();
-            let start = range.start.saturating_sub(row.line_start).min(len);
-            let end = range.end.saturating_sub(row.line_start).min(len);
-            if start >= end {
-                continue;
+            while let Some(region) = inactive.next_if(|region| region.start <= range.start) {
+                add(region);
             }
-            // 诊断按起点排序，只需与上一段比较。
-            match out.last_mut() {
-                Some(last) if start <= last.end => last.end = last.end.max(end),
-                _ => out.push(start..end),
-            }
+            add(range);
         }
+        inactive.for_each(add);
     }
 }
 

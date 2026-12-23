@@ -80,7 +80,8 @@ impl std::fmt::Debug for WorkspaceResult {
 impl App {
     /// 校验文档版本，已有内容直接使用，尚未打开的文件交给后台读取。
     pub(super) fn apply_lsp_workspace(&mut self, wake: u64, edit: WorkspaceEdit, after: AfterEdit) {
-        let prepared = self.prepare_workspace(wake, edit);
+        let confine_root = matches!(after, AfterEdit::Reply(_));
+        let prepared = self.prepare_workspace(wake, edit, confine_root);
         let Some((encoding, open, unopened)) = prepared else {
             self.finish_lsp_workspace(WorkspaceResult {
                 wake,
@@ -137,6 +138,7 @@ impl App {
         &mut self,
         wake: u64,
         edit: WorkspaceEdit,
+        confine_root: bool,
     ) -> Option<(PositionEncoding, Vec<OpenEdit>, Vec<Unopened>)> {
         if edit.resource_operations || self.editor.all_locked() {
             return None;
@@ -154,6 +156,25 @@ impl App {
         for item in edit.documents {
             let given = winc_editor::shell::lsp_path(&key.root, &item.uri)?;
             let path = self.editor.document_path(&given);
+            let allowed = if winc_backend::is_remote(&key.root) {
+                winc_backend::locate(&path).map(|at| at.target)
+                    == winc_backend::locate(&key.root).map(|at| at.target)
+                    && (!confine_root
+                        || (winc_backend::fs::path_inside(&given, &key.root)
+                            && winc_backend::fs::path_inside(&path, &key.root)))
+                    && !winc_backend::fs::touches_git(&path)
+            } else {
+                let real_root = winc_config::files::canonicalize(&key.root)
+                    .unwrap_or_else(|_| key.root.clone());
+                let inside = (winc_backend::fs::path_inside(&given, &key.root)
+                    || winc_backend::fs::path_inside(&given, &real_root))
+                    && (winc_backend::fs::path_inside(&path, &real_root)
+                        || winc_backend::fs::path_inside(&path, &key.root));
+                (!confine_root || inside) && !winc_backend::fs::touches_git(&path)
+            };
+            if !allowed {
+                return None;
+            }
             // 另一个窗口中打开的文件可能有未保存的修改，在本窗口中修改会产生两份不同的副本。
             if elsewhere(&item.uri)
                 || self.open_in_other_window(&path)
@@ -175,13 +196,12 @@ impl App {
                     return None;
                 }
                 let sent = session.and_then(|session| session.documents.get(&doc.id));
-                if item.version.is_some()
-                    && sent.is_none_or(|sent| sent.version_stale(item.version))
-                {
-                    return None;
-                }
-                // 服务器跟踪的文档还有未发送的修改时，编辑依据的是旧文本；不带版本的编辑同样拒绝。
-                if sent.is_some_and(|sent| sent.has_unsent_edits(doc)) {
+                // 服务器没有收到文档的当前内容时，编辑依据的是旧文本，不带版本的编辑同样拒绝。
+                let stale = match sent {
+                    Some(sent) => sent.version_stale(item.version) || sent.has_unsent_edits(doc),
+                    None => item.version.is_some() || doc.is_dirty(),
+                };
+                if stale {
                     return None;
                 }
                 open.push(OpenEdit {

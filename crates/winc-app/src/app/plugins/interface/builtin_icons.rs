@@ -3,7 +3,7 @@
 use crate::icons::Icon;
 
 /// 返回内置图标名称 `name` 对应的图标。
-pub(super) fn builtin_icon(name: &str) -> Option<Icon> {
+pub(in crate::app) fn builtin_icon(name: &str) -> Option<Icon> {
     Some(match name {
         "run" => Icon::Play,
         "launch" => Icon::PlaySquare,
@@ -70,6 +70,7 @@ pub(super) fn builtin_icon(name: &str) -> Option<Icon> {
         "share" => Icon::Share,
         "generate" => Icon::Sparkle,
         "print" => Icon::Printer,
+        "add" => Icon::Plus,
         _ => return None,
     })
 }

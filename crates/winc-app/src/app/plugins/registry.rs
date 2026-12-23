@@ -10,12 +10,14 @@ use winc_editor::format::Cancel;
 use winc_i18n::{Locale, t};
 use winc_preview::zip::Archive;
 
-use super::community::CommunityError;
+use super::community::{CommunityError, github};
 use super::install::{self, InstallPlugin, invalid, io_problem};
 use super::sources::plugin_dir_name;
 use crate::web::Failure;
 
 const INDEX_URL: &str = "https://raw.githubusercontent.com/DEEIX-AI/winc-registry/main/index.json";
+const INDEX_API_URL: &str =
+    "https://api.github.com/repos/DEEIX-AI/winc-registry/contents/index.json?ref=main";
 const MAX_INDEX: usize = 16 * 1024 * 1024;
 const MAX_ARCHIVE: u64 = 256 * 1024 * 1024;
 
@@ -378,10 +380,11 @@ pub(super) fn parse_index(body: &[u8]) -> Result<Index, CommunityError> {
     })
 }
 
-/// 只读取 Winc 官方索引。迁移到官方域名时只需替换 `INDEX_URL`。
+/// 只读取 Winc 官方索引。迁移到官方域名时只需替换 `INDEX_URL` 和 `INDEX_API_URL`。
+///
+/// 原始文件主机无法访问时改用 GitHub 接口。
 pub(super) fn fetch() -> Result<Index, CommunityError> {
-    let body = crate::web::fetch_compressed(INDEX_URL, 15, MAX_INDEX as u64)
-        .map_err(|error| CommunityError::from_fetch(error, false))?;
+    let body = github::raw_get(INDEX_URL, INDEX_API_URL, 15, MAX_INDEX as u64, &mut false)?;
     parse_index(&body)
 }
 

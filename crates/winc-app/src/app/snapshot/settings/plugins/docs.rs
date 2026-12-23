@@ -7,7 +7,7 @@ use winc_i18n::t;
 use super::*;
 use crate::app::input::context_menu::{MenuCommand, MenuEntry};
 use crate::app::plugins::{CommunityError, MAX_DOC_BYTES, confined_path, parse_readme};
-use crate::layout::{MarketDetailTab, PluginDoc};
+use winc_layout::{MarketDetailTab, PluginDoc};
 
 const DOCS: &str = r#"{"id":"acme.docs","name":"Docs","version":"1.0.0","winc":">=0.2.0"}"#;
 const BARE: &str = r#"{"id":"acme.bare","name":"Bare","version":"1.0.0","winc":">=0.2.0"}"#;
@@ -22,13 +22,7 @@ fn settle(app: &mut App) {
 }
 
 fn plugin_app(dir: &Path) -> App {
-    let mut app = app_with(dir, false);
-    app.config.plugins_enabled = Some(true);
-    app.receive_plugins(Some(Arc::new(PluginCatalog::load(
-        dir.join("plugins"),
-        &[],
-        || true,
-    ))));
+    let mut app = super::plugin_app(dir, &dir.join("plugins"));
     app.open_settings();
     app.settings_show_page(SettingsPage::Plugins);
     app

@@ -144,7 +144,7 @@ fn draw_control_badge(
     draw_control_label(app, frame, (x, y, width), label, color, clip);
 }
 
-/// 一行文字的着色信息：语法记号、淡化列范围（未使用的诊断）与彩虹括号颜色覆盖。
+/// 一行文字的着色信息：语法记号、淡化列范围与彩虹括号颜色覆盖。
 #[derive(Clone, Copy)]
 pub(in crate::view) struct LineStyle<'a> {
     pub(in crate::view) tokens: &'a [winc_syntax::Token],
@@ -372,8 +372,65 @@ pub(in crate::view) fn draw_glyph_run(
                 continue;
             }
         }
+        let ascii_end = ascii_run_end(
+            chars,
+            col,
+            limit.min(bracket_end),
+            ligatures,
+            (x, cell, clip.right()),
+        );
+        if ascii_end - col >= 2 {
+            let mut buf = [0u8; ASCII_RUN];
+            let len = ascii_end - col;
+            for (dst, &ch) in buf[..len].iter_mut().zip(&chars[col..ascii_end]) {
+                *dst = ch as u8;
+            }
+            if let Ok(run) = std::str::from_utf8(&buf[..len]) {
+                frame.cell_ascii_run(font.0, at, cell, run, color, clip);
+                joined = ascii_end;
+                continue;
+            }
+        }
         joined = col + draw_grid_char(frame, font, at, (chars, col), color, clip);
     }
+}
+
+/// 一段批量绘制的 ASCII 字符上限，使用栈上缓冲区避免堆分配。
+const ASCII_RUN: usize = 128;
+
+/// 返回从 `col` 起、在 `limit` 之前可交给 [`Frame::cell_ascii_run`] 批量绘制的 ASCII 图形字符末尾（不含）。
+///
+/// 遇到空白、控制字符、非 ASCII、超出裁剪右边界、开启连字时的后续标点，或后接组合/表情连接符
+/// 时停止，保证行为与逐字符调用 [`draw_grid_char`] 一致。
+fn ascii_run_end(
+    chars: &[char],
+    col: usize,
+    limit: usize,
+    ligatures: bool,
+    (x, cell, clip_right): (f32, f32, f32),
+) -> usize {
+    let limit = limit.min(chars.len()).min(col + ASCII_RUN);
+    let mut end = col;
+    while end < limit {
+        let ch = chars[end];
+        if !ch.is_ascii_graphic() {
+            break;
+        }
+        if ligatures && end > col && ch.is_ascii_punctuation() {
+            break;
+        }
+        if x + (end - col) as f32 * cell > clip_right {
+            break;
+        }
+        if chars.get(end + 1).is_some_and(|&next| {
+            !next.is_ascii()
+                && (winc_emoji::may_join(ch, next) || text::shaping::needs_shaping(next))
+        }) {
+            break;
+        }
+        end += 1;
+    }
+    end
 }
 
 /// 返回第 `col` 列之后第一处虚拟宽度所在的列；没有时为 `usize::MAX`。
@@ -513,6 +570,23 @@ pub(in crate::view) fn draw_grid_cluster(
     draw_grid_unit(frame, font, at, &chars[col..], false, color, clip)
 }
 
+/// 槽位按整数物理像素取整引入的最大误差（物理像素）。
+const SLOT_ROUNDING: f32 = 1.5;
+
+/// 返回绘制宽字符 `c` 时交给 [`Frame::cell_char`] 的宽度。
+///
+/// 槽位 `slot` 取整后可能略窄于字体的字宽，宽度小于字宽时 `cell_char` 会把墨迹宽于槽位的字形
+/// 缩小，斜体的倾斜部分也计入墨迹，同一段文字中只有部分字符变小。字宽只超出槽位取整的误差时
+/// 改用字宽，字形照常绘制。字宽更大的字形（后备字体）仍按槽位缩放。
+fn wide_width(frame: &mut Frame<'_>, font: Font, c: char, slot: f32) -> f32 {
+    let advance = frame.advance(font, c);
+    if advance > slot && (advance - slot) * frame.scale() <= SLOT_ROUNDING {
+        advance
+    } else {
+        slot
+    }
+}
+
 /// 绘制 `chars` 开头的一个单位：emoji 序列、需要整形的一段文字（`whole` 为假时只画其中第一个
 /// 字形簇）或单个字符，返回绘制的字符数（至少为 1）。
 fn draw_grid_unit(
@@ -541,15 +615,12 @@ fn draw_grid_unit(
         {
             return len;
         }
-        frame.cell_char(
-            font,
-            (x, baseline),
-            if slot > 0.0 { slot } else { cell },
-            1,
-            c,
-            color,
-            clip,
-        );
+        let width = match slot {
+            slot if slot > cell => wide_width(frame, font, c, slot),
+            slot if slot > 0.0 => slot,
+            _ => cell,
+        };
+        frame.cell_char(font, (x, baseline), width, 1, c, color, clip);
         return 1;
     }
     let len = winc_emoji::sequence_len(chars.iter().copied());

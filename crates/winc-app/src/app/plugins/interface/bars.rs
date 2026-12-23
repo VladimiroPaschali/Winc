@@ -7,13 +7,15 @@ use super::icons::{ICON_EDGE, tinted};
 use super::overflow::{MORE_BUTTON, place_toolbar};
 use super::selection::SelectionKey;
 use super::*;
-use crate::theme::{BUTTON, BUTTON_SMALL, TAB_GAP};
+use crate::app::bar_buttons::PLACED;
+use winc_theme::{BUTTON, BUTTON_SMALL, TAB_GAP};
 
 type ButtonId = (ButtonLocation, usize);
 
 #[derive(Debug, PartialEq, Eq)]
 struct ButtonContext {
-    doc: DocumentId,
+    /// 当前标签中的文档，没有时为 `None`。
+    doc: Option<DocumentId>,
     language: &'static str,
     path: Option<PathBuf>,
     root: Option<PathBuf>,
@@ -56,7 +58,7 @@ pub(in crate::app) struct WindowInterface {
     pub(super) toolbar_folded: Vec<usize>,
     /// 打开着的「更多」菜单各项所指按钮的标识，下标即菜单项的参数。
     pub(super) overflow_menu: Vec<super::ButtonKey>,
-    pressed: Option<ButtonId>,
+    pub(super) rasters: std::sync::OnceLock<Arc<Mutex<super::icons::Rasters>>>,
     scale: u32,
     icon_request: Option<Instant>,
     masks: [Vec<Option<Arc<Pixels>>>; ButtonLocation::COUNT],
@@ -86,6 +88,7 @@ impl App {
         }
         self.close_plugin_overflow_menu();
         self.hits.plugin_status.clear();
+        self.hits.plugin_sidebar.clear();
         if let Some(plugins) = &mut self.plugins {
             let ui = &mut plugins.interface;
             ui.invalidate_buttons();
@@ -96,7 +99,6 @@ impl App {
             ui.toolbar_rects.clear();
             ui.toolbar_folded.clear();
             ui.masks.iter_mut().for_each(Vec::clear);
-            ui.pressed = None;
             let active = &plugins.active.interface;
             let root = self.editor.root();
             if !active.tracks_root()
@@ -149,39 +151,41 @@ impl App {
         let selection = all.buttons_need_selection;
         let active = self.plugin_button_document();
         let ui = &plugins.interface;
-        let unchanged = match (active, &ui.context) {
-            (None, None) => true,
-            (Some(doc), Some(old)) => {
-                old.doc == doc.id
-                    && old.language == doc.highlighter.language().id
-                    && old.path == doc.path
-                    && old.root.as_deref() == self.editor.root()
-                    && old.pending == doc.is_pending()
-                    && old.selection == selection.then_some((doc.revision, doc.selection))
-                    && old.platform == platform
-                    && old.focus == self.focus
-                    && old.modules == modules
-                    && old.readonly == doc.readonly_reason().is_some()
-                    && old.renaming == self.lsp_renaming()
-            }
-            _ => false,
-        };
+        let path = active.and_then(|doc| doc.path.as_ref());
+        let language = active.map_or("", |doc| doc.highlighter.language().id);
+        let pending = active.is_some_and(winc_editor::Document::is_pending);
+        let readonly = active.is_some_and(|doc| doc.readonly_reason().is_some());
+        let selected = active.filter(|_| selection);
+        let selected = selected.map(|doc| (doc.revision, doc.selection));
+        let unchanged = ui.context.as_ref().is_some_and(|old| {
+            old.doc == active.map(|doc| doc.id)
+                && old.language == language
+                && old.path.as_ref() == path
+                && old.root.as_deref() == self.editor.root()
+                && old.pending == pending
+                && old.selection == selected
+                && old.platform == platform
+                && old.focus == self.focus
+                && old.modules == modules
+                && old.readonly == readonly
+                && old.renaming == self.lsp_renaming()
+        });
         let colors_changed = ui.appearance != Some(appearance);
         if !unchanged || colors_changed {
             let input = self.interface_input(at, platform);
-            let context = active.map(|doc| ButtonContext {
-                doc: doc.id,
-                language: doc.highlighter.language().id,
-                path: doc.path.clone(),
+            let context = ButtonContext {
+                doc: active.map(|doc| doc.id),
+                language,
+                path: path.cloned(),
                 root: self.editor.root().map(Path::to_path_buf),
-                pending: doc.is_pending(),
-                selection: selection.then_some((doc.revision, doc.selection)),
+                pending,
+                selection: selected,
                 platform,
                 focus: self.focus,
                 modules,
-                readonly: doc.readonly_reason().is_some(),
+                readonly,
                 renaming: self.lsp_renaming(),
-            });
+            };
             // 按插件 id 和清单中的顺序取前几个条件成立的按钮，取够后不再判断其余按钮的条件。
             // 工具栏取全部条件成立的按钮，放不下的收进「更多」菜单。
             let make = |bar: usize| {
@@ -194,7 +198,9 @@ impl App {
                     .enumerate()
                     .filter_map(|(index, button)| {
                         let entry = &button.entry;
-                        if context.is_none()
+                        // 侧栏的按钮在没有打开文档时也显示。
+                        let sidebar = bar == ButtonLocation::Sidebar as usize;
+                        if context.doc.is_none() && !sidebar
                             || self.plugin_entry_hidden(entry, &input, at).is_some()
                         {
                             return None;
@@ -231,10 +237,7 @@ impl App {
             let buttons = std::array::from_fn(make);
             if let Some(plugins) = &mut self.plugins {
                 let ui = &mut plugins.interface;
-                if ui.context.as_ref().map(|old| old.doc) != context.as_ref().map(|new| new.doc) {
-                    ui.pressed = None;
-                }
-                ui.context = context;
+                ui.context = Some(context);
                 ui.appearance = Some(appearance);
                 ui.buttons = buttons;
             }
@@ -298,6 +301,11 @@ impl App {
         }
     }
 
+    /// 侧栏是否显示着文件视图。
+    pub(super) fn file_tree_shown(&self) -> bool {
+        self.panels.sidebar.visible && self.panels.sidebar.view == winc_layout::SidebarView::Files
+    }
+
     pub(crate) fn visible_plugin_buttons(&self, bar: ButtonLocation) -> &[VisibleButton] {
         self.plugins
             .as_ref()
@@ -307,6 +315,8 @@ impl App {
     pub(crate) fn plugin_button_rects(&self, bar: ButtonLocation) -> &[(Rect, usize)] {
         match bar {
             ButtonLocation::StatusBar => &self.hits.plugin_status,
+            ButtonLocation::Sidebar if self.file_tree_shown() => &self.hits.plugin_sidebar,
+            ButtonLocation::Sidebar => &[],
             _ if self.showing_background_pane() => &[],
             ButtonLocation::TabBar => self
                 .plugins
@@ -339,7 +349,13 @@ impl App {
             area.w -= button.width + TAB_GAP;
             ui.tab_rects.push((rect, button.index));
         }
-        let bar = self.layout.plugin_toolbar;
+        // 工具栏右端已由内置按钮占用。
+        let builtins = (self.layout.bar_buttons.iter().zip(&PLACED))
+            .filter(|(rect, button)| button.bar == ButtonLocation::Toolbar && rect.w > 0.0)
+            .map(|(rect, _)| rect.w + TAB_GAP)
+            .sum::<f32>();
+        let mut bar = self.layout.plugin_toolbar;
+        bar.w = (bar.w - builtins).max(0.0);
         let buttons: Vec<(usize, f32)> = (ui.buttons[ButtonLocation::Toolbar as usize].iter())
             .map(|button| (button.index, button.width))
             .collect();
@@ -355,9 +371,10 @@ impl App {
     /// 返回位于该点的插件按钮。只返回当前显示列表中的按钮，按钮区域尚未随列表更新时也是如此。
     pub(in crate::app) fn plugin_button_at(&self, x: f32, y: f32) -> Option<ButtonId> {
         let hit =
-            |bar| crate::layout::hit(self.plugin_button_rects(bar), x, y).map(|index| (bar, index));
+            |bar| winc_layout::hit(self.plugin_button_rects(bar), x, y).map(|index| (bar, index));
         hit(ButtonLocation::TabBar)
             .or_else(|| hit(ButtonLocation::Toolbar))
+            .or_else(|| hit(ButtonLocation::Sidebar))
             .or_else(|| {
                 (self.status_bar_shown() && !self.vim_prompt_open())
                     .then(|| hit(ButtonLocation::StatusBar))
@@ -367,39 +384,6 @@ impl App {
                 index == MORE_BUTTON
                     || (self.visible_plugin_buttons(bar).iter()).any(|button| button.index == index)
             })
-    }
-
-    pub(crate) fn plugin_button_pressed(&self, bar: ButtonLocation, index: usize) -> bool {
-        self.plugins
-            .as_ref()
-            .is_some_and(|p| p.interface.pressed == Some((bar, index)))
-    }
-
-    /// 按下插件按钮。按下工具栏的「更多」按钮时随即弹出收起按钮的菜单。
-    pub(in crate::app) fn press_plugin_button(&mut self, bar: ButtonLocation, index: usize) {
-        if index == MORE_BUTTON {
-            self.open_plugin_overflow_menu();
-        } else if let Some(plugins) = &mut self.plugins {
-            plugins.interface.pressed = Some((bar, index));
-            self.request_redraw();
-        }
-    }
-
-    pub(in crate::app) fn release_plugin_button(&mut self) -> bool {
-        let Some(pressed) = self
-            .plugins
-            .as_mut()
-            .and_then(|p| p.interface.pressed.take())
-        else {
-            return false;
-        };
-        let (x, y) = self.pointer.mouse;
-        if self.plugin_button_at(x, y) == Some(pressed) {
-            let (bar, index) = pressed;
-            self.run_plugin_button(bar, index);
-        }
-        self.request_redraw();
-        true
     }
 
     /// 返回栏 `bar` 上第 `index` 个按钮运行的插件命令的完整标识，按钮不运行插件命令时为
@@ -428,6 +412,7 @@ impl App {
             ButtonLocation::TabBar,
             ButtonLocation::Toolbar,
             ButtonLocation::StatusBar,
+            ButtonLocation::Sidebar,
         ]
         .into_iter()
         .any(|bar| {
@@ -454,30 +439,24 @@ impl App {
                 .matches(&self.interface_input(at, self.plugin_command_context_at(at).platform()))
         {
             let force = self.alt_held();
-            self.run_interface_target(button.entry.target.clone(), at, force);
+            let target = button.entry.target.clone();
+            self.run_interface_target(target, at, code::CodeSource::Button, force);
         }
     }
 
-    pub(crate) fn plugin_button_tooltip(
+    /// 返回栏 `bar` 上第 `index` 个按钮的悬停提示。
+    pub(in crate::app) fn plugin_button_tip(
         &self,
         bar: ButtonLocation,
         index: usize,
-    ) -> Option<(Rect, String)> {
-        let hits = self.plugin_button_rects(bar);
-        let rect = hits.iter().find(|(_, i)| *i == index)?.0;
+    ) -> Option<String> {
         if index == MORE_BUTTON {
-            return Some((rect, t!("workspace-tip-more-buttons").to_owned()));
+            return Some(t!("workspace-tip-more-buttons").to_owned());
         }
-        let button = self
-            .visible_plugin_buttons(bar)
-            .iter()
-            .find(|b| b.index == index)?;
-        if self.plugin_button_running(bar, index) {
-            return Some((
-                rect,
-                t!("plugin-button-stop", title = button.title.as_str()),
-            ));
-        }
-        Some((rect, button.title.clone()))
+        let button = (self.visible_plugin_buttons(bar).iter()).find(|b| b.index == index)?;
+        Some(match self.plugin_button_running(bar, index) {
+            true => t!("plugin-button-stop", title = button.title.as_str()),
+            false => button.title.clone(),
+        })
     }
 }

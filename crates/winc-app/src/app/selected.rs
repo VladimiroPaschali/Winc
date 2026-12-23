@@ -82,6 +82,8 @@ pub(in crate::app) enum Picked {
         from: usize,
         to: usize,
     },
+    /// 插件文档的快照和选区序号。
+    View(DocumentId, u64),
     /// 终端标签 `id` 中的选区。
     Terminal { id: u16, from: Point, to: Point },
 }
@@ -103,7 +105,14 @@ impl App {
                     _ => Picked::Nothing,
                 }
             }
+            Focus::Editor if self.preview_has_focus() => self
+                .preview_page()
+                .and_then(|tab| self.document_selection(tab).map(|n| Picked::View(tab, n)))
+                .unwrap_or(Picked::Nothing),
             Focus::Editor => match self.editor.active() {
+                Some(doc) if crate::app::plugins::page_input::is_page(doc) => self
+                    .document_selection(doc.id)
+                    .map_or(Picked::Nothing, |n| Picked::View(doc.id, n)),
                 Some(doc) if doc.edits_text() && !doc.selection.is_empty() => Picked::Doc {
                     id: doc.id,
                     revision: doc.revision,
@@ -131,6 +140,10 @@ impl App {
     pub(in crate::app) fn selected_for(&self, picked: Picked) -> Option<Selected> {
         match picked {
             Picked::Nothing => None,
+            Picked::View(doc, epoch) => (self.document_selection(doc) == Some(epoch))
+                .then(|| self.document_selected(doc))
+                .flatten()
+                .map(Selected::copied),
             Picked::Doc { from, to, .. } => {
                 let doc = self.editor.active()?;
                 let Some(rope) = doc.text().rope() else {

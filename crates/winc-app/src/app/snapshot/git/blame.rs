@@ -74,7 +74,7 @@ fn shoot_blame() {
         app.on_mouse_move(l.gutter.x + 40.0, y);
         app.overlays.tooltip.since = Some(
             std::time::Instant::now()
-                - crate::theme::TOOLTIP_DELAY
+                - winc_theme::TOOLTIP_DELAY
                 - crate::app::animation::TOOLTIP_FADE,
         );
         shoot(&mut app, &format!("blame-{theme}"));

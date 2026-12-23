@@ -12,8 +12,8 @@ use super::App;
 use super::helper::{bytes_path, reported_path};
 use super::locate::{locations, position, url_across};
 use super::tab::{TermTab, cells_text, col_at, logical_text};
+use crate::app::NoticeKind;
 use crate::app::plugins::problems::char_column;
-use crate::app::{Focus, NoticeKind};
 use crate::system;
 use cpui_render::Rect;
 use winc_editor::goto::{self, TargetPos};
@@ -422,22 +422,20 @@ impl App {
                 self.reveal_path(&path);
             }
             Target::File { path, line, col } => {
-                self.open_path(&path);
                 if let Some(line) = line {
+                    self.open_text_path(&path);
                     self.jump_to(line - 1, col.unwrap_or(1) - 1, 0);
+                } else {
+                    self.open_path(&path);
                 }
             }
             Target::Problem { path, line, col } => {
-                self.open_path(&path);
-                if self.editor.active().is_some() {
-                    self.set_focus(Focus::Editor);
-                    self.when_loaded(move |app| {
-                        let byte = col.unwrap_or(1) - 1;
-                        let col = (app.editor.active())
-                            .map_or(byte, |doc| char_column(doc.text(), line - 1, byte));
-                        app.go_to(line - 1, col, 0);
-                    });
-                }
+                self.open_path_then(&path, move |app| {
+                    let byte = col.unwrap_or(1) - 1;
+                    let col = (app.editor.active())
+                        .map_or(byte, |doc| char_column(doc.text(), line - 1, byte));
+                    app.go_to(line - 1, col, 0);
+                });
             }
         }
         self.request_redraw();

@@ -94,6 +94,24 @@ fn shared_pins_stay_first_without_changing_the_active_document() {
 }
 
 #[test]
+fn pinned_plugin_pages_keep_their_indices_across_panes() {
+    let mut editor = editor();
+    let page = editor.open_page("Preview");
+    let id = editor.documents[page].id;
+    editor.pin_tab(page, true);
+    assert_eq!(editor.page_index(id), Some(0));
+
+    editor.active = Some(1);
+    editor.split(Axis::Row).unwrap();
+    let other = editor.open_page("Details");
+    let details = editor.documents[other].id;
+    editor.unsplit();
+    assert_eq!(editor.page_index(id), Some(0));
+    assert_eq!(editor.page_index(details), Some(2));
+    assert_eq!(editor.active().unwrap().id, details);
+}
+
+#[test]
 fn closing_a_link_tab_only_returns_to_a_surviving_opener_in_its_pane() {
     let mut editor = editor();
     let source = editor.documents[0].id;

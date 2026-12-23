@@ -14,7 +14,7 @@ mod sync;
 
 #[test]
 fn focus_changes_opens_the_list_and_keeps_preview_navigation_there() {
-    use crate::keymap::{Custom, KeyCode, Mods, Preset, Stroke, install};
+    use winc_keymap::{Custom, KeyCode, Mods, Preset, Stroke, install};
 
     let Some((mut app, root)) = git_app("git-focus-changes", false) else {
         return;
@@ -42,8 +42,11 @@ fn focus_changes_opens_the_list_and_keeps_preview_navigation_there() {
 
     app.commit_list_key(&Key::Named(NamedKey::ArrowDown));
     assert_eq!(app.focus, Focus::CommitList);
-    let diff = app.editor.active().unwrap().diff.as_deref().unwrap();
-    assert_eq!(diff.repo_path.as_deref(), Some(second.as_path()));
+    // 未跟踪的文件在预览标签中打开文件本身。
+    let doc = app.editor.active().unwrap();
+    assert!(doc.diff.is_none());
+    assert_eq!(doc.path.as_deref(), Some(second.as_path()));
+    assert_eq!(app.preview_index(), app.editor.active);
 
     app.commit_list_key(&Key::Named(NamedKey::Tab));
     assert_eq!(app.focus, Focus::CommitMessage);
@@ -91,7 +94,7 @@ fn shoot_commit_view() {
         app.on_mouse_move(log.x + 4.0, log.y + 4.0);
         app.overlays.tooltip.since = Some(
             std::time::Instant::now()
-                - crate::theme::TOOLTIP_DELAY
+                - winc_theme::TOOLTIP_DELAY
                 - crate::app::animation::TOOLTIP_FADE,
         );
         shoot(&mut app, if dark { "commit-dark" } else { "commit-light" });

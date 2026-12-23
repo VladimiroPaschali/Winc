@@ -58,9 +58,12 @@ impl App {
             editor,
             terminal: terminal::TerminalPanel::default(),
             run: terminal::run::RunConfigs::default(),
+            debug: Default::default(),
             remote_projects: Default::default(),
             store: crate::app::settings::Store {
                 problems: Vec::new(),
+                languages: (config.plugins_enabled != Some(true))
+                    .then(|| winc_syntax::languages().iter().map(|l| l.id).collect()),
                 saved_config: config.clone(),
                 config_path: None,
                 state_path: None,
@@ -69,17 +72,20 @@ impl App {
             },
             config,
             plugins: None,
-            plugin_command_runs: Default::default(),
-            plugin_secrets: Default::default(),
-            theme_choice,
+            plugin_runtime: Default::default(),
+            page_waits: Default::default(),
             state: State::default(),
             lsp: Default::default(),
             backup: backup::BackupState::default(),
             opened_terminal: None,
             one_off: Default::default(),
             palette,
-            themes,
-            themes_edited_at: None,
+            appearance: lifecycle::appearance::AppearanceState {
+                theme_choice,
+                themes,
+                themes_edited_at: None,
+                wallpaper: Default::default(),
+            },
             fonts,
             metrics,
             focus: Focus::Editor,
@@ -103,7 +109,7 @@ impl App {
                 text_drag_doc: None,
                 cursor_inside: false,
             },
-            touch: Default::default(),
+            input: Default::default(),
             window: Default::default(),
             blink: Default::default(),
             ime: Default::default(),
@@ -121,6 +127,7 @@ impl App {
                 max_scroll_x: None,
                 line_widths: ((winc_editor::DocumentId(0), 0, 0, 0), Default::default()),
                 ruler_cache: None,
+                word_cache: std::collections::HashMap::new(),
                 highlight_pending: false,
                 brace_cache: std::collections::HashMap::new(),
             },
@@ -135,6 +142,7 @@ impl App {
                 markdown: preview::markdown::MarkdownPreview::default(),
                 pdf: preview::pdf::PdfPreview::default(),
                 latex: preview::latex::LatexBuilds::default(),
+                pages: Default::default(),
                 split_share: None,
             },
             motion: crate::app::animation::Motions {
@@ -155,7 +163,6 @@ impl App {
                 caret_motion: None,
             },
             release_notes: Default::default(),
-            wallpaper: Default::default(),
             key_path: Default::default(),
             panels: crate::app::workspace::Panels {
                 tree: Default::default(),
@@ -168,6 +175,7 @@ impl App {
                 name_input: None,
                 global: GlobalSearch::default(),
                 outline: OutlineState::default(),
+                open_editors: Default::default(),
             },
             scroll: crate::app::scroll::ScrollState {
                 bars: Scrollbars::default(),
@@ -191,12 +199,14 @@ impl App {
                 picker: Default::default(),
                 context_menu: None,
                 menu_button: None,
+                menu_above: None,
                 #[cfg(target_os = "macos")]
                 native_menu: None,
                 #[cfg(target_os = "macos")]
                 next_native_menu: 0,
                 tooltip: Default::default(),
                 color_picker: None,
+                project_icon_dialog: None,
                 swatch_hits: Default::default(),
             },
             text_content_w: 0.0,
@@ -224,6 +234,7 @@ impl App {
                 solo: false,
                 open_alone: None,
                 project_offer: None,
+                project_icon: Default::default(),
                 changes_due: None,
                 rereads: Default::default(),
                 saves: Default::default(),
@@ -239,8 +250,6 @@ impl App {
                 commands: Vec::new(),
                 closed: Vec::new(),
             },
-            pending_chord: None,
-            taps: Default::default(),
             setup: Default::default(),
             settings: SettingsState::default(),
             format: FormatState::new(formatter()),
@@ -271,6 +280,7 @@ impl App {
                 frame_log: crate::frame_log::FrameLog::from_env(),
                 presented: 0,
                 dirty: true,
+                incremental: Default::default(),
                 after_paint: None,
             },
             link: crate::app::lifecycle::AppLink {
@@ -299,15 +309,14 @@ impl App {
         }
         app.load_changelists_from_state();
         app.prepare_remote_servers(true);
+        app.refresh_project_icon();
         app
     }
 
     /// 注册 macOS 的系统回调：菜单栏的「设置…」「更新日志」、右键菜单和目录菜单的选中项、`⌘Q`
     /// 和应用内更新（菜单中的「检查更新」、定时检查）。
     ///
-    /// 回调只向事件循环发送一个事件，由事件循环处理。没有需要询问的内容（未保存的修改、终端中
-    /// 运行的程序）时，`⌘Q` 的拦截回调返回 `true`，允许退出；否则返回 `false` 取消本次退出，并
-    /// 发送 `QuitRequested`，由事件循环询问。
+    /// 需要询问或等待插件停止时，退出请求交给事件循环统一处理。
     pub(super) fn install_system_hooks(&mut self) {
         // 其他平台：以 AppImage 运行或由安装包安装时由应用自行更新（`updates.rs`），
         // 结果同样交给应用层。
@@ -402,7 +411,7 @@ impl App {
 
             let ask = Arc::clone(&self.ask_on_quit);
             crate::macos::intercept_quit(move || {
-                if !ask.load(Ordering::Relaxed) {
+                if !ask.load(Ordering::Relaxed) && !crate::app::plugins::code::launching_plugins() {
                     return true;
                 }
 

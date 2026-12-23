@@ -12,6 +12,47 @@ const GRAPH_LIMIT: usize = 50_000;
 const REMOTE_GRAPH_LIMIT: usize = 10_000;
 
 impl Git {
+    /// 日志作者候选，按提交数排序。同名作者用邮箱区分。
+    ///
+    /// # Errors
+    ///
+    /// 命令出错、超时或取消时返回原因。
+    pub fn log_authors(&self, root: &Path, cancel: &Cancel) -> Result<Vec<String>, String> {
+        let mut command = self.command(root);
+        command
+            .args(["shortlog", "-sne"])
+            .args(ALL_REVISIONS)
+            .arg("--");
+        let out = self.run(&mut command, LOG_TIMEOUT, cancel)?;
+        Ok(String::from_utf8_lossy(&out)
+            .lines()
+            .filter_map(|line| line.split_once('\t').map(|(_, author)| author.to_owned()))
+            .collect())
+    }
+
+    /// 仅从提交树列出文件和目录，不遍历工作区或读取文件。
+    ///
+    /// # Errors
+    ///
+    /// 命令出错、超时或取消时返回原因。
+    pub fn log_paths(&self, root: &Path, cancel: &Cancel) -> Result<Vec<String>, String> {
+        let mut command = self.command(root);
+        command.args(["log", "-1", "--format=%H", "--ignore-missing", "HEAD", "--"]);
+        let head = self.run(&mut command, LOG_TIMEOUT, cancel)?;
+        let head = String::from_utf8_lossy(&head);
+        if head.trim().is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut command = self.command(root);
+        command.args(["ls-tree", "-rtz", "--name-only", head.trim()]);
+        let out = self.run(&mut command, LOG_TIMEOUT, cancel)?;
+        Ok(out
+            .split(|b| *b == 0)
+            .filter(|s| !s.is_empty())
+            .filter_map(|path| std::str::from_utf8(path).ok().map(str::to_owned))
+            .collect())
+    }
+
     /// 返回 `path` 在 `HEAD` 里的内容，见 [`Git::content_at`]。
     ///
     /// `HEAD` 里没有该文件（包括还没有提交过）时返回 `Ok(None)`。
@@ -321,6 +362,40 @@ impl Git {
         }
         // 分离的 `HEAD` 不是引用，单独判断。
         Ok(self.is_ancestor(root, oid, "HEAD", cancel))
+    }
+
+    /// 返回 `branches` 可达但尚未合入当前 `HEAD` 的提交号集合（最多返回 2000 条）。
+    ///
+    /// 用于在日志中按分支筛选时区分哪些提交尚未合并到当前分支。
+    ///
+    /// # Errors
+    ///
+    /// `git` 运行失败（例如仓库尚无 `HEAD` 提交）、超时或被取消时返回原因。
+    pub fn unmerged_commits(
+        &self,
+        root: &Path,
+        branches: &[String],
+        cancel: &Cancel,
+    ) -> Result<std::collections::HashSet<String>, String> {
+        let mut command = self.command(root);
+        command.args(["rev-list", "--max-count=2000"]);
+        let mut added = false;
+        for branch in branches {
+            if !branch.is_empty() && !branch.starts_with('-') {
+                command.arg(branch);
+                added = true;
+            }
+        }
+        if !added {
+            return Ok(std::collections::HashSet::new());
+        }
+        command.arg("^HEAD");
+        let output = self.run(&mut command, SHOW_TIMEOUT, cancel)?;
+        Ok(String::from_utf8_lossy(&output)
+            .lines()
+            .filter(|line| !line.is_empty())
+            .map(str::to_owned)
+            .collect())
     }
 
     /// 返回文件 `path` 在当前历史中最近一次提交之前的那个提交号（`git log -n 2` 的第二条）。
@@ -771,6 +846,15 @@ fn add_filters(command: &mut Command, query: &LogQuery) {
     }
 }
 
+/// 所有分支和标签，含游离的 HEAD；允许仓库还没有提交。
+const ALL_REVISIONS: [&str; 5] = [
+    "--ignore-missing",
+    "--branches",
+    "--remotes",
+    "--tags",
+    "HEAD",
+];
+
 /// 追加日志从哪些提交往回查找；其后只能是 `--` 和路径。
 ///
 /// 分支名前面加 `--end-of-options`：叫 `-x` 的分支不会被当成选项。
@@ -779,15 +863,8 @@ fn add_revisions(command: &mut Command, query: &LogQuery) {
         ([], BranchScope::All, Some(_)) => {
             command.arg("HEAD");
         }
-        // 尚无提交的仓库没有 `HEAD`。
         ([], BranchScope::All, None) => {
-            command.args([
-                "--ignore-missing",
-                "--branches",
-                "--remotes",
-                "--tags",
-                "HEAD",
-            ]);
+            command.args(ALL_REVISIONS);
         }
         ([], BranchScope::Local, _) => {
             command.arg("--branches");
@@ -796,7 +873,9 @@ fn add_revisions(command: &mut Command, query: &LogQuery) {
             command.arg("--remotes");
         }
         (branches, _, _) => {
-            command.arg("--end-of-options").args(branches);
+            command
+                .args(["--ignore-missing", "--end-of-options"])
+                .args(branches);
         }
     }
 }

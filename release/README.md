@@ -14,7 +14,8 @@ of releasing it again. To retry a failed build, rerun the Release workflow on th
 | Path | Contents |
 | --- | --- |
 | `.github/workflows/release-tag.yml` | Tags each merge into `main` and starts the Release workflow |
-| `.github/workflows/release.yml` | Entry point: prepare, the six platform builds, and the draft |
+| `.github/workflows/nightly.yml` | Daily automated nightly tag from `dev` (04:00 UTC+8) when new commits exist |
+| `.github/workflows/release.yml` | Entry point: prepare, the six platform builds, and the draft (or nightly prerelease) |
 | `.github/workflows/release-arch-repo.yml` | Stages the signed Arch repository after a stable release is published |
 | `.github/workflows/release-{prepare,macos,linux,windows}.yml` | Reusable jobs called by `release.yml` |
 | `.github/actions/build-setup/` | Shared source check and toolchain setup; pins the release Rust version |
@@ -39,9 +40,16 @@ tag that moved after the build began.
 
 The Release workflow can also be dispatched manually. With `release_tag` set, a branch-context request
 dispatches a new run on that existing tag. With no tag selected, a branch run builds downloadable
-Actions artifacts and does not create a Release. The builds sign the update feed, so a branch run
-needs that branch added to the `release` environment's deployment branches first. An existing
-version tag is not recreated; rerun the Release workflow on that tag to retry a failed build.
+Actions artifacts (and can select a single platform via `targets`) without creating a Release. The
+builds sign the update feed, so a branch run needs that branch added to the `release` environment's
+deployment branches first. An existing version tag is not recreated; rerun the Release workflow on
+that tag to retry a failed build.
+
+Nightly builds run from `.github/workflows/nightly.yml` against a separate `nightly` environment
+(deployment tag rule `v*-nightly.*`, no manual reviewer gate, and a dedicated
+`WINC_UPDATE_PRIVATE_KEY` secret). Windows nightly builds default to unsigned (`windows_signing=none`)
+to preserve SignPath quota, publish directly as GitHub prereleases (`make_latest=false`), and prune
+older nightly releases and tags beyond the newest 14.
 
 ## Signing configuration
 
@@ -90,8 +98,10 @@ version (see below). Neither needs a repository Variable.
 | Windows x86_64 | `windows-x64-setup.exe`, `windows-x64.msi`, `windows-x64-portable.zip` |
 | Windows ARM64 | `windows-arm64-setup.exe`, `windows-arm64.msi`, `windows-arm64-portable.zip` |
 
-All packages include the terminal helper. They do not include the remote servers, the programs
-Winc uploads to an SSH host. The **Remote servers** jobs build them once for every host system, each
+All packages include the terminal helper. macOS and Linux packages do not include the remote
+servers, the programs Winc uploads to an SSH host; Windows packages bundle only the
+matching-architecture Linux server (`winc-server-Linux-x86_64` or `winc-server-Linux-aarch64`)
+so WSL workspaces work offline. The **Remote servers** jobs build them once for every host system, each
 build records their sizes and SHA-256 (`WINC_REMOTE_SERVERS`, from `release/common/servers.mjs`),
 and they become six release assets of their own, `winc-server-<version>-<system>`
 (`Linux-x86_64`, `Linux-aarch64`, `Darwin-arm64`, `Darwin-x86_64`, `Windows-x86_64`,
@@ -143,7 +153,8 @@ contract between the two:
 | Version | Channel URL built into the app |
 | --- | --- |
 | Release, such as `1.2.0` | `https://winc.si/releases` |
-| Prerelease, such as `1.2.0-beta.1` | `https://winc.si/releases/beta` |
+| Beta prerelease, such as `1.2.0-beta.1` | `https://winc.si/releases/beta` |
+| Nightly prerelease, such as `1.2.0-nightly.1` | `https://winc.si/releases/nightly` |
 
 The app reads `<channel URL>/appcast-<platform>.xml`, and each appcast's download URLs are
 `<channel URL>/<file name>`. To ship a version, deploy its appcasts and the files they list to that

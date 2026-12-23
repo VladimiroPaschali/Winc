@@ -14,7 +14,8 @@ use super::compose::PendingScope;
 use super::*;
 use crate::app::NoticeKind;
 use crate::app::lifecycle::notice::NoticeAction;
-use crate::layout::Setting;
+use crate::app::settings::ai_key;
+use winc_layout::Setting;
 
 /// 发送给模型参照的最近提交的条数。
 ///
@@ -166,7 +167,7 @@ impl App {
             self.notify_with(NoticeKind::Warning, t!("git-generate-off"), action);
             return;
         }
-        let Some(endpoint) = Endpoint::from_config(&self.config) else {
+        let Some(mut endpoint) = Endpoint::from_config(&self.config) else {
             let action = NoticeAction::ShowSetting(Setting::AiModel);
             self.notify_with(NoticeKind::Warning, t!("git-generate-unset"), action);
             return;
@@ -187,11 +188,13 @@ impl App {
                 return;
             }
         };
-        let language = match winc_i18n::locale() {
-            winc_i18n::Locale::ZhCn => "Simplified Chinese",
-            winc_i18n::Locale::ZhHant => "Traditional Chinese",
-            winc_i18n::Locale::EnUs => "English",
-        };
+        let language = winc_i18n::external_native_name().unwrap_or_else(|| {
+            match winc_i18n::locale() {
+                winc_i18n::Locale::ZhCn => "Simplified Chinese",
+                winc_i18n::Locale::EnUs => "English",
+            }
+            .to_owned()
+        });
         let generating = &mut self.git.commit.generating;
         let id = generating.next;
         generating.next += 1;
@@ -207,10 +210,12 @@ impl App {
                     .map_err(failed)?;
                 let branch = branch.as_deref();
                 let (system, input) =
-                    request(template.as_deref(), language, branch, &subjects, &changes);
+                    request(template.as_deref(), &language, branch, &subjects, &changes);
                 // 以本应用的名称和版本表明客户端；`ai.headers` 中的同名请求头优先。
-                let mut curl = crate::web::curl();
+                let mut curl = crate::web::ai_curl();
                 curl.args(["--user-agent", &format!("Winc/{}", winc_version::VERSION)]);
+                // 可能等待用户解锁钥匙串，只在这个后台线程中读取。
+                endpoint.api_key = ai_key::effective(endpoint.api_key.take());
                 let reply = ai::complete(&endpoint, &system, &input, curl, &cancel);
                 reply.map_err(|error| describe(error, endpoint.verify_certificate))
             });

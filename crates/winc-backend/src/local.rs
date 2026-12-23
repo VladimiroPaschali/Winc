@@ -7,8 +7,19 @@
 #[cfg(test)]
 mod tests;
 
+#[cfg(windows)]
+mod job;
+#[cfg(windows)]
+pub use job::ProcessJob;
+#[cfg(windows)]
+mod pipe;
+#[cfg(windows)]
+pub use pipe::PipeStop;
+
 mod desktop;
 pub(crate) use desktop::is_desktop;
+mod environment;
+pub use environment::environment;
 
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
@@ -67,6 +78,142 @@ fn replace_aside(temp: &Path, path: &Path) -> std::io::Result<()> {
     }
     delete_on_close(&aside);
     Ok(())
+}
+
+/// 原子发布尚不存在的新文件：目标已存在时保留原文件并返回 [`std::io::ErrorKind::AlreadyExists`]。
+///
+/// 优先使用不覆盖目标的原子改名（Windows `MoveFileExW`、macOS `renamex_np(RENAME_EXCL)`、
+/// Linux `renameat2(RENAME_NOREPLACE)`），避免在 exFAT/FAT32/SMB 等不支持硬链接的卷上失败；
+/// 原子独占改名不可用时回退到硬链接，仍不支持硬链接时核对目标不存在后改名。
+pub(crate) fn publish_new_file(temp: &Path, path: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
+
+        fn wide(path: &Path) -> std::io::Result<Vec<u16>> {
+            let mut out: Vec<u16> = path.as_os_str().encode_wide().collect();
+            if out.contains(&0) {
+                return Err(std::io::ErrorKind::InvalidInput.into());
+            }
+            out.push(0);
+            Ok(out)
+        }
+        let from = wide(temp)?;
+        let to = wide(path)?;
+        #[allow(unsafe_code)]
+        // SAFETY: `from` 与 `to` 均为以 NUL 结尾的有效 UTF-16 字符串，调用期间有效。
+        let ok = unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) };
+        if ok == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(())
+    }
+    #[cfg(unix)]
+    {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+        let from = CString::new(temp.as_os_str().as_bytes())
+            .map_err(|_| std::io::ErrorKind::InvalidInput)?;
+        let to = CString::new(path.as_os_str().as_bytes())
+            .map_err(|_| std::io::ErrorKind::InvalidInput)?;
+        match publish_new_at(libc::AT_FDCWD, &from, &to) {
+            Ok(()) => Ok(()),
+            Err(error) if is_no_exclusive_rename(&error) => match std::fs::hard_link(temp, path) {
+                Ok(()) => {
+                    let _ = std::fs::remove_file(temp);
+                    Ok(())
+                }
+                Err(link_err) if is_no_hardlink(&link_err) => {
+                    match std::fs::symlink_metadata(path) {
+                        Ok(_) => Err(std::io::ErrorKind::AlreadyExists.into()),
+                        Err(meta_err) if meta_err.kind() == std::io::ErrorKind::NotFound => {
+                            std::fs::rename(temp, path)
+                        }
+                        Err(meta_err) => Err(meta_err),
+                    }
+                }
+                Err(link_err) => Err(link_err),
+            },
+            Err(error) => Err(error),
+        }
+    }
+}
+
+/// 在已打开的目录描述符 `dir_fd`（或 `AT_FDCWD`）内独占发布新文件。
+#[cfg(unix)]
+pub(crate) fn publish_new_at(
+    dir_fd: libc::c_int,
+    from: &std::ffi::CStr,
+    to: &std::ffi::CStr,
+) -> std::io::Result<()> {
+    #[cfg(target_vendor = "apple")]
+    {
+        #[allow(unsafe_code)]
+        // SAFETY: `from`、`to` 为有效 C 字符串，`dir_fd` 为有效目录描述符或 `AT_FDCWD`。
+        let rc = unsafe {
+            libc::renameatx_np(
+                dir_fd,
+                from.as_ptr(),
+                dir_fd,
+                to.as_ptr(),
+                libc::RENAME_EXCL,
+            )
+        };
+        if rc == 0 {
+            return Ok(());
+        }
+        Err(std::io::Error::last_os_error())
+    }
+    #[cfg(target_os = "linux")]
+    {
+        const RENAME_NOREPLACE: libc::c_uint = 1;
+        #[allow(unsafe_code)]
+        // SAFETY: `from`、`to` 为有效 C 字符串，`dir_fd` 为有效目录描述符或 `AT_FDCWD`。
+        let rc = unsafe {
+            libc::syscall(
+                libc::SYS_renameat2,
+                dir_fd,
+                from.as_ptr(),
+                dir_fd,
+                to.as_ptr(),
+                RENAME_NOREPLACE,
+            )
+        };
+        if rc == 0 {
+            return Ok(());
+        }
+        Err(std::io::Error::last_os_error())
+    }
+    #[cfg(not(any(target_vendor = "apple", target_os = "linux")))]
+    {
+        let _ = (dir_fd, from, to);
+        Err(std::io::Error::from_raw_os_error(libc::ENOSYS))
+    }
+}
+
+#[cfg(unix)]
+#[allow(
+    unreachable_patterns,
+    reason = "Linux 上 ENOTSUP 与 EOPNOTSUPP 数值相同"
+)]
+pub(crate) fn is_no_exclusive_rename(error: &std::io::Error) -> bool {
+    matches!(
+        error.raw_os_error(),
+        Some(libc::ENOTSUP | libc::EOPNOTSUPP | libc::EINVAL | libc::ENOSYS | libc::EXDEV)
+    )
+}
+
+#[cfg(unix)]
+#[allow(
+    unreachable_patterns,
+    reason = "Linux 上 ENOTSUP 与 EOPNOTSUPP 数值相同"
+)]
+pub(crate) fn is_no_hardlink(error: &std::io::Error) -> bool {
+    matches!(
+        error.raw_os_error(),
+        Some(libc::ENOTSUP | libc::EOPNOTSUPP | libc::EPERM | libc::EXDEV | libc::ENOSYS)
+    )
 }
 
 /// 把 `path` 标为关闭后删除：打开一次（带 `FILE_FLAG_DELETE_ON_CLOSE`）随即关掉，其他打开该
@@ -285,4 +432,94 @@ pub fn sync_dir(dir: &Path) {
     }
     #[cfg(any(not(unix), target_vendor = "apple"))]
     let _ = dir;
+}
+
+/// 解码本机工具输出给用户看的文本（如报错或版本号）：优先按 UTF-8 解析；Windows 上在未开启
+/// UTF-8 代码页时，`.cmd` 等控制台程序可能按 OEM/ANSI 代码页（如中文系统上的 CP936）输出，
+/// 按行依次尝试 `CP_OEMCP` 与 `CP_ACP`，仍失败时回退到 `String::from_utf8_lossy`。
+pub fn decode_console_output(bytes: &[u8]) -> std::borrow::Cow<'_, str> {
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    #[cfg(windows)]
+    {
+        std::borrow::Cow::Owned(decode_windows_lines(bytes))
+    }
+    #[cfg(not(windows))]
+    {
+        String::from_utf8_lossy(bytes)
+    }
+}
+
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn decode_windows_lines(bytes: &[u8]) -> String {
+    use windows_sys::Win32::Globalization::{CP_ACP, CP_OEMCP, CP_UTF8, GetACP, GetOEMCP};
+
+    // SAFETY: `GetOEMCP` 和 `GetACP` 不接受指针参数，仅读取系统当前代码页编号。
+    let oem = unsafe { GetOEMCP() };
+    // SAFETY: 同上，`GetACP` 仅返回系统 ANSI 代码页编号。
+    let acp = unsafe { GetACP() };
+    let mut out = String::with_capacity(bytes.len());
+    for chunk in bytes.split_inclusive(|&b| b == b'\n') {
+        if let Ok(text) = std::str::from_utf8(chunk) {
+            out.push_str(text);
+            continue;
+        }
+        let decoded = (oem != CP_UTF8)
+            .then(|| decode_windows_codepage(chunk, CP_OEMCP))
+            .flatten()
+            .or_else(|| {
+                (acp != CP_UTF8 && acp != oem)
+                    .then(|| decode_windows_codepage(chunk, CP_ACP))
+                    .flatten()
+            });
+        match decoded {
+            Some(text) => out.push_str(&text),
+            None => out.push_str(&String::from_utf8_lossy(chunk)),
+        }
+    }
+    out
+}
+
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn decode_windows_codepage(bytes: &[u8], codepage: u32) -> Option<String> {
+    use windows_sys::Win32::Globalization::{MB_ERR_INVALID_CHARS, MultiByteToWideChar};
+
+    if bytes.is_empty() {
+        return Some(String::new());
+    }
+    let len = i32::try_from(bytes.len()).ok()?;
+    // SAFETY: `bytes.as_ptr()` 指向长度为 `len` 的有效字节切片，输出指针为 null 且长度为 0 时仅查询所需宽字符数。
+    let needed = unsafe {
+        MultiByteToWideChar(
+            codepage,
+            MB_ERR_INVALID_CHARS,
+            bytes.as_ptr(),
+            len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if needed <= 0 {
+        return None;
+    }
+    let mut wide = vec![0u16; needed as usize];
+    // SAFETY: `bytes` 在 `len` 字节内有效，`wide` 已分配 `needed` 个 `u16` 元素可写入。
+    let written = unsafe {
+        MultiByteToWideChar(
+            codepage,
+            MB_ERR_INVALID_CHARS,
+            bytes.as_ptr(),
+            len,
+            wide.as_mut_ptr(),
+            needed,
+        )
+    };
+    if written <= 0 {
+        return None;
+    }
+    wide.truncate(written as usize);
+    String::from_utf16(&wide).ok()
 }

@@ -94,10 +94,14 @@ impl App {
             // 主目录按文件所在的主机取：远端的文件不受本机主目录的限制。
             let home = match winc_backend::is_remote(&path) {
                 true => winc_editor::remote_env::home_dir(&path),
-                false => winc_editor::wsl::home_dir(&path),
+                false => std::env::home_dir(),
             };
             let homes = home_spellings(home);
-            let root = winc_lsp::root_for(&path, language, folder.as_deref(), &homes, ROOT_FS);
+            let (root, fallback_root) =
+                match winc_lsp::root_info(&path, language, folder.as_deref(), &homes, ROOT_FS) {
+                    Some((root, fallback)) => (Some(root), fallback),
+                    None => (None, false),
+                };
             let missing = needs.as_deref().and_then(|needs| {
                 let dir = root.as_deref().or(path.parent())?;
                 server_missing(&formatter, dir, needs, bins.as_deref())
@@ -219,8 +223,13 @@ impl App {
                     .iter()
                     .any(|f| f.server.as_ref().is_ok_and(vue::hosts_plugin))
             {
-                let server = vue::companion(&shell, &key.root, &key.program)
-                    .map(|key| key.configured(&settings, project_options.as_ref()));
+                let server = vue::companion(
+                    &shell,
+                    &key.root,
+                    &key.program,
+                    &settings,
+                    project_options.as_ref(),
+                );
                 servers.push(Found {
                     server,
                     vue: false,
@@ -240,6 +249,7 @@ impl App {
                 epoch,
                 start,
                 navigated: false,
+                fallback_root,
                 servers,
                 missing,
                 selection_warning,
@@ -358,6 +368,15 @@ impl App {
                 }
             }
             (None, Startup::Manual) => self.lsp_start_found(id),
+            (_, Startup::Origin(keys)) => {
+                for key in keys {
+                    if self.auto_starts_lsp(&key) {
+                        self.start_lsp(key, None);
+                    } else {
+                        self.offer_lsp(key);
+                    }
+                }
+            }
         }
         self.sync_lsp_documents();
         self.request_redraw();

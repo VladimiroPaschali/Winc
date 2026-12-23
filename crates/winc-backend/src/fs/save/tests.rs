@@ -31,6 +31,56 @@ fn names(dir: &Path) -> Vec<String> {
     names
 }
 
+/// 生成临时文件期间目标被其他编辑器保存时，保留外部修改。
+#[test]
+fn checked_save_preserves_a_later_write() {
+    let dir = scratch("checked-save");
+    let file = dir.join("note.txt");
+    for expected in [None, Some(b"original")] {
+        if let Some(bytes) = expected {
+            std::fs::write(&file, bytes).unwrap();
+        }
+        let version = super::super::metadata(&file).ok();
+        let options = SaveOptions {
+            expected: Some(&version),
+            in_memory: true,
+            prefer_in_place: true,
+            ..Default::default()
+        };
+        let result = save(&file, &options, |out| {
+            std::fs::write(&file, b"external edit")?;
+            out.write_all(b"plugin")
+        });
+        assert!(
+            matches!(result, Err(SaveError::Io(e)) if e.kind() == io::ErrorKind::AlreadyExists)
+        );
+        assert_eq!(std::fs::read(&file).unwrap(), b"external edit");
+        assert_eq!(names(&dir), ["note.txt"]);
+    }
+    // 即使写入已经完成，等待界面线程复核时发生的外部保存仍优先。
+    let version = super::super::metadata(&file).ok();
+    let staged = StagedSave::prepare_bounded(
+        &file,
+        &dir,
+        false,
+        &SaveOptions {
+            expected: Some(&version),
+            ..in_memory()
+        },
+        |out| out.write_all(b"restored"),
+    )
+    .unwrap();
+    assert_eq!(std::fs::read(&file).unwrap(), b"external edit");
+    std::fs::write(&file, b"later").unwrap();
+    assert_eq!(
+        staged.publish().unwrap_err().kind(),
+        io::ErrorKind::AlreadyExists
+    );
+    assert_eq!(std::fs::read(&file).unwrap(), b"later");
+    assert_eq!(names(&dir), ["note.txt"]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn a_failed_write_leaves_the_file_and_the_folder_untouched() {
     let dir = scratch("failed");

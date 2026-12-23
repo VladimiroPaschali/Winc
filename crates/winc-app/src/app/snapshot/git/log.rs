@@ -142,7 +142,7 @@ fn shoot_log_graph() {
         hover_log_row(&mut app, long);
         app.overlays.tooltip.since = Some(
             std::time::Instant::now()
-                - crate::theme::TOOLTIP_DELAY
+                - winc_theme::TOOLTIP_DELAY
                 - crate::app::animation::TOOLTIP_FADE,
         );
         shoot(&mut app, &format!("log-graph-{theme}"));
@@ -169,7 +169,7 @@ fn shoot_log_graph() {
         paint(&mut app);
         app.overlays.tooltip.since = Some(
             std::time::Instant::now()
-                - crate::theme::TOOLTIP_DELAY
+                - winc_theme::TOOLTIP_DELAY
                 - crate::app::animation::TOOLTIP_FADE,
         );
         shoot(&mut app, &format!("log-line-{theme}"));
@@ -179,6 +179,42 @@ fn shoot_log_graph() {
         shoot(&mut app, &format!("log-divider-{theme}"));
         let _ = std::fs::remove_dir_all(&root);
     }
+}
+
+/// 两个工作树共享同一提交时，详情缓存和打开的差异必须使用选中行的工作树。
+#[test]
+fn merged_log_opens_files_in_the_selected_worktree() {
+    use crate::app::git::log::LogTarget;
+
+    let Some((mut app, root)) = git_app("git-log-shared-commit", false) else {
+        return;
+    };
+    git_in(&root, &["worktree", "add", "-q", "--detach", "other"]);
+    let other = root.join("other");
+    app.run_action(Action::GitShowLog);
+    app.set_log_repositories(vec![root.clone(), other.clone()]);
+    git_wait(&mut app, |app| {
+        app.log_view().is_some_and(|v| v.commits.len() == 2)
+    });
+    let view = app.log_view().unwrap();
+    assert_eq!(view.commits[0].oid, view.commits[1].oid);
+    git_wait(&mut app, |app| app.log_file(0).is_some());
+    let relative = app
+        .log_file(0)
+        .unwrap()
+        .path
+        .strip_prefix(&root)
+        .unwrap()
+        .to_owned();
+    for (row, path) in [(1, &other), (0, &root), (1, &other)] {
+        app.select_log_row(row);
+        git_wait(&mut app, |app| app.log_file(0).is_some());
+        assert_eq!(app.log_file(0).unwrap().path, path.join(&relative));
+    }
+    app.press_log(LogTarget::File(0));
+    git_wait(&mut app, |app| app.log_diff_tree_source().is_some());
+    assert_eq!(app.log_diff_tree_source().unwrap().1, other);
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -228,7 +264,7 @@ fn an_open_log_follows_new_commits_and_moved_remote_branches() {
     app.run_action(Action::GitShowLog);
     paint(&mut app);
     let log = app.editor.active().unwrap().log.as_deref().unwrap();
-    assert_eq!(log.query.branches, ["main"]);
+    assert_eq!(log.query.branches, ["HEAD"]);
     assert!(
         log.commits
             .iter()
@@ -561,6 +597,22 @@ fn log_left_rail_locates_head_and_folds_branch_tree() {
     // 全部折叠后再全部展开，嵌套分支应随之收起和露出。
     app.press_log(LogTarget::BranchesCollapseAll);
     let collapsed = app.log_branch_rows().len();
+
+    // 快速再点同一个分组仍应切换折叠状态，不走分支的双击签出。
+    paint(&mut app);
+    let (band, _) = app
+        .hits
+        .log
+        .iter()
+        .find(|(_, t)| *t == LogTarget::BranchRow(0))
+        .unwrap();
+    let point = (band.x + 10.0, band.y + band.h / 2.0);
+    click(&mut app, point);
+    assert!(app.log_branch_rows().len() > collapsed);
+    paint(&mut app);
+    click(&mut app, point);
+    assert_eq!(app.log_branch_rows().len(), collapsed);
+
     app.press_log(LogTarget::BranchesExpandAll);
     let expanded = app.log_branch_rows().len();
     assert!(
@@ -574,7 +626,7 @@ fn log_left_rail_locates_head_and_folds_branch_tree() {
 /// 刷新日志命令只在焦点位于日志视图时可用，且在两套预设中按平台绑定（macOS `⌘R`、其他系统 `F5`）。
 #[test]
 fn git_refresh_log_action_scoped_to_log_view_and_bound_in_presets() {
-    use crate::keymap::{Action, Context, KeyCode, Lookup, Mods, Os, Preset, Stroke, lookup};
+    use winc_keymap::{Action, Context, KeyCode, Lookup, Mods, Os, Preset, Stroke, lookup};
 
     // 两套预设在 macOS 上以 `⌘R`、Windows/Linux 上以 `F5` 绑定到编辑区范围，且早于全局替换。
     let cmd_r = Stroke {
@@ -600,9 +652,14 @@ fn git_refresh_log_action_scoped_to_log_view_and_bound_in_presets() {
         );
 
         let win = preset.bindings(Os::Windows);
+        // VS Code 方案的 `F5` 在日志视图之外开始调试。
+        let mut expected = vec![Action::GitRefreshLog];
+        if preset == Preset::VsCode {
+            expected.push(Action::StartDebugging);
+        }
         assert_eq!(
             lookup(&win, f5, None, Context::Editor),
-            Lookup::Run(vec![Action::GitRefreshLog])
+            Lookup::Run(expected)
         );
     }
 
@@ -718,38 +775,21 @@ fn reloading_log_keeps_a_selected_commit_beyond_the_first_batch() {
     };
     assert!(show_all_log(&mut app));
     let id = app.log_doc().unwrap().id;
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while !app.log_view().is_some_and(|view| view.complete) {
+    let ready = |app: &App| app.log_view().is_some_and(|v| !v.stale && !v.is_loading());
+    for branches in [Vec::new(), vec!["HEAD".to_owned()]] {
+        app.change_log_query(|query| query.branches = branches);
+        git_wait(&mut app, ready);
         app.load_log(id);
-        paint(&mut app);
-        assert!(
-            Instant::now() < deadline,
-            "log history did not finish loading"
-        );
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    let view = app.log_view().unwrap();
-    let row = view.commits.len() - 6;
-    let oid = view.commits[row].oid.clone();
-    app.select_log_row(row);
-    assert_eq!(
-        app.log_view().and_then(|view| view.selected_oid()),
-        Some(oid.as_str())
-    );
+        git_wait(&mut app, |app| app.log_view().is_some_and(|v| v.complete));
+        let view = app.log_view().unwrap();
+        let row = view.commits.len() - 6;
+        let oid = view.commits[row].oid.clone();
+        app.select_log_row(row);
 
-    app.reload_log(id);
-    let deadline = Instant::now() + Duration::from_secs(15);
-    while app.log_view().and_then(|view| view.selected_oid()) != Some(oid.as_str()) {
-        paint(&mut app);
-        assert!(
-            Instant::now() < deadline,
-            "reload did not restore selected commit, target={oid}, current={:?}, rows={}, complete={}, error={:?}",
-            app.log_view().and_then(|view| view.selected_oid()),
-            app.log_view().map_or(0, |view| view.commits.len()),
-            app.log_view().is_some_and(|view| view.complete),
-            app.log_view().and_then(|view| view.error.as_deref())
-        );
-        std::thread::sleep(Duration::from_millis(10));
+        app.reload_log(id);
+        // 刷新时旧行仍在显示，须等新一批到达后再检查选中项。
+        git_wait(&mut app, ready);
+        assert_eq!(app.log_view().unwrap().selected_oid(), Some(oid.as_str()));
     }
 
     let _ = std::fs::remove_dir_all(&root);

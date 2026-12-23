@@ -9,6 +9,7 @@
 
 mod forwards;
 pub(crate) mod hosts;
+mod lifecycle;
 pub(crate) mod mounts;
 pub(crate) mod passwords;
 pub(crate) mod picker;
@@ -19,6 +20,7 @@ mod shell_setup;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -37,7 +39,7 @@ use crate::app::workspace::project::{
 };
 use crate::app::{App, TextField, UserEvent};
 use crate::askpass::{Listener, Question};
-use crate::layout::DialogPart;
+use winc_layout::DialogPart;
 
 pub(crate) use shell_setup::{Setup, prepare_scripts, script_root, shell_pending, shells};
 
@@ -48,13 +50,13 @@ pub(crate) use shell_setup::{Setup, prepare_scripts, script_root, shell_pending,
 /// 主目录、该目录的绝对路径和仍然存在的最近一级上级目录（进不去时为主目录），各占一行，退出码
 /// 为 [`MISSING`]。
 const RESOLVE: &str = concat!(
-    r#"p=$1; case $p in ""|"~") p=. ;; "~/"*) p=${p#"~/"} ;; esac; cd || exit 1; "#,
+    r#"p=$1; case $p in ""|"~") p=. ;; "~/"*) p=${p#"~/"} ;; esac; cd 2>/dev/null || cd / || exit 1; "#,
     r#"if [ -f "$p" ]; then cd -- "$(dirname -- "$p")" || exit 1; "#,
     r#"printf '%s/%s\n' "$(pwd -P)" "$(basename -- "$p")"; exit 4; fi; "#,
     r#"if [ -e "$p" ]; then cd -- "$p" && pwd -P; exit; fi; h=$(pwd -P); "#,
     r#"case $p in /*) w=$p ;; *) w=$h/$p ;; esac; printf '%s\n%s\n' "$h" "$w"; "#,
     r#"while [ ! -d "$p" ]; do p=$(dirname -- "$p"); done; "#,
-    r#"cd -- "$p" 2>/dev/null || cd; pwd -P; exit 3"#,
+    r#"cd -- "$p" 2>/dev/null || cd 2>/dev/null || cd /; pwd -P; exit 3"#,
 );
 
 /// [`RESOLVE`] 在目录不存在时的退出码。
@@ -128,6 +130,14 @@ pub(crate) struct RemoteState {
     abort: Option<remote::Abort>,
     /// 正在进行的连接在登录之后到达的阶段，由后台写入；还在连接网络或登录时为 `None`。
     stage: Arc<Mutex<Option<Stage>>>,
+    /// 正在下载远端服务程序的百分比（`0..=100`）；未在下载时为 `u8::MAX`。
+    download_progress: Arc<AtomicU8>,
+    /// 本次连接下载远端服务程序失败时的上下文，供界面提供「手动导入…」。
+    failed_download: Arc<Mutex<Option<programs::FailedDownload>>>,
+    /// 本次正在连接的目录参数，供手动导入成功后自动重试。
+    connecting_folder: String,
+    /// 下载失败后挂起的连接目标；用户手动导入服务程序后自动重试。
+    retry_after_import: Option<(Target, String, After)>,
     /// 正在进行的连接成功之后做什么。
     after: After,
     /// 连接对话框中的连接成功之后做什么：浏览目录，或在主机上新建终端。
@@ -165,6 +175,10 @@ impl Default for RemoteState {
             lost: false,
             abort: None,
             stage: Arc::default(),
+            download_progress: Arc::new(AtomicU8::new(u8::MAX)),
+            failed_download: Arc::default(),
+            connecting_folder: String::new(),
+            retry_after_import: None,
             after: After::Open,
             dialog_after: After::Browse,
             form: None,
@@ -499,6 +513,7 @@ type Notify = Arc<dyn Fn(Signal) + Send + Sync>;
 
 /// 建立到 `target` 的连接并登记；`ssh` 的输入请求交给 `listener`，没有时不允许它提问。连接
 /// 状况变化时调用 `notify`。
+#[allow(clippy::too_many_arguments)]
 fn connect(
     target: &Target,
     integrate: bool,
@@ -506,19 +521,26 @@ fn connect(
     notify: Option<&Notify>,
     abort: &remote::Abort,
     report: &dyn Fn(Stage),
+    on_progress: programs::Progress,
+    on_failure: Arc<Mutex<Option<programs::FailedDownload>>>,
 ) -> Result<(), String> {
     let deploy = Deploy {
         dir: hosts::server_dir(target).unwrap_or_default(),
-        programs: programs::programs(),
+        programs: programs::programs(on_progress, on_failure),
     };
     if deploy.programs.is_empty() {
         return Err(t!("workspace-remote-no-server").to_owned());
     }
-    let askpass = listener.and_then(Listener::askpass);
-    // 探测间隔和连接时限只在用户没有为该主机设置时添加，不覆盖用户的设置。
-    let options = remote::Ssh {
-        batch: askpass.is_none(),
-        ..remote::Ssh::filling(target)
+    let askpass = target
+        .ssh_target()
+        .and_then(|_| listener.and_then(Listener::askpass));
+    // 探测间隔和连接时限只在用户没有为该主机设置时添加，不覆盖用户的设置。本机容器和 WSL 不经 ssh。
+    let options = match target.ssh_target() {
+        Some(ssh_host) => remote::Ssh {
+            batch: askpass.is_none(),
+            ..remote::Ssh::filling(&ssh_host)
+        },
+        None => remote::Ssh::default(),
     };
     let prepare = |mut command: Command| {
         if let Some(askpass) = &askpass {
@@ -543,11 +565,12 @@ fn connect(
             let reason = crate::web::Failure::Invalid.message();
             t!("workspace-remote-download-failed", error = reason)
         }
-        ConnectError::Fetch(reason) => t!("workspace-remote-download-failed", error = reason),
+        ConnectError::Fetch(reason) => reason,
         other => other.to_string(),
     };
     // 已知是登录 shell 为 cmd 或 PowerShell 的 Windows 主机时直接用那里的命令，不再先探测一次。
-    let known = windows_shell(target);
+    // 容器和 WSL 发行版始终按 POSIX 方式进入，不做 Windows 主机探测。
+    let known = target.is_ssh().then(|| windows_shell(target)).flatten();
     let deployed = match known {
         Some(shell) => Err(ConnectError::Windows(shell)),
         None => {
@@ -666,6 +689,13 @@ fn diagnostic_lines(error: &str) -> impl Iterator<Item = &str> {
 
 /// 连接失败时优先说明具体原因。私钥被忽略之后还会有一行笼统的认证失败。
 pub(crate) fn connection_summary(error: &str) -> &str {
+    // 远端服务程序下载失败的离线指引首行即错误原因，其余行是下载地址与手动导入步骤。
+    let mut lines = diagnostic_lines(error);
+    if let Some(first) = lines.next()
+        && lines.any(|line| line.contains("http://") || line.contains("https://"))
+    {
+        return first;
+    }
     let mut last = None;
     let mut key_error = None;
     for line in diagnostic_lines(error) {
@@ -714,6 +744,7 @@ fn turn(target: &Target) -> Arc<Mutex<()>> {
 }
 
 /// 连接 `target`（已有连接时沿用）并取得 `folder` 的虚拟路径。
+#[allow(clippy::too_many_arguments)]
 fn open(
     target: &Target,
     integrate: bool,
@@ -722,6 +753,8 @@ fn open(
     notify: Option<&Notify>,
     abort: &remote::Abort,
     report: &dyn Fn(Stage),
+    on_progress: &programs::Progress,
+    on_failure: &Arc<Mutex<Option<programs::FailedDownload>>>,
 ) -> Outcome {
     if abort.is_aborted() {
         return Err(t!("workspace-remote-canceled").to_owned());
@@ -739,13 +772,31 @@ fn open(
     };
     let existing = remote::is_connected(target);
     if !existing {
-        connect(target, integrate, listener, notify, abort, report)?;
+        connect(
+            target,
+            integrate,
+            listener,
+            notify,
+            abort,
+            report,
+            Arc::clone(on_progress),
+            Arc::clone(on_failure),
+        )?;
     }
     match resolve(target, folder, abort) {
         Ok(outcome) => outcome,
         // 沿用的连接已经中断：重新连接一次。用户取消之后不再连接。
         Err(_) if existing && !abort.is_aborted() => {
-            connect(target, integrate, listener, notify, abort, report)?;
+            connect(
+                target,
+                integrate,
+                listener,
+                notify,
+                abort,
+                report,
+                Arc::clone(on_progress),
+                Arc::clone(on_failure),
+            )?;
             resolve(target, folder, abort).map_err(|e| e.to_string())?
         }
         Err(error) => Err(error.to_string()),
@@ -953,15 +1004,53 @@ impl App {
         self.turn_card(Card::Dialog);
     }
 
+    /// 连接目标 `target` 当前是否允许使用：WSL 发行版属于本机子系统，不依赖 SSH 远程模块开关。
+    pub(crate) fn target_allowed(&self, target: &Target) -> bool {
+        target.distro().is_some() || self.remote_enabled()
+    }
+
+    /// 经 `winc-server` 连接并浏览 WSL 发行版 `distro` 中的目录；发行版名无法作为远端目标时
+    /// 退回系统目录选择框。
+    pub(in crate::app) fn browse_wsl_distro(&mut self, distro: String) {
+        if let Some(target) = Target::wsl(&distro) {
+            self.remote_open(target, String::new(), After::Browse);
+        } else {
+            self.pick(crate::app::Pick::WslFolder(distro));
+        }
+    }
+
+    /// Windows 上 `\\wsl$\<发行版>\...` 目录对应的 `winc-server` 目标、Linux 路径与虚拟路径。
+    ///
+    /// 仅在有事件循环（非无头测试）时升级，避免测试在无 WSL 环境里拉起后台连接。
+    pub(in crate::app) fn wsl_remote_folder(
+        &self,
+        path: &Path,
+    ) -> Option<(Target, String, PathBuf)> {
+        self.link.proxy.as_ref()?;
+        let place = winc_editor::wsl::locate_here(path)?;
+        let target = Target::wsl(&place.distro)?;
+        let folder = if place.path.is_empty() {
+            "/".to_owned()
+        } else {
+            place.path
+        };
+        let virtual_root = winc_backend::virtual_path(&target, folder.as_bytes());
+        Some((target, folder, virtual_root))
+    }
+
     /// 最近列表中的目录 `folder` 在远端主机上时，在后台连接（已有连接时沿用）并打开，返回真；
     /// 本机的目录返回假，由调用方按通常的方式打开。
     ///
     /// 远端的目录是否存在要向远端查询，不能在界面线程上判断。
     pub(in crate::app) fn reopen_remote(&mut self, folder: &Path) -> bool {
+        if let Some((target, path, _)) = self.wsl_remote_folder(folder) {
+            self.remote_open(target, path, After::Open);
+            return true;
+        }
         let Some(location) = winc_backend::locate(folder) else {
             return false;
         };
-        if self.remote_enabled() {
+        if self.target_allowed(&location.target) {
             let path = String::from_utf8_lossy(&location.path).into_owned();
             self.remote_open(location.target, path, After::Open);
         } else {
@@ -986,13 +1075,13 @@ impl App {
             self.open_files(&open.files);
             return;
         }
-        if !self.remote_enabled() {
-            self.notify(NoticeKind::Warning, t!("workspace-remote-disabled"));
-            return;
-        }
         let Some(at) = winc_backend::locate(&open.folder) else {
             return;
         };
+        if !self.target_allowed(&at.target) {
+            self.notify(NoticeKind::Warning, t!("workspace-remote-disabled"));
+            return;
+        }
         // 已有连接在进行时 `remote_open` 只提示，这次的文件不记下。
         if self.remote.connecting.is_none() {
             self.remote.files = Some((open.folder, open.files));
@@ -1001,11 +1090,17 @@ impl App {
         self.remote_open(at.target, path, After::Open);
     }
 
-    /// 启动时调用：上次退出时开着的目录在远端主机上时，重新连接并打开它，标签按那个目录的
-    /// 现场恢复，返回是否开始了连接。连接在后台进行，窗口先显示开始页；需要口令时仍然询问。
+    /// 启动时调用：上次退出时开着的目录在远端主机或 WSL 发行版上时，重新连接并打开它，标签按那个
+    /// 目录的现场恢复，返回是否开始了连接。连接在后台进行，窗口先显示开始页；需要口令时仍然询问。
     pub(crate) fn restore_remote_folder(&mut self) -> bool {
-        let wanted = self.editor.root().is_none() && self.remote_enabled();
-        let folder = self.state.last.clone().filter(|_| wanted);
+        if self.editor.root().is_some() {
+            return false;
+        }
+        let folder = self.state.last.clone().filter(|folder| {
+            self.wsl_remote_folder(folder).is_some()
+                || winc_backend::locate(folder)
+                    .is_some_and(|location| self.target_allowed(&location.target))
+        });
         if let Some(folder) = &folder {
             self.reopen_remote(folder);
         }
@@ -1014,16 +1109,16 @@ impl App {
 
     /// 在后台连接 `target`（已有连接时沿用）并取得其上目录 `folder` 的真实路径（空表示主目录），
     /// 完成后按 `after` 打开它或从它开始浏览；同时只进行一次连接。
-    fn remote_open(&mut self, target: Target, folder: String, after: After) {
+    pub(in crate::app) fn remote_open(&mut self, target: Target, folder: String, after: After) {
         // 提示留在右上角并带「取消」：登录可能在等待网络，没有时限。
         if let Some(busy) = &self.remote.connecting {
-            let message = t!("workspace-remote-connecting", host = busy.as_str());
+            let message = t!("workspace-remote-connecting", host = busy.display_name());
             self.pin_notice(NoticeKey::Connect, message, NoticeAction::CancelConnect);
             return;
         }
         // 经对话框连接时进度和取消都在对话框里，不另外提示。
         if self.remote.form.is_none() {
-            let host = target.as_str();
+            let host = target.display_name();
             let message = match after {
                 After::Restore => t!("workspace-remote-reconnecting", host = host),
                 After::Open | After::Browse | After::Terminal => {
@@ -1039,9 +1134,16 @@ impl App {
         remote::set_identity(&target, self.state.remote_key(target.as_str()));
         let stage = Arc::clone(&self.remote.stage);
         *stage.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        let progress = Arc::clone(&self.remote.download_progress);
+        progress.store(u8::MAX, Ordering::Relaxed);
+        let failed_download = Arc::clone(&self.remote.failed_download);
+        *failed_download
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
         let abort = remote::Abort::default();
         self.remote.abort = Some(abort.clone());
         self.remote.connecting = Some(target.clone());
+        self.remote.connecting_folder = folder.clone();
         self.remote.after = after;
         self.remote.declined = false;
         self.remote.password = None;
@@ -1049,6 +1151,7 @@ impl App {
         let slot = Arc::clone(&self.remote.outcome);
         let wake = self.link.proxy.clone();
         let staged = wake.clone();
+        let progressed = wake.clone();
         let questions = self.remote.questions.0.clone();
         let shell = self.format.formatter.shell().clone();
         let integrate = self.config.terminal_shell_integration != Some(false);
@@ -1084,17 +1187,44 @@ impl App {
                 _ => None,
             };
             let report = |reached| {
+                if reached != Stage::Fetching {
+                    progress.store(u8::MAX, Ordering::Relaxed);
+                }
                 *stage.lock().unwrap_or_else(PoisonError::into_inner) = Some(reached);
                 if let Some(proxy) = &staged {
                     let _ = proxy.send_event(UserEvent::RemoteStage);
                 }
             };
+            let progress_cb = Arc::clone(&progress);
+            let on_progress: programs::Progress = Arc::new(move |pct| {
+                progress_cb.store(pct, Ordering::Relaxed);
+                if let Some(proxy) = &progressed {
+                    let _ = proxy.send_event(UserEvent::RemoteStage);
+                }
+            });
             let (listener, notify) = (listener.as_ref(), notify.as_ref());
             let outcome = open(
-                &target, integrate, &folder, listener, notify, &abort, &report,
+                &target,
+                integrate,
+                &folder,
+                listener,
+                notify,
+                &abort,
+                &report,
+                &on_progress,
+                &failed_download,
             );
             *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(outcome);
         });
+    }
+
+    /// 正在下载远端服务程序的进度百分比（`0..=99`）；未在下载时为 `None`。
+    pub(crate) fn remote_download_progress(&self) -> Option<u8> {
+        if self.remote_stage() != Some(Stage::Fetching) {
+            return None;
+        }
+        let pct = self.remote.download_progress.load(Ordering::Relaxed);
+        (pct <= 100).then_some(pct)
     }
 
     /// 正在进行的连接在登录之后到达的阶段；没有连接在进行、还在连接网络或登录时为 `None`。
@@ -1110,14 +1240,67 @@ impl App {
         };
         if self.notices.shows(NoticeKey::Connect) {
             let host = target.as_str();
-            let message = match stage {
-                Stage::Fetching => t!("workspace-remote-preparing", host = host),
-                Stage::Uploading => t!("workspace-remote-installing", host = host),
-                Stage::Starting => t!("workspace-remote-starting", host = host),
+            let message = match (stage, self.remote_download_progress()) {
+                (Stage::Fetching, Some(percent)) => {
+                    t!(
+                        "workspace-remote-downloading",
+                        host = host,
+                        percent = percent
+                    )
+                }
+                (Stage::Fetching, None) => t!("workspace-remote-preparing", host = host),
+                (Stage::Uploading, _) => t!("workspace-remote-installing", host = host),
+                (Stage::Starting, _) => t!("workspace-remote-starting", host = host),
             };
             self.pin_notice(NoticeKey::Connect, message, NoticeAction::CancelConnect);
         }
         self.request_redraw();
+    }
+
+    /// 记录挂起重试目标并提示用户点击「手动导入…」选择已下载的服务程序。
+    fn notify_failed_download(
+        &mut self,
+        target: Target,
+        folder: String,
+        failed: programs::FailedDownload,
+    ) {
+        self.remote.retry_after_import = Some((target, folder, self.remote.after));
+        self.notify_with(
+            NoticeKind::Error,
+            t!(
+                "workspace-remote-download-notice",
+                reason = failed.reason.as_str()
+            ),
+            NoticeAction::ImportRemoteServer(failed.system),
+        );
+    }
+
+    /// 用户从文件选择器选定了手动下载的服务程序：校验并写入缓存后自动重试刚才失败的连接。
+    pub(in crate::app) fn remote_server_picked(&mut self, system: &str, path: &Path) {
+        match programs::import_server(system, path) {
+            Ok(_) => {
+                self.notify(
+                    NoticeKind::Info,
+                    t!("workspace-remote-import-ok", system = system),
+                );
+                if let Some((target, folder, after)) = self.remote.retry_after_import.take() {
+                    // 若连接对话框仍开着则切回「连接中」状态，否则清除 form 让右上角显示进度提示。
+                    if let Some(dialog) = self
+                        .overlays
+                        .form_dialog
+                        .as_mut()
+                        .filter(|d| matches!(d.kind, FormKind::Connect))
+                    {
+                        dialog.error = None;
+                        dialog.running = Some(CONNECTING);
+                    } else {
+                        self.remote.form = None;
+                    }
+                    self.remote_open(target, folder, after);
+                }
+            }
+            Err(error) => self.notify(NoticeKind::Error, error),
+        }
     }
 
     /// 处理后台连接的结果：成功时打开目录，失败时说明原因；用户取消输入时只提示已取消。
@@ -1132,6 +1315,16 @@ impl App {
             return;
         };
         let files = self.remote.files.take();
+        let connecting_folder = std::mem::take(&mut self.remote.connecting_folder);
+        let failed_download = self
+            .remote
+            .failed_download
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        self.remote
+            .download_progress
+            .store(u8::MAX, Ordering::Relaxed);
         self.end_remote_questions();
         // 取消与完成同时发生时以取消为准：不打开用户已经放弃的目录。
         let aborted = (self.remote.abort.take()).is_some_and(|abort| abort.is_aborted());
@@ -1140,7 +1333,8 @@ impl App {
             other => other,
         };
         self.settle_remote_password(target.as_str(), outcome.is_ok());
-        if outcome.is_ok() && self.remote_enabled() {
+        let allowed = self.target_allowed(&target);
+        if outcome.is_ok() && allowed {
             self.restore_port_forwards(&target);
         }
         // 连接的提示到此为止；它的按钮已经没有可取消的对象。
@@ -1152,6 +1346,9 @@ impl App {
             if let Some(dialog) = &mut self.overlays.form_dialog {
                 dialog.error = (!declined).then(|| error.clone());
             }
+            if !declined && let Some(failed) = failed_download {
+                self.notify_failed_download(target, connecting_folder, failed);
+            }
             return;
         }
         match outcome {
@@ -1161,7 +1358,7 @@ impl App {
                 wanted,
                 home,
                 nearest,
-            }) if self.remote_enabled() && self.remote.after == After::Open => {
+            }) if allowed && self.remote.after == After::Open => {
                 // 与本机最近列表中找不到的目录相同：移出最近列表；连接保留，从最近一级上级目录
                 // 开始选择别的目录。
                 self.remote.lost = false;
@@ -1177,7 +1374,7 @@ impl App {
                 let native = |path: &Path| winc_backend::native_lossy(path).into_owned();
                 self.browse_remote_folder(target, native(&home), native(&nearest));
             }
-            Ok(reached) if self.remote_enabled() && self.remote.after == After::Terminal => {
+            Ok(reached) if allowed && self.remote.after == After::Terminal => {
                 // 下一步：关闭连接对话框，在主机的主目录新建终端。
                 self.remote.form = None;
                 self.connect_dialog_steps_aside();
@@ -1186,7 +1383,7 @@ impl App {
                 }
                 self.new_terminal_on_host(&reached.into_folder());
             }
-            Ok(reached) if self.remote_enabled() && self.remote.after == After::Browse => {
+            Ok(reached) if allowed && self.remote.after == After::Browse => {
                 let folder = reached.into_folder();
                 // 下一步：关闭连接对话框，在面板中选择目录。
                 self.remote.form = None;
@@ -1197,7 +1394,7 @@ impl App {
                 let home = winc_backend::native_lossy(&folder).into_owned();
                 self.open_remote_browser(target, home);
             }
-            Ok(Reached::Project(project)) if self.remote_enabled() => {
+            Ok(Reached::Project(project)) if allowed => {
                 self.remote.lost = false;
                 let file = project.file.clone();
                 *self.link.shared.remote_project.borrow_mut() = Some(project);
@@ -1206,7 +1403,7 @@ impl App {
                     self.open_files(&files);
                 }
             }
-            Ok(reached) if self.remote_enabled() => {
+            Ok(reached) if allowed => {
                 let folder = reached.into_folder();
                 self.remote.lost = false;
                 if self.editor.root() == Some(folder.as_path()) {
@@ -1237,7 +1434,7 @@ impl App {
                     self.remote.lost = true;
                     self.notify_with(
                         NoticeKind::Error,
-                        t!("workspace-remote-lost", host = target.as_str()),
+                        t!("workspace-remote-lost", host = target.display_name()),
                         NoticeAction::Reconnect(root),
                     );
                 }
@@ -1245,102 +1442,22 @@ impl App {
             Err(error) => {
                 // 重新连接失败后仍是断开的状态：下次获得焦点时再次提示。
                 self.remote.lost = false;
-                let message = t!(
-                    "workspace-remote-failed",
-                    host = target.as_str(),
-                    error = connection_summary(&error)
-                );
-                self.notify_with(
-                    NoticeKind::Error,
-                    message,
-                    NoticeAction::ConnectionError(error),
-                );
+                if let Some(failed) = failed_download {
+                    self.notify_failed_download(target, connecting_folder, failed);
+                } else {
+                    let message = t!(
+                        "workspace-remote-failed",
+                        host = target.display_name(),
+                        error = connection_summary(&error)
+                    );
+                    self.notify_with(
+                        NoticeKind::Error,
+                        message,
+                        NoticeAction::ConnectionError(error),
+                    );
+                }
             }
         }
-    }
-
-    /// 处理 `ssh` 送达的输入请求；没有连接在进行时丢弃，askpass 程序按取消处理。
-    pub(in crate::app) fn poll_remote_questions(&mut self) {
-        while let Ok(question) = self.remote.questions.1.try_recv() {
-            if self.remote.connecting.is_some() {
-                self.open_question(Asker::Remote, question);
-            }
-        }
-    }
-
-    /// 到 `target` 的连接意外中断：打开的目录在该主机上时自动重新连接一次（不向用户提问）；
-    /// 不成功时提示，并提供重新连接的按钮。
-    ///
-    /// 没有定时的重试：连接中断时、之后窗口每次重新获得焦点时各试一次（见
-    /// [`App::check_remote`]），电脑从睡眠中醒来、网络恢复后回到窗口即可接上。
-    pub(in crate::app) fn remote_closed(&mut self, target: &Target) {
-        let root = self.editor.root().map(Path::to_path_buf);
-        let Some(root) = root.filter(|root| {
-            winc_backend::locate(root).is_some_and(|location| location.target == *target)
-        }) else {
-            return;
-        };
-        // 连接对话框开着时不抢它的位置：那里的连接结束后，下一次获得焦点再试。
-        let busy = self.remote.connecting.is_some() || self.remote.form.is_some();
-        if busy || self.remote.paused || !self.remote_enabled() {
-            return;
-        }
-        let Some(location) = winc_backend::locate(&root) else {
-            return;
-        };
-        let path = String::from_utf8_lossy(&location.path).into_owned();
-        self.remote_open(location.target, path, After::Restore);
-    }
-
-    /// 窗口重新获得焦点时调用：打开的目录所在主机的连接已不可用时重新连接（见
-    /// [`App::remote_closed`]）。连接是进程内各窗口共用的，中断的通知只送到发起连接的窗口。
-    pub(in crate::app) fn check_remote(&mut self) {
-        let target = (self.editor.root())
-            .and_then(winc_backend::locate)
-            .map(|location| location.target);
-        if let Some(target) = target.filter(|target| !remote::is_connected(target)) {
-            self.remote_closed(&target);
-        }
-    }
-
-    /// 记为正在连接 `devbox`，返回这次连接的中止入口；不启动 `ssh`。用到它的测试只在 Unix 上
-    /// 编译。
-    #[cfg(all(test, unix))]
-    pub(in crate::app) fn begin_connection_for_test(&mut self) -> remote::Abort {
-        let abort = remote::Abort::default();
-        self.remote.abort = Some(abort.clone());
-        self.remote.connecting = Target::new("devbox");
-        abort
-    }
-
-    /// 取消正在进行的连接（提示上的「取消」）：结束 `ssh`，后台的连接随即以失败返回；服务
-    /// 进程已经启动、正在取得目录的路径时同样有效。
-    pub(in crate::app) fn cancel_remote(&mut self) {
-        if let Some(abort) = &self.remote.abort {
-            self.remote.declined = true;
-            abort.abort();
-        }
-    }
-
-    /// 命令「断开 SSH 连接」：关闭打开的远端目录，并断开到该主机的连接。
-    ///
-    /// 连接是进程内各窗口共用的：其他窗口打开着同一主机上的目录时，它们会提示连接已断开。
-    pub(in crate::app) fn remote_disconnect(&mut self) {
-        let target = (self.editor.root())
-            .and_then(winc_backend::locate)
-            .map(|location| location.target);
-        let Some(target) = target else {
-            return;
-        };
-        // 已提示过：关闭目录的过程中不再弹出连接中断的提示。
-        self.remote.lost = true;
-        self.close_folder();
-        remote::disconnect(&target);
-    }
-
-    /// 关闭远程模块时调用：断开全部连接。
-    pub(in crate::app) fn stop_remote(&mut self) {
-        remote::disconnect_all();
     }
 }
 

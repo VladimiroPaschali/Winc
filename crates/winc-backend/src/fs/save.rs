@@ -10,7 +10,7 @@ mod tests;
 use std::borrow::Cow;
 use std::fmt;
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::Metadata;
 use crate::local::{create_temporary, is_desktop, replace_file, sync_dir, sync_file};
@@ -38,6 +38,8 @@ pub struct SaveOptions<'a> {
     pub prefer_in_place: bool,
     /// 替换已有文件之前调用，用于把目标文件的属性复制到临时文件；返回错误时放弃保存。
     pub before_replace: Option<BeforeReplace<'a>>,
+    /// 本机保存要求的磁盘版本。引用的值为空时只可新建文件。指定版本时禁止原地写入。
+    pub expected: Option<&'a Option<Metadata>>,
 }
 
 /// [`save`] 失败的原因。
@@ -95,10 +97,25 @@ pub fn save(
     options: &SaveOptions<'_>,
     write: impl FnOnce(&mut dyn Write) -> io::Result<()>,
 ) -> Result<Metadata, SaveError> {
-    let path = path.as_ref();
+    save_resolved(path.as_ref(), options, write).map(|(metadata, _)| metadata)
+}
+
+/// 保存并返回写入后的文件信息和远端主机解析的目标路径。
+///
+/// # Errors
+///
+/// 文件无法写入或远端连接失效时返回保存错误。
+pub fn save_resolved(
+    path: &Path,
+    options: &SaveOptions<'_>,
+    write: impl FnOnce(&mut dyn Write) -> io::Result<()>,
+) -> Result<(Metadata, Option<std::path::PathBuf>), SaveError> {
     let private = cfg!(unix) && options.private;
     // 远端由服务进程保存；本机专用的私有保存不能降级成普通远端保存。
     if let Some(at) = locate(path) {
+        if options.expected.is_some() {
+            return Err(io::Error::from(io::ErrorKind::Unsupported).into());
+        }
         if private {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
@@ -107,20 +124,182 @@ pub fn save(
             .into());
         }
         let connection = remote::connection(&at.target)?;
-        return connection.save(&at.path, options.bom, options.in_memory, write);
+        let (metadata, resolved) =
+            connection.save(&at.path, options.bom, options.in_memory, write)?;
+        let real = resolved.as_deref().unwrap_or(&at.path);
+        return Ok((metadata, Some(crate::virtual_path(&at.target, real))));
     }
     // 符号链接写入其指向的文件，不替换链接本身。调用方已把能解析的路径换成了真实路径；到这里
     // 仍是符号链接的，指向的文件尚不存在，在它指向的位置新建。
     let linked = link_target(path);
     let path = linked.as_deref().unwrap_or(path);
+    save_local(path, options, write).map(|metadata| (metadata, None))
+}
+
+/// 保存到已解析的本机路径。
+pub(super) fn save_local(
+    path: &Path,
+    options: &SaveOptions<'_>,
+    write: impl FnOnce(&mut dyn Write) -> io::Result<()>,
+) -> Result<Metadata, SaveError> {
+    save_local_with(path, options, write, |tmp, dest| {
+        if options.expected == Some(&None) {
+            return crate::local::publish_new_file(tmp, dest);
+        }
+        replace_file(tmp, dest)
+    })
+}
+
+/// 保存到已解析的本机路径，由调用方决定如何发布写好的临时文件。
+///
+/// # Errors
+///
+/// 目标不可写、写入失败或发布失败时返回错误。
+fn save_local_with(
+    path: &Path,
+    options: &SaveOptions<'_>,
+    write: impl FnOnce(&mut dyn Write) -> io::Result<()>,
+    publish: impl FnOnce(&Path, &Path) -> io::Result<()>,
+) -> Result<Metadata, SaveError> {
+    write_local(path, options, false, write, |tmp, dest| {
+        publish(tmp, dest)?;
+        sync_dir(dest.parent().unwrap_or(Path::new(".")));
+        Ok(())
+    })
+}
+
+/// 受限路径写入：不重建已删父目录，且检查目标元数据时不跟随符号链接。
+pub(super) fn save_local_bounded(
+    path: &Path,
+    options: &SaveOptions<'_>,
+    write: impl FnOnce(&mut dyn Write) -> io::Result<()>,
+    publish: impl FnOnce(&Path, &Path) -> io::Result<()>,
+) -> Result<Metadata, SaveError> {
+    write_local(path, options, true, write, |tmp, dest| {
+        publish(tmp, dest)?;
+        sync_dir(dest.parent().unwrap_or(Path::new(".")));
+        Ok(())
+    })
+}
+
+pub(super) fn check_version(path: &Path, expected: Option<&Option<Metadata>>) -> io::Result<()> {
+    if let Some(expected) = expected {
+        let found = match std::fs::symlink_metadata(path) {
+            Ok(meta) => Some(Metadata::from(&meta)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error),
+        };
+        if found != *expected {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
+    }
+    Ok(())
+}
+
+/// 已写好但尚未发布的本机文件。取消操作或复核失败时自动清理。
+#[derive(Debug)]
+pub struct StagedSave {
+    target: PathBuf,
+    temporary: PathBuf,
+    expected: Metadata,
+    written: Metadata,
+    anchor: super::bounded::anchor::Anchor,
+}
+
+impl StagedSave {
+    /// 在工作区 `root` 内锁定父目录后准备替换，发布时复用同一目录句柄。
+    ///
+    /// # Errors
+    ///
+    /// 目标不在 `root` 内、未获允许经过 `.git`、遇到符号链接、版本不符或写入失败时返回保存错误。
+    pub fn prepare_bounded(
+        target: &Path,
+        root: &Path,
+        allow_git: bool,
+        options: &SaveOptions<'_>,
+        write: impl FnOnce(&mut dyn Write) -> io::Result<()>,
+    ) -> Result<Self, SaveError> {
+        let Some(&Some(expected)) = options.expected else {
+            return Err(io::Error::from(io::ErrorKind::InvalidInput).into());
+        };
+        let (_real_root, real, anchor) =
+            super::bounded::pin_bounded(target, root, allow_git, true)?;
+        let mut temporary = PathBuf::new();
+        let written = write_local(&anchor.path, options, true, write, |tmp, _| {
+            temporary = tmp.to_owned();
+            Ok(())
+        })?;
+        Ok(Self {
+            target: real,
+            temporary,
+            expected,
+            written,
+            anchor,
+        })
+    }
+
+    /// 调用方复核文档和权限后才发布。
+    ///
+    /// # Errors
+    ///
+    /// 临时文件或目标已变化、改名失败时返回错误。
+    pub fn publish(mut self) -> io::Result<()> {
+        let _guard = super::bounded::publication(&self.target)
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        check_version(&self.temporary, Some(&Some(self.written)))?;
+        check_version(&self.anchor.path, Some(&Some(self.expected)))?;
+        #[cfg(unix)]
+        {
+            self.anchor.check_parent(&self.target)?;
+            self.anchor.replace(&self.temporary)?;
+        }
+        #[cfg(windows)]
+        super::bounded::replace_windows_checked(&self.temporary, &self.anchor.path, || {
+            check_version(&self.anchor.path, Some(&Some(self.expected)))
+        })?;
+        #[cfg(not(any(unix, windows)))]
+        replace_file(&self.temporary, &self.anchor.path)?;
+        self.temporary.clear();
+        sync_dir(self.target.parent().unwrap_or(Path::new(".")));
+        Ok(())
+    }
+}
+
+impl Drop for StagedSave {
+    fn drop(&mut self) {
+        if !self.temporary.as_os_str().is_empty() {
+            #[cfg(unix)]
+            let _ = self.anchor.unlink_temp(&self.temporary);
+            #[cfg(not(unix))]
+            let _ = std::fs::remove_file(&self.temporary);
+        }
+    }
+}
+
+fn write_local(
+    path: &Path,
+    options: &SaveOptions<'_>,
+    bounded: bool,
+    write: impl FnOnce(&mut dyn Write) -> io::Result<()>,
+    publish: impl FnOnce(&Path, &Path) -> io::Result<()>,
+) -> Result<Metadata, SaveError> {
+    let private = cfg!(unix) && options.private;
     let dir = path.parent().unwrap_or(Path::new("."));
     let name = path
         .file_name()
         .map_or(Cow::Borrowed("file"), |n| n.to_string_lossy());
-    // 文件所在的目录可能已被删除（例如在文件树中删除了整个目录，而该文件的标签仍保留）：
-    // 重新创建后再保存。
-    std::fs::create_dir_all(dir)?;
-    let existing = std::fs::metadata(path).ok();
+    if !bounded {
+        // 文件所在的目录可能已被删除（例如在文件树中删除了整个目录，而该文件的标签仍保留）：
+        // 重新创建后再保存。
+        std::fs::create_dir_all(dir)?;
+    }
+    let existing = if bounded {
+        std::fs::symlink_metadata(path).ok()
+    } else {
+        std::fs::metadata(path).ok()
+    };
+    check_version(path, options.expected)?;
     // `rename` 只检查目录的写权限，不检查目标文件的权限；目标文件只读时必须在此拒绝，
     // 否则该文件会被替换。
     if existing
@@ -129,7 +308,12 @@ pub fn save(
     {
         return Err(SaveError::ReadOnly);
     }
-    let in_place = !private && options.in_memory && existing.is_some();
+    // 原地写入会先截断文件，无法在发布前再次核对版本或锁住父目录句柄。
+    let in_place = !bounded
+        && options.expected.is_none()
+        && !private
+        && options.in_memory
+        && existing.is_some();
     // 桌面上图标的位置按目录项记录：改名替换删除原有的目录项，图标会移到第一个空位。
     if in_place && (options.prefer_in_place || is_desktop(dir)) {
         return Ok(write_in_place(path, options.bom, write)?);
@@ -174,8 +358,8 @@ pub fn save(
         // 其他程序不会在此期间修改它；改名不改变文件信息。
         drop(file);
         let written = Metadata::from(&std::fs::metadata(&tmp)?);
-        replace_file(&tmp, path)?;
-        sync_dir(dir);
+        check_version(path, options.expected)?;
+        publish(&tmp, path)?;
         Ok(written)
     })();
     if result.is_err() {
@@ -266,9 +450,17 @@ fn rename_changes_identity(_metadata: &std::fs::Metadata) -> bool {
 #[allow(unsafe_code)]
 fn copy_extended_attributes(source: &Path, target: &std::fs::File) {
     use std::os::fd::AsRawFd;
-    let Ok(source) = std::fs::File::open(source) else {
+    use std::os::unix::fs::OpenOptionsExt;
+    let Ok(source) = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(source)
+    else {
         return;
     };
+    if !source.metadata().is_ok_and(|meta| meta.is_file()) {
+        return;
+    }
     // SAFETY: 两个参数都是调用期间被借用、保持打开的有效文件描述符；状态参数传空指针，
     // `fcopyfile` 允许这样做且不会写入；失败时只返回 -1。
     unsafe {

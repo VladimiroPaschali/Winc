@@ -373,7 +373,7 @@ impl FileIndex {
                     files: Some(collect_all(&root, &extra, MAX_FILES, &worker_cancel)),
                     missing: Vec::new(),
                 }),
-                Job::Patch(paths) => patch(&root, &base, &paths, &worker_cancel),
+                Job::Patch(paths) => patch(&root, &extra, &base, &paths, &worker_cancel),
             };
             // 发送失败说明界面一侧已不再需要结果，直接退出。
             if !worker_cancel.load(Ordering::Relaxed)
@@ -420,8 +420,13 @@ impl FileIndex {
         let changed = match receiver.try_recv() {
             Ok(Some(patched)) => {
                 if let Some(root) = &self.root {
-                    let gone = patched.missing.iter().map(|rel| absolute_in(root, rel));
-                    self.missing.extend(gone);
+                    let extra = &self.extra;
+                    self.missing.extend(
+                        patched
+                            .missing
+                            .iter()
+                            .map(|rel| resolve_in(extra, root, rel)),
+                    );
                 }
                 let changed = patched.files.is_some();
                 if let Some(files) = patched.files {
@@ -453,18 +458,30 @@ impl FileIndex {
     /// 更新完成后与建好时一样唤醒界面来取。系统丢失通知（`changes.rescan`）时整个重新遍历。
     /// 没有根目录（还没有为任何目录建过索引）时什么也不做，下次使用时索引自然是新的。
     pub fn apply(&mut self, changes: Changes) {
+        self.apply_when(changes, true);
+    }
+
+    /// 处理目录中的变化（由 [`crate::Watcher`] 送来）：普通变化（包括附加目录内的变化）按路径
+    /// 增量更新文件表。需要整个重新遍历时，`eager_rewalk` 为真则立即在后台重新遍历；为假时
+    /// 放弃本次后台重扫并返回 `true`，由调用方标记索引过期、待下次打开面板时再刷新。
+    pub fn apply_when(&mut self, changes: Changes, eager_rewalk: bool) -> bool {
         if self.root.is_none() {
-            return;
+            return false;
         }
-        // 附加的目录中的变化不逐个更新，整个重新遍历。
-        // 根目录下与某个前缀同名的项变化时同样重新遍历，前缀随之重新确定。
+        // 附加目录内的变化按路径增量更新；只有根目录下出现与某个前缀同名的项时才需要重新确定前缀。
         let root = self.root.clone().unwrap_or_default();
-        let outside = |path: &PathBuf| {
-            (self.extra.iter()).any(|(label, folder)| {
-                path.starts_with(folder) || path.starts_with(absolute_in(&root, label))
+        let label_collision = |path: &PathBuf| {
+            self.extra.iter().any(|(label, folder)| {
+                let collision = absolute_in(&root, label);
+                folder != &collision && path.starts_with(&collision)
             })
         };
-        if changes.rescan || changes.paths.iter().any(outside) {
+        if changes.rescan || changes.paths.iter().any(label_collision) {
+            if !eager_rewalk {
+                self.queued.clear();
+                self.rewalk = false;
+                return true;
+            }
             // 后台正在遍历或更新时不打断它，完成后再整个重新遍历：编译、安装依赖持续写入时每批
             // 变化都可能要求重新扫描，每次都从头开始时遍历永远无法完成，文件表一直是旧的。
             if self.receiver.is_some() {
@@ -473,10 +490,10 @@ impl FileIndex {
             } else {
                 self.refresh();
             }
-            return;
+            return false;
         }
         if changes.paths.is_empty() {
-            return;
+            return false;
         }
         if self.receiver.is_some() {
             // 后台正在遍历或更新：等它完成后再处理这些变化，因为它开始之后发生的变化不一定被看到。
@@ -486,12 +503,17 @@ impl FileIndex {
                 self.queued.extend(changes.paths);
                 if self.queued.len() > MAX_QUEUED {
                     self.queued = Vec::new();
+                    if !eager_rewalk {
+                        self.rewalk = false;
+                        return true;
+                    }
                     self.rewalk = true;
                 }
             }
         } else {
             self.start(Job::Patch(changes.paths));
         }
+        false
     }
 
     /// 索引是否已经就绪（要么建好了，要么原本就不需要建）。
@@ -592,7 +614,8 @@ impl FileIndex {
     /// 把工作区以外的文件 `path` 列为一项，返回它在快速打开结果中的下标；它不参与查找，
     /// 下一次列出时换成新输入的。
     pub fn outside(&mut self, path: PathBuf) -> usize {
-        let shown = path.to_string_lossy().replace('\\', "/");
+        let shown = winc_backend::display(&path)
+            .unwrap_or_else(|| path.to_string_lossy().replace('\\', "/"));
         self.outside = Some((shown, path));
         self.quick_open_len()
     }
@@ -755,12 +778,20 @@ impl FileIndex {
     /// 返回表中的相对路径 `path` 对应的完整路径：以附加目录的前缀开头时在那个目录中，否则在根目录
     /// `root` 中。
     fn resolve(&self, root: &Path, path: &str) -> PathBuf {
-        let inside = |(label, folder): &(String, PathBuf)| {
-            let rest = path.strip_prefix(label.as_str())?.strip_prefix('/')?;
-            Some(absolute_in(folder, rest))
-        };
-        (self.extra.iter().find_map(inside)).unwrap_or_else(|| absolute_in(root, path))
+        resolve_in(&self.extra, root, path)
     }
+}
+
+/// 返回表中的相对路径 `path` 对应的完整路径：以 `extra` 中某个前缀开头时在对应目录中，否则在 `root` 中。
+fn resolve_in(extra: &[(String, PathBuf)], root: &Path, path: &str) -> PathBuf {
+    let inside = |(label, folder): &(String, PathBuf)| {
+        let rest = path.strip_prefix(label.as_str())?.strip_prefix('/')?;
+        Some(absolute_in(folder, rest))
+    };
+    extra
+        .iter()
+        .find_map(inside)
+        .unwrap_or_else(|| absolute_in(root, path))
 }
 
 /// 返回 `path` 在目录 `dir` 下的相对路径（以 `/` 分隔）；不在其下、就是它自己或含非 UTF-8 的

@@ -4,7 +4,7 @@ use winc_config::plugin::InputType;
 use winit::keyboard::{Key, NamedKey};
 
 use super::*;
-use crate::layout::{PluginInputPart, plugin_input_option_at};
+use winc_layout::{PluginInputPart, plugin_input_option_at};
 
 impl App {
     /// 处理插件输入对话框中的导航与确认按键，已处理时返回 `true`。
@@ -50,43 +50,15 @@ impl App {
             _ => {}
         }
 
-        let focus = self.overlays.plugin_input.as_ref().map(|d| d.focus);
-        let in_text = match focus {
-            Some(PluginInputPart::Field(index)) => self
-                .overlays
-                .plugin_input
-                .as_ref()
-                .and_then(|d| d.fields.get(index))
-                .is_some_and(PluginInputField::is_text_input),
-            _ => false,
-        };
-        if in_text {
+        if self.plugin_input_focus_in_text() {
             return false;
         }
 
+        let focus = self.overlays.plugin_input.as_ref().map(|d| d.focus);
         if matches!(key, Key::Named(NamedKey::Space)) {
             match focus {
                 Some(PluginInputPart::Field(index)) => {
-                    let action = self
-                        .overlays
-                        .plugin_input
-                        .as_ref()
-                        .and_then(|d| d.fields.get(index))
-                        .map(|f| {
-                            (
-                                matches!(f.kind, PluginFieldKind::Button { .. }),
-                                f.spec.kind,
-                            )
-                        });
-                    match action {
-                        Some((true, _)) => self.trigger_plugin_dialog_row_button(index),
-                        Some((false, InputType::Boolean)) => self.toggle_plugin_input_bool(index),
-                        Some((false, InputType::Flags)) => self.toggle_plugin_flag(index, None),
-                        Some((false, InputType::Choice)) => {
-                            self.open_plugin_input_choice_menu(index)
-                        }
-                        _ => {}
-                    }
+                    self.activate_plugin_input_field(index, None);
                 }
                 Some(PluginInputPart::Browse(index)) => self.browse_plugin_input(index),
                 Some(PluginInputPart::Remember) => {

@@ -18,7 +18,7 @@ use crate::app::Focus;
 use crate::app::input::context_menu::{MenuCommand, MenuEntry, MenuLabel, add_language_menu};
 use crate::app::plugins::Bins;
 use crate::app::settings::FormatRow;
-use crate::layout::{Setting, SettingsPage};
+use winc_layout::{Setting, SettingsPage};
 
 use super::*;
 
@@ -115,12 +115,12 @@ impl App {
     /// 重新计算语言服务器页的列表和各行；检查已开始时把缺少的命令交给后台。
     ///
     /// 列出配置了命令的语言、内置服务器已找到的语言，以及已经列出的语言（含在设置中加入的），
-    /// 按语言表的顺序排列。每种语言按配置的命令各占一行，未配置时一行；在设置中添加、尚未选定的
+    /// 按名称排列。每种语言按配置的命令各占一行，未配置时一行。在设置中添加、尚未选定的
     /// 服务器另占末尾一行。不访问磁盘。
     pub(in crate::app) fn refresh_lsp_rows(&mut self) {
         let checks = &self.lsp.checks;
         let old = std::mem::take(&mut self.settings.listed.lsp);
-        let mut languages: Vec<&'static str> = (self.editor.languages().iter())
+        let mut languages: Vec<_> = (self.editor.languages().iter())
             .filter(|l| {
                 self.effective_lsp_commands(l.id).is_some()
                     || checks
@@ -128,11 +128,12 @@ impl App {
                         .is_some_and(|c| c.program.is_ok())
                     || old.iter().any(|&(id, _)| id == l.id)
             })
-            .map(|l| l.id)
+            .map(|l| (l.id, l.name.to_lowercase()))
             .collect();
-        languages.dedup();
+        languages.dedup_by_key(|(id, _)| *id);
+        languages.sort_by(|(_, a), (_, b)| a.cmp(b));
         let mut rows = Vec::new();
-        for id in languages {
+        for (id, _) in languages {
             // 关闭了服务器的语言（空列表）仍占一行，注明已关闭。
             let count = self.effective_lsp_commands(id).map_or(1, Vec::len);
             rows.extend((0..count.max(1)).map(|slot| (id, slot)));

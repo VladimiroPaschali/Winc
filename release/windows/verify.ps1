@@ -1,8 +1,8 @@
 param([string]$Target = 'x86_64-pc-windows-msvc')
 $ErrorActionPreference = 'Stop'
-$platform = switch ($Target) {
-    'x86_64-pc-windows-msvc'  { 'windows-x64' }
-    'aarch64-pc-windows-msvc' { 'windows-arm64' }
+$platform, $wslServer = switch ($Target) {
+    'x86_64-pc-windows-msvc'  { 'windows-x64', 'winc-server-Linux-x86_64' }
+    'aarch64-pc-windows-msvc' { 'windows-arm64', 'winc-server-Linux-aarch64' }
     default { throw "unsupported Windows target: $Target" }
 }
 $root = (Resolve-Path "$PSScriptRoot/../..").Path
@@ -42,6 +42,7 @@ foreach ($kind in @('nsis', 'msi')) {
         # An earlier version also added the context menu to each type; installing must remove it.
         New-Item -Force -Path "$classes\SystemFileAssociations\.json\shell\winc\command" | Out-Null
     }
+    $backup = $null
     try {
         if ($kind -eq 'nsis') {
             $process = Start-Process -FilePath $setup -ArgumentList "/S /D=$directory" -Wait -PassThru
@@ -49,16 +50,18 @@ foreach ($kind in @('nsis', 'msi')) {
             $process = Start-Process msiexec.exe -ArgumentList "/i `"$setup`" /qn /norestart INSTALLFOLDER=`"$directory`"" -Wait -PassThru
         }
         if ($process.ExitCode -notin @(0, 1641, 3010)) { throw "$kind installation failed: $($process.ExitCode)" }
-        foreach ($file in @('winc.exe', 'winc-pty.exe', 'conpty.dll', 'OpenConsole.exe', 'winc-installation', 'winc-watch', 'bin/winc', 'bin/winc.cmd')) {
+        foreach ($file in @('winc.exe', 'winc-pty.exe', 'conpty.dll', 'OpenConsole.exe', 'winc-installation', $wslServer, 'bin/winc', 'bin/winc.cmd')) {
             if (-not (Test-Path "$directory/$file")) { throw "${kind}: missing $file" }
         }
-        # The remote servers are downloaded when a host needs one, not installed.
-        if (Test-Path "$directory/winc-server-*") { throw "${kind}: remote servers are installed" }
+        if (Test-Path "$directory/winc-watch") { throw "${kind}: legacy winc-watch is installed" }
+        # Only the matching-architecture Linux server is bundled for offline WSL support.
+        $servers = @(Get-ChildItem -LiteralPath $directory -Filter 'winc-server-*' -File | Select-Object -ExpandProperty Name)
+        if ($servers.Count -ne 1 -or $servers[0] -ne $wslServer) { throw "${kind}: expected only $wslServer, found: $($servers -join ', ')" }
         if ((Get-Content "$directory/bin/winc" -Raw) -match "`r") { throw "${kind}: bin/winc has CRLF line endings" }
         if ((Get-CommandPath $kind) -notcontains "$directory\bin") { throw "${kind}: bin is not on the Path" }
         if ((Get-Content "$directory/winc-installation" -Raw).Trim() -ne $kind) { throw 'incorrect installation marker' }
         # Each type's ProgID shows the document icon of its group.
-        foreach ($pair in @(@('JSON', 'json'), @('MD', 'markdown'), @('RS', 'rust'), @('SQL', 'code'), @('TEX', 'markup'), @('PDF', 'text'), @('WINC-PROJECT', 'project'))) {
+        foreach ($pair in @(@('JSON', 'json'), @('MD', 'markdown'), @('RS', 'rust'), @('SQL', 'sql'), @('TEX', 'markup'), @('PDF', 'text'), @('WINC-PROJECT', 'project'))) {
             $icon = (Get-ItemProperty -LiteralPath "$classes\winc.$($pair[0])\DefaultIcon").'(default)'
             if ($icon -ne "$directory\icons\$($pair[1]).ico") { throw "${kind}: wrong icon for $($pair[0]): $icon" }
             if (-not (Test-Path -LiteralPath $icon)) { throw "${kind}: missing $icon" }
@@ -168,7 +171,11 @@ foreach ($kind in @('nsis', 'msi')) {
         # inlined, and its parameters in `WINC_UPDATE_*` environment variables. Passing them as
         # `-File` arguments would reach a script that no longer declares `param`, leaving every
         # parameter empty.
-        # The application passes the digest it verified the package against when it downloaded it.
+        # The updater deletes $Setup after running, while a same-version MSI maintenance install
+        # must receive the original package path/filename (otherwise msiexec fails with 1603).
+        # Back up $setup first and restore it in `finally` so uninstall and asset collection keep it.
+        $backup = Join-Path $work "backup-$kind$suffix"
+        Copy-Item -LiteralPath $setup -Destination $backup -Force
         $env:WINC_UPDATE_PARENT = "$($parent.Id)"
         $env:WINC_UPDATE_SETUP = $setup
         $env:WINC_UPDATE_SHA256 = (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash
@@ -199,13 +206,19 @@ foreach ($kind in @('nsis', 'msi')) {
             }
         }
     } finally {
+        if ($backup -and (Test-Path -LiteralPath $backup)) {
+            if (-not (Test-Path -LiteralPath $setup)) {
+                Copy-Item -LiteralPath $backup -Destination $setup -Force
+            }
+            Remove-Item -LiteralPath $backup -Force -ErrorAction SilentlyContinue
+        }
         if ($kind -eq 'nsis' -and (Test-Path "$directory/uninstall.exe")) {
             $uninstall = Start-Process "$directory/uninstall.exe" -ArgumentList '/S' -Wait -PassThru
         } elseif ($kind -eq 'msi') {
             $uninstall = Start-Process msiexec.exe -ArgumentList "/x `"$setup`" /qn /norestart" -Wait -PassThru
         }
     }
-    foreach ($file in @('conpty.dll', 'OpenConsole.exe')) {
+    foreach ($file in @('conpty.dll', 'OpenConsole.exe', $wslServer)) {
         if (Test-Path "$directory/$file") { throw "${kind}: uninstall left $file behind" }
     }
     if ((Get-CommandPath $kind) -contains "$directory\bin") { throw "${kind}: uninstall left bin on the Path" }
@@ -220,4 +233,5 @@ foreach ($kind in @('nsis', 'msi')) {
     if (Test-Path -LiteralPath (Join-Path $menu 'Winc.lnk')) { throw "${kind}: uninstall left the Start menu shortcut behind" }
 }
 Expand-Archive "$bundle/portable/Winc-$version-$platform-portable.zip" "$work/portable" -Force
-if ((Test-Path "$work/portable/winc-installation") -or -not (Test-Path "$work/portable/winc-pty.exe") -or -not (Test-Path "$work/portable/conpty.dll") -or -not (Test-Path "$work/portable/OpenConsole.exe") -or -not (Test-Path "$work/portable/bin/winc") -or -not (Test-Path "$work/portable/winc-watch") -or (Test-Path "$work/portable/winc-server-*") -or -not (Test-Path "$work/portable/data/README.txt")) { throw 'invalid portable layout' }
+$portableServers = @(Get-ChildItem -LiteralPath "$work/portable" -Filter 'winc-server-*' -File | Select-Object -ExpandProperty Name)
+if ((Test-Path "$work/portable/winc-installation") -or -not (Test-Path "$work/portable/winc-pty.exe") -or -not (Test-Path "$work/portable/conpty.dll") -or -not (Test-Path "$work/portable/OpenConsole.exe") -or -not (Test-Path "$work/portable/bin/winc") -or (Test-Path "$work/portable/winc-watch") -or $portableServers.Count -ne 1 -or $portableServers[0] -ne $wslServer -or -not (Test-Path "$work/portable/data/README.txt")) { throw 'invalid portable layout' }

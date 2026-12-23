@@ -13,6 +13,7 @@ use crate::app::lsp::LspSource;
 use crate::system;
 
 mod pick;
+mod pick_files;
 mod reveal;
 mod save;
 pub use pick::{Pick, PickField};
@@ -25,10 +26,14 @@ const AUTO_SAVE_DELAY: Duration = Duration::from_secs(1);
 pub(crate) struct AutoSaveWatch {
     /// 上次检查时的焦点。
     focus: Option<Focus>,
-    /// 等待保存的文档（标识和版本号）和到期时刻；文档再被修改时重新计时。
-    due: Option<(Vec<(DocumentId, u64)>, Instant)>,
-    /// 上次保存时的文档和版本号。
+    /// 等待保存的文档（标识和版本号）；`due` 为 `None` 时仅保留已分配的容量供下次复用。
+    pending: Vec<(DocumentId, u64)>,
+    /// `pending` 到期保存的时刻；未排定时为 `None`。
+    due: Option<Instant>,
+    /// 上次尝试保存时的文档和版本号。
     tried: Vec<(DocumentId, u64)>,
+    /// 调用 [`App::auto_save`] 时复用的文档标识缓冲。
+    ids: Vec<DocumentId>,
 }
 
 /// 无法打开的文件在编辑区中给出的操作。
@@ -48,6 +53,10 @@ pub enum PlaceholderAction {
     ShowSource,
     /// 阅读标签的内容未能取回时，在浏览器中查看。
     OpenInBrowser,
+    /// 插件页面的进程退出后，重新启动插件。
+    RestartPlugin,
+    /// 打开插件页面所属插件的输出记录。
+    ShowPluginLog,
 }
 
 /// 一个标签在标签栏上的位置，绘制时记录，点击时使用。
@@ -68,6 +77,8 @@ pub struct TabHit {
 pub struct TabBar {
     /// 当前窗格的预览标签，见 [`App::preview_index`]。
     pub(in crate::app) preview: Option<DocumentId>,
+    /// 标签栏最左端的「后退」「前进」按钮；在设置中关闭或标签栏过窄时为 `None`。
+    pub nav: Option<[Rect; 2]>,
     /// 标签的可见范围；放不下全部标签时，右侧为新建按钮和「⌄」留出位置。
     pub view: Rect,
     /// 新建按钮的矩形。
@@ -132,6 +143,8 @@ pub struct TabGhost {
     pub log: bool,
     /// 是终端标签（画终端图标）。
     pub terminal: bool,
+    /// 非文件页面在关闭前使用的图标。
+    pub page: Option<crate::app::plugins::sidebar_pages::PageTabSymbol>,
     /// 关掉时是当前标签（凸起的底色跟着淡出）。
     pub active: bool,
     /// 内容淡出的时钟。
@@ -145,6 +158,14 @@ impl TabBar {
     pub fn max_scroll(&self) -> f32 {
         (self.content - self.view.w).max(0.0)
     }
+}
+
+/// 新建标签的特殊打开来源：用于区分外部导航与调试器跳转打开的文件。
+pub(in crate::app) enum OpenOrigin {
+    /// 由语言服务器导航跳转到项目外打开。
+    Lsp(LspSource),
+    /// 由调试器停在调用栈帧时打开。
+    Debug,
 }
 
 impl App {
@@ -162,7 +183,7 @@ impl App {
     }
 
     pub(in crate::app) fn open_preloaded_path(&mut self, path: &Path, opened: winc_editor::Opened) {
-        self.open_file(path, false, false, Some(opened), None);
+        self.open_file(path, false, false, Some(opened));
     }
 
     /// 打开文件或目录 `path`（拖入窗口的，或在「打开」面板中选择的）。
@@ -171,18 +192,29 @@ impl App {
     /// 不把它所在的目录当作项目打开（那可能是「下载」或主目录）。目录见 [`Self::open_folder`]。
     /// 文件在预览标签中时，该标签成为普通标签。
     pub(crate) fn open_path(&mut self, path: &Path) {
-        self.open_file(path, false, false, None, None);
+        self.open_file(path, false, false, None);
     }
 
     /// 打开命令行给出的文件或目录 `path`，同 [`Self::open_path`]；文件不存在时打开对应该路径的
     /// 新文件，保存时才写入磁盘（见 [`winc_editor::Editor::open_tab_or_new`]）。
-    pub(in crate::app) fn open_path_or_new(&mut self, path: &Path) {
-        self.open_file(path, false, true, None, None);
+    /// 指定位置时始终使用文本编辑器，与启动时打开命令行目标的行为一致。
+    pub(in crate::app) fn open_path_or_new(
+        &mut self,
+        path: &Path,
+        pos: Option<winc_editor::goto::TargetPos>,
+    ) {
+        if let Some(pos) = pos {
+            self.open_file_text(path, false, true, None, None);
+            self.jump_to_target(pos);
+        } else {
+            self.open_file(path, false, true, None);
+        }
+        self.note_opened_file(path);
     }
 
     /// 从窗口外（命令行、文件管理器、程序坞、拖入、「打开」面板）或最近列表打开了文件
     /// `path`：立即记入最近打开的文件。目录不记，设置中停用了记录最近打开的文件时也不记。
-    pub(in crate::app) fn note_opened_file(&mut self, path: &Path) {
+    pub(crate) fn note_opened_file(&mut self, path: &Path) {
         if !self.records_recent_files() {
             return;
         }
@@ -199,7 +231,7 @@ impl App {
     ///
     /// 文件已打开时切换到其标签；否则替换现有的预览标签，没有预览标签时新建一个。
     pub(in crate::app) fn preview_path(&mut self, path: &Path) {
-        self.open_file(path, true, false, None, None);
+        self.open_file(path, true, false, None);
     }
 
     /// 设置中是否启用了预览标签（`tree.previewOnClick`）。
@@ -212,12 +244,13 @@ impl App {
         self.config.close_tab_on_double_click == Some(true)
     }
 
-    /// 返回前台窗格中预览标签的序号；未启用预览标签、预览标签不在前台窗格、已固定、已关闭或已修改时
+    /// 返回前台窗格中预览标签的序号。没有预览标签，或者它不在前台窗格、已固定、已关闭或已修改时
     /// 为 `None`。
     ///
-    /// 修改过（有可撤销或重做的修改）的预览标签成为普通标签，撤销修改后仍是普通标签。
+    /// 未启用预览标签时，提交视图仍在预览标签中打开未跟踪的文件。修改过（有可撤销或重做的修改）
+    /// 的预览标签成为普通标签，撤销修改后仍是普通标签。
     pub(crate) fn preview_index(&self) -> Option<usize> {
-        let id = self.tabs.preview.filter(|_| self.preview_on_click())?;
+        let id = self.tabs.preview?;
         let index = self.tab_index(id)?;
         let doc = &self.editor.documents[index];
         (!doc.is_pinned() && !doc.history.has_changes()).then_some(index)
@@ -290,31 +323,66 @@ impl App {
     }
 
     /// 打开文件或目录 `path`；`preview` 为真时在预览标签中打开文件（见 [`Self::preview_path`]），
-    /// `new` 为真时文件不存在则打开新文件（见 [`Self::open_path_or_new`]）。
-    pub(super) fn open_file(
+    /// `new` 为真时文件不存在则打开新文件（见 [`Self::open_path_or_new`]）。由插件页面打开的
+    /// 文件在页面中打开（见 [`Self::open_in_file_page`]）。
+    fn open_file(
         &mut self,
         path: &Path,
         preview: bool,
         new: bool,
         opened: Option<winc_editor::Opened>,
-        lsp_source: Option<LspSource>,
+    ) {
+        if self.open_in_file_page(
+            path,
+            preview,
+            crate::app::plugins::file_pages::OpenOrigin::User,
+        ) {
+            return;
+        }
+        self.open_file_text(path, preview, new, opened, None);
+    }
+
+    /// 在文本编辑器中打开文件 `path`，不经过插件页面。文件已在标签中打开时切换过去。
+    pub(in crate::app) fn open_text_path(&mut self, path: &Path) {
+        self.open_file_text(path, false, false, None, None);
+    }
+
+    /// 同 [`Self::open_file`]，文件总在文本编辑器中打开。
+    pub(in crate::app) fn open_file_text(
+        &mut self,
+        path: &Path,
+        preview: bool,
+        new: bool,
+        opened: Option<winc_editor::Opened>,
+        origin: Option<OpenOrigin>,
     ) {
         if self.is_folder(path) {
             self.open_folder(path);
             return;
         }
 
-        self.open_file_tab(path, preview, new, opened, lsp_source);
+        self.open_text_tab(preview, opened, origin, |editor| {
+            if new {
+                editor.open_tab_or_new(path)
+            } else {
+                editor.open_tab(path)
+            }
+        });
     }
 
-    /// 打开已知是文件的路径，无须再查询它是否为目录。
-    pub(in crate::app) fn open_file_tab(
+    /// 直接使用在工作线程核对的路径和同一次读取的内容。
+    pub(in crate::app) fn open_checked_text(&mut self, path: &Path, opened: winc_editor::Opened) {
+        self.open_text_tab(false, Some(opened), None, |editor| {
+            editor.open_resolved(path)
+        });
+    }
+
+    fn open_text_tab(
         &mut self,
-        path: &Path,
         preview: bool,
-        new: bool,
         opened: Option<winc_editor::Opened>,
-        lsp_source: Option<LspSource>,
+        origin: Option<OpenOrigin>,
+        open: impl FnOnce(&mut Editor) -> usize,
     ) {
         let replace = self.preview_index().map(|at| self.editor.documents[at].id);
         if replace.is_none()
@@ -327,15 +395,17 @@ impl App {
         let startup = self.startup_file_index().and(self.startup_file);
         self.auto_save_active();
         let count = self.editor.tab_count();
-        let index = match new {
-            true => self.editor.open_tab_or_new(path),
-            false => self.editor.open_tab(path),
-        };
+        let index = open(&mut self.editor);
         let id = self.editor.documents[index].id;
         let pinned = self.editor.documents[index].is_pinned();
         let added = self.editor.tab_count() > count;
-        if added && let Some(source) = lsp_source {
-            self.record_lsp_origin(id, source);
+        if let Some(origin) = origin {
+            match (added, origin) {
+                (true, OpenOrigin::Lsp(source)) => self.record_lsp_origin(id, source),
+                (false, OpenOrigin::Lsp(source)) => self.rebind_lsp_origin(id, source),
+                (true, OpenOrigin::Debug) => self.debug.record_opened(id),
+                (false, OpenOrigin::Debug) => {}
+            }
         }
         // 从别的窗格带入固定标签时，原标签的下标可能已经改变。
         if added {
@@ -375,7 +445,33 @@ impl App {
 
     /// 用新打开的第 `new` 个标签替换预览标签或启动时新建的文件（第 `old` 个）：新标签移到
     /// 原位置，原标签关闭，不播放动画，不记入最近关闭的标签。
-    fn replace_preview_tab(&mut self, old: usize, new: usize) {
+    pub(in crate::app) fn replace_preview_tab(&mut self, old: usize, new: usize) {
+        let id = self.editor.documents[new].id;
+        let replaced = self.editor.documents[old].id;
+        if self.plugins.is_some() && self.page_messages_pending(replaced) {
+            let pane = self.editor.panes.focused;
+            let owner = self.plugin_page(replaced).map(|p| p.plugin.clone());
+            self.after_page_messages(owner.as_deref(), Some(replaced), move |app| {
+                if app.editor.panes.focused == pane
+                    && let Some(old) = app.editor.index_of(replaced)
+                    && let Some(new) = app.editor.index_of(id)
+                    && old < app.editor.tab_count()
+                    && new < app.editor.tab_count()
+                    && !app.editor.documents[old].is_dirty()
+                    && !app.page_request_pending(replaced)
+                    && !(app.page_composing() && app.keyboard_page() == Some(replaced))
+                {
+                    app.finish_tab_replacement(old, new);
+                    app.remember_session();
+                    app.request_redraw();
+                }
+            });
+            return;
+        }
+        self.finish_tab_replacement(old, new);
+    }
+
+    fn finish_tab_replacement(&mut self, old: usize, new: usize) {
         let id = self.editor.documents[new].id;
         let replaced = self.editor.documents[old].id;
         self.editor.move_document(new, old);
@@ -392,8 +488,15 @@ impl App {
     ///
     /// 已打开的文档、`⌘P` 面板的最近文件、已关闭标签（`⇧⌘T`）的记录和后退前进历史都换成新路径；
     /// `⌘P` 的文件表只更新 `from` 和 `to` 这两项；全局搜索结果重新搜索。
-    pub(in crate::app) fn paths_moved(&mut self, from: &Path, to: &Path) {
-        self.editor.moved(from, to);
+    pub(in crate::app) fn paths_moved(
+        &mut self,
+        from: &Path,
+        destination: &winc_backend::fs::Destination,
+    ) {
+        self.editor.moved_to(from, destination);
+        let to = destination.path.as_path();
+        self.page_files_moved(from, to);
+        self.debug_paths_moved(from, to);
         self.lsp_documents_changed();
         let relocate = |path: &mut PathBuf| {
             if let Ok(rest) = path.strip_prefix(from) {
@@ -425,10 +528,10 @@ impl App {
 
     /// 别的窗口把 `from` 移到了 `to`（在那里粘贴了本窗口中剪切的文件）：更新打开的文件、
     /// 最近的文件和文件树。
-    pub(crate) fn moved_elsewhere(&mut self, from: &Path, to: &Path) {
+    pub(crate) fn moved_elsewhere(&mut self, from: &Path, to: &winc_backend::fs::Destination) {
         self.paths_moved(from, to);
         if let Some(ws) = self.editor.workspace.as_mut()
-            && ws.refresh_paths(&[from.to_path_buf(), to.to_path_buf()])
+            && ws.refresh_paths(&[from.to_path_buf(), to.path.clone()])
         {
             self.relayout();
         }
@@ -499,7 +602,10 @@ impl App {
     /// 当前标签的编辑区是否显示文本（不是图片、无法打开的文件或 SVG、Markdown 的预览）。
     pub(in crate::app) fn active_shows_text(&self) -> bool {
         // 「未提交的更改」下面是一个空文档，显示的是各段的差异，不是它的文字。
-        self.editor.active().is_some_and(|d| d.shows_text()) && !self.combined_active()
+        self.editor.active().is_some_and(|d| d.shows_text())
+            && !self.combined_active()
+            && !(self.preview_page().is_some()
+                && self.display_mode() == Some(winc_editor::PreviewMode::Preview))
     }
 
     /// 执行无法打开的文件在编辑区中的按钮操作 `action`。
@@ -507,6 +613,20 @@ impl App {
         let Some(index) = self.editor.active else {
             return;
         };
+        if action == PlaceholderAction::RestartPlugin {
+            self.restart_plugin_page(index);
+            return;
+        }
+        if action == PlaceholderAction::ShowPluginLog {
+            let doc = self.editor.documents.get(index).map(|doc| doc.id);
+            let plugin = doc
+                .and_then(|doc| self.plugin_page(doc))
+                .map(|page| page.plugin.clone());
+            if let Some(plugin) = plugin {
+                self.show_plugin_log(&plugin);
+            }
+            return;
+        }
         // 「更新日志」标签没有对应的文件：重新取回或在浏览器中查看。
         if self.is_release_notes_tab(index) {
             match action {
@@ -535,7 +655,9 @@ impl App {
             }
             PlaceholderAction::OpenWithDefaultApp => self.open_with_default_app(&path),
             PlaceholderAction::Reveal => self.reveal_in_file_manager(&path),
-            PlaceholderAction::OpenInBrowser => {}
+            PlaceholderAction::OpenInBrowser
+            | PlaceholderAction::RestartPlugin
+            | PlaceholderAction::ShowPluginLog => {}
         }
 
         self.relayout();
@@ -697,8 +819,9 @@ impl App {
                 return;
             }
             if let Some(doc) = self.editor.document_mut(id) {
-                doc.title = Some(name);
+                doc.untitled_name = Some(name.clone());
             }
+            self.editor.redetect_document_language(id, &name);
             self.update_window_title();
             self.relayout();
             self.request_redraw();
@@ -869,9 +992,19 @@ impl App {
         if doc.path.is_some() {
             return doc.name().into_owned();
         }
-        let stem = doc.untitled_name.as_deref().unwrap_or("untitled");
         let language = doc.highlighter.language();
-        (language.file_name(stem)).unwrap_or_else(|| format!("{stem}.txt"))
+        if let Some(name) = doc.untitled_name.as_deref() {
+            if Path::new(name).extension().is_some()
+                || language
+                    .file_names
+                    .iter()
+                    .any(|&exact| exact.eq_ignore_ascii_case(name))
+            {
+                return name.to_owned();
+            }
+            return (language.file_name(name)).unwrap_or_else(|| format!("{name}.txt"));
+        }
+        (language.file_name("untitled")).unwrap_or_else(|| "untitled.txt".to_owned())
     }
 
     /// 新建未命名文档并切换到该文档。
@@ -957,36 +1090,79 @@ impl App {
         let watch = &mut self.auto_save_watch;
         if self.config.auto_save != Some(AutoSave::AfterDelay) {
             watch.due = None;
+            watch.pending.clear();
             return None;
         }
-        let dirty: Vec<(DocumentId, u64)> = (self.editor.documents.iter())
+        let mut dirty = self
+            .editor
+            .documents
+            .iter()
             .filter(|doc| doc.is_dirty() && !doc.in_conflict())
             .map(|doc| (doc.id, doc.revision))
-            .collect();
-        // 保存过而没有保存成功的（只读、已删除、没有路径）不每隔一段时间重试，再修改后再保存。
-        if dirty.is_empty() || dirty == watch.tried {
+            .peekable();
+        if dirty.peek().is_none() {
             watch.due = None;
+            watch.pending.clear();
             return None;
         }
-        match &watch.due {
-            Some((seen, at)) if *seen == dirty && now < *at => Some(*at),
-            Some((seen, _)) if *seen == dirty => {
-                let ids: Vec<DocumentId> = dirty.iter().map(|&(id, _)| id).collect();
-                watch.due = None;
-                watch.tried = dirty;
-                self.auto_save(&ids);
-                None
+        // 等待期间与上次检查比较；保存尝试后与已尝试的版本比较，未变化时无需重写列表。
+        let previous = if watch.due.is_some() {
+            &watch.pending
+        } else {
+            &watch.tried
+        };
+        if dirty.clone().eq(previous.iter().copied()) {
+            let at = watch.due?;
+            if now < at {
+                return Some(at);
             }
-            _ => {
-                let at = now + AUTO_SAVE_DELAY;
-                watch.due = Some((dirty, at));
-                Some(at)
-            }
+            watch.due = None;
+            std::mem::swap(&mut watch.tried, &mut watch.pending);
+            watch.pending.clear();
+            let mut ids = std::mem::take(&mut watch.ids);
+            ids.clear();
+            ids.extend(watch.tried.iter().map(|&(id, _)| id));
+            self.auto_save(&ids);
+            ids.clear();
+            self.auto_save_watch.ids = ids;
+            return None;
         }
+        watch.pending.clear();
+        watch.pending.extend(dirty);
+        // 文档集合可能变回上次保存失败时的样子，不重复尝试。
+        if watch.pending == watch.tried {
+            watch.due = None;
+            watch.pending.clear();
+            return None;
+        }
+        let at = now + AUTO_SAVE_DELAY;
+        watch.due = Some(at);
+        Some(at)
+    }
+
+    /// 开启「自动保存」时，在窗口失去焦点后保存所有有修改的文档。
+    pub(in crate::app) fn auto_save_all(&mut self) {
+        if self.config.auto_save.unwrap_or_default() == AutoSave::Off {
+            return;
+        }
+        let mut ids = std::mem::take(&mut self.auto_save_watch.ids);
+        ids.clear();
+        ids.extend(
+            self.editor
+                .documents
+                .iter()
+                .filter(|doc| doc.is_dirty())
+                .map(|doc| doc.id),
+        );
+        if !ids.is_empty() {
+            self.auto_save(&ids);
+        }
+        ids.clear();
+        self.auto_save_watch.ids = ids;
     }
 
     /// 开启「自动保存」时，在切换离开之前保存当前文档。
-    fn auto_save_active(&mut self) {
+    pub(in crate::app) fn auto_save_active(&mut self) {
         if let Some(id) = self
             .diff_navigation_doc()
             .or_else(|| self.editor.active())
@@ -1016,7 +1192,10 @@ impl App {
             return;
         }
         // 窗口内绘制的提示框，以及尚未答复的关闭询问，与系统的提示框同样处理。
-        if self.overlays.alert.is_some() || self.closing_pending() || self.closing.quit_requested {
+        if self.overlays.alert.is_some()
+            || self.close_dialog_pending()
+            || self.closing.quit_requested
+        {
             return;
         }
         for &id in ids {
@@ -1026,6 +1205,7 @@ impl App {
             // 处于临时编辑中（就地重命名）的内容在结束时撤回，不写入文件。
             let candidate = doc.is_dirty()
                 && doc.title.is_none()
+                && !self.discarding_document(id)
                 && doc.unwritable_reason().is_none()
                 && !doc.in_provisional();
             // 文件已从磁盘上删除：不自动写回，改为提示一次重新创建的方法；文件恢复后被再次删除时
@@ -1033,7 +1213,7 @@ impl App {
             if candidate && doc.deleted_on_disk() {
                 if self.deleted_told.insert(id) {
                     let name = doc.name().into_owned();
-                    let message = match crate::keymap::shortcut(crate::keymap::Action::Save) {
+                    let message = match winc_keymap::shortcut(winc_keymap::Action::Save) {
                         Some(key) => t!("workspace-deleted-on-disk-key", name = name, key = key),
                         None => t!("workspace-deleted-on-disk", name = name),
                     };
@@ -1044,238 +1224,6 @@ impl App {
             self.deleted_told.remove(&id);
             if candidate && doc.can_save_quietly() && !self.is_formatting(id) {
                 self.write_document_with(id, None, true, true);
-            }
-        }
-    }
-
-    /// 返回是否保存成功：保存标签 `id`（给出 `to` 时另存为到该路径），并在状态栏提示结果。
-    ///
-    /// 另存为会产生新文件，文件树和 `⌘P` 的文件表随之更新。
-    pub(in crate::app) fn save_document(&mut self, id: DocumentId, to: Option<PathBuf>) -> bool {
-        self.write_document(id, to, false)
-    }
-
-    /// 返回是否保存成功；行为与 [`App::save_document`] 相同，但 `quiet` 为 `true` 时保存成功
-    /// 不提示。
-    pub(in crate::app) fn write_document(
-        &mut self,
-        id: DocumentId,
-        to: Option<PathBuf>,
-        quiet: bool,
-    ) -> bool {
-        self.write_document_with(id, to, quiet, false)
-    }
-
-    /// 返回是否保存成功；行为与 [`App::write_document`] 相同，但 `background` 为 `true` 时在后台
-    /// 写出（见 `background_save.rs`），返回值表示是否已经开始写，保存结果在完成后再提示。
-    ///
-    /// 只有 `⌘S` 和自动保存使用后台写出：其他保存随后要关闭、提交，必须等写完。
-    pub(in crate::app) fn write_document_with(
-        &mut self,
-        id: DocumentId,
-        to: Option<PathBuf>,
-        quiet: bool,
-        background: bool,
-    ) -> bool {
-        self.write_document_as(id, to, quiet, background, false)
-    }
-
-    /// 同 [`Self::write_document_with`]；`as_is` 为真时不做保存前的整理（见
-    /// `Document::tidy_for_save`），原样写出。
-    fn write_document_as(
-        &mut self,
-        id: DocumentId,
-        to: Option<PathBuf>,
-        quiet: bool,
-        background: bool,
-        as_is: bool,
-    ) -> bool {
-        // 就地重命名尚未结束：文本中是临时修改，结束时撤回或由服务器的编辑替换。
-        if self.editor.document(id).is_some_and(|d| d.in_provisional()) {
-            if !quiet {
-                self.flash(t!("lsp-renaming"));
-            }
-            return false;
-        }
-        // 后台还在存上一次：需要在后台再存的，等这次存完再存一次；需要马上存的，先等这次保存完成，
-        // 两次写入不会先后颠倒。
-        if self.saving(id) {
-            // 排队再存的一次按普通保存整理：原样写出的不排队，等这次存完马上写。
-            if background && to.is_none() && !as_is {
-                self.disk.saves.again.insert(id, quiet);
-                return true;
-            }
-            self.wait_for_save(id);
-        }
-        // 另存为到已在其他标签中打开的文件时，两个标签对应同一个文件，但内容各自独立，
-        // 先保存哪一个都会覆盖另一个的内容。因此对方有未保存的修改时不保存；对方没有修改时
-        // 关闭对方的标签，内容以本次保存的为准。
-        let to = to.map(|path| self.editor.document_path(&path));
-        let other = to.as_ref().and_then(|path| {
-            self.editor
-                .documents
-                .iter()
-                .find(|d| d.id != id && d.path.as_ref() == Some(path))
-                .map(|d| (d.id, d.is_dirty()))
-        });
-        if let Some((_, true)) = other {
-            let name = to
-                .as_deref()
-                .map(winc_editor::display_name)
-                .unwrap_or_default();
-            self.notify(
-                NoticeKind::Error,
-                t!("workspace-save-as-dirty-elsewhere", name = name),
-            );
-            return false;
-        }
-
-        let Some(doc) = self.editor.document(id) else {
-            return false;
-        };
-        let target = to.as_deref().or(doc.path.as_deref());
-        let user_config = target.is_some_and(|path| self.is_user_config(path));
-        if user_config && !self.check_user_config_encoding(doc.encoding) {
-            return false;
-        }
-        let Some(doc) = self.editor.document_mut(id) else {
-            return false;
-        };
-        let saved_as = to.is_some();
-        // 所有保存都经过这里：磁盘上的文件已被其他程序修改、用户还没选择保留哪一边时不写，
-        // 切到该标签，由冲突卡片决定。关闭时选「保存」、保存时格式化期间才发现冲突，都在这里拦下。
-        if !saved_as && doc.check_overwrite() {
-            let name = doc.name().into_owned();
-            if let Some(index) = self.editor.index_of(id) {
-                self.activate_tab(index);
-            }
-            self.notify(
-                NoticeKind::Error,
-                t!("workspace-save-conflict", name = name),
-            );
-            return false;
-        }
-        // 项目配置（`.winc/config.json`）写了的以它为准，其次是用户设置；原样写出时不整理。
-        let defaults = (!as_is).then(|| {
-            let project = self.project_format();
-            let pick = |get: fn(&winc_config::Config) -> Option<bool>| {
-                project.as_ref().and_then(get).or(get(&self.config)) == Some(true)
-            };
-            winc_editor::editorconfig::SaveDefaults {
-                trim_trailing_whitespace: pick(|c| c.files_trim_trailing_whitespace),
-                insert_final_newline: pick(|c| c.files_insert_final_newline),
-            }
-        });
-        let Some(doc) = self.editor.document_mut(id) else {
-            return false;
-        };
-        if let Some(defaults) = defaults {
-            doc.tidy_for_save(to.as_deref(), quiet, defaults);
-        }
-        // 远端主机上的文档总是由后台线程写出：界面线程不发出远端的请求。必须等写完的保存在此
-        // 等待后台完成。
-        let remote = doc.path.as_deref().is_some_and(winc_backend::is_remote);
-        // 远端的改名、移动或删除尚未完成：文档的路径可能即将改变，后台保存推迟到它完成之后。
-        if remote && background && to.is_none() && self.file_work_pending() {
-            if !self
-                .disk
-                .file_work
-                .deferred
-                .iter()
-                .any(|(known, _)| *known == id)
-            {
-                self.disk.file_work.deferred.push((id, quiet));
-            }
-            return true;
-        }
-        let Some(doc) = self.editor.document_mut(id) else {
-            return false;
-        };
-        if (background || remote) && to.is_none() {
-            match doc.begin_save() {
-                Ok(Some(mut job)) => {
-                    if user_config {
-                        job.require_private_permissions();
-                    }
-                    self.save_in_background(id, job, quiet);
-                    if background {
-                        return true;
-                    }
-                    self.wait_for_save(id);
-                    return (self.editor.document(id)).is_some_and(|doc| !doc.is_dirty());
-                }
-                Ok(None) => {}
-                Err(e) => {
-                    let name = doc.name().into_owned();
-                    self.notify(
-                        NoticeKind::Error,
-                        t!("workspace-save-failed", name = name, error = e.to_string()),
-                    );
-                    return false;
-                }
-            }
-        }
-        let result = if user_config {
-            doc.save_private(to)
-        } else {
-            match to {
-                Some(path) => doc.save_as(path),
-                None => doc.save(),
-            }
-        };
-        let name = doc.name().into_owned();
-
-        match result {
-            Ok(()) => {
-                if !quiet {
-                    self.flash(t!("workspace-saved", name = name));
-                }
-                self.blame_saved(id);
-                self.latex_saved(id);
-                let lost_origin = saved_as && self.forget_saved_lsp_origin(id);
-                self.lsp_saved(id);
-                self.run_file_saved(id);
-                self.exclude_file_saved(id);
-                if let Some(snapshot) = self.config_snapshot(id) {
-                    self.config_checked(id, snapshot.check(), true)
-                }
-                self.snippet_file_saved(id);
-                self.theme_file_saved(id);
-                if saved_as {
-                    if let Some((other, _)) = other {
-                        self.close_documents(&[other]);
-                    }
-                    if lost_origin {
-                        self.lsp_opened(id);
-                    }
-                    let path = self.editor.document(id).and_then(|d| d.path.clone());
-                    if let (Some(ws), Some(path)) = (&mut self.editor.workspace, &path) {
-                        ws.refresh_paths(std::slice::from_ref(path));
-                    }
-                    self.picker_touched(path.into_iter().collect());
-                } else if let Some(path) = self.editor.document(id).and_then(|d| d.path.clone())
-                    && self
-                        .editor
-                        .workspace
-                        .as_ref()
-                        .is_some_and(|ws| ws.listing().metadata())
-                {
-                    self.rescan_tree_paths(std::slice::from_ref(&path));
-                }
-                self.run_plugins_after_save(id);
-                true
-            }
-            // 另存为的新位置不以管理员身份重试：那是用户刚选的地方，可以换一个。
-            Err(e) if saved_as => {
-                self.notify(
-                    NoticeKind::Error,
-                    t!("workspace-save-failed", name = name, error = e.to_string()),
-                );
-                false
-            }
-            Err(e) => {
-                self.save_failed(id, &name, &e);
-                false
             }
         }
     }
@@ -1312,23 +1260,15 @@ impl App {
         self.git_rediscover();
         self.restart_exited_watcher();
         self.check_user_snippets();
-        // `.git` 在监视范围内时分支、储藏的变化已由监视报告，只补查一次工作区状态；否则（打开的
-        // 是仓库中的子目录、工作树或子模块，或没有监视）连同分支、储藏一起重读。
-        if self.git_watched() {
-            self.git_refresh_status();
-        } else {
-            self.git_refresh();
-        }
+        // `.git` 在可靠监视范围内时，获焦期间的变化已由监视实时报告，只补查未被监视的仓库。
+        self.git_recheck_unwatched();
         let live = self
             .disk
             .watcher
             .as_ref()
             .is_some_and(winc_editor::Watcher::reliable);
         if !live {
-            // 发行版无法访问时目录都读不到，保留现有的文件树。
-            if self.editor.root().is_none_or(winc_editor::wsl::reachable) {
-                self.rescan_tree(|_| {});
-            }
+            self.rescan_tree(|_| {});
             self.overlays.picker.stale = true;
         }
 

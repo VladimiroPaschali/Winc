@@ -286,6 +286,36 @@ impl History {
         self.undo.last()
     }
 
+    /// 分组期间是否已有事务记入当前分组的撤销单元（[`History::begin_group`]）。
+    pub fn is_grouped(&self) -> bool {
+        self.groups > 0 && self.grouped
+    }
+
+    /// 把栈顶事务撤销后的选区改为 `before` 和 `extra_before`，重做后的选区改为 `after` 和
+    /// `extra_after`。撤销栈为空时不做任何事。
+    pub fn reselect_last(
+        &mut self,
+        before: Selection,
+        extra_before: Vec<Selection>,
+        after: Selection,
+        extra_after: Vec<Selection>,
+    ) {
+        if let Some(last) = self.undo.last_mut() {
+            last.before = before;
+            last.extra_before = extra_before;
+            last.after = after;
+            last.extra_after = extra_after;
+        }
+    }
+
+    /// 把栈顶事务重做后的选区改为 `after` 和 `extra_after`。撤销栈为空时不做任何事。
+    pub fn reselect_last_after(&mut self, after: Selection, extra_after: Vec<Selection>) {
+        if let Some(last) = self.undo.last_mut() {
+            last.after = after;
+            last.extra_after = extra_after;
+        }
+    }
+
     /// 撤销栈顶的事务，返回撤销后的选区和修改涉及的最小位置；撤销栈为空时返回 `None`。
     ///
     /// 临时编辑期间只撤销期间记录的事务，不越过开始时的位置。

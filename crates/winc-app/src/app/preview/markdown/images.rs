@@ -37,7 +37,7 @@ impl App {
 
     /// 返回在后台线程上读取并解码图片 `path`（文件中写的地址为 `url`）的函数：文档内嵌的图片
     /// 取内嵌的数据，网址的图片先下载，其余从磁盘读取。
-    pub(super) fn markdown_image_reader(
+    pub(in crate::app) fn markdown_image_reader(
         &self,
         path: &Path,
         url: &str,
@@ -124,5 +124,63 @@ impl App {
     /// 显示大小的像素、已请求绘制的图片。
     pub(crate) fn release_markdown_images(&mut self, shown: &[PathBuf], wanted: &[PathBuf]) {
         self.preview.markdown.release_images(shown, wanted);
+    }
+}
+
+impl MarkdownPreview {
+    /// 是否有可释放的图片像素或解码原图。
+    pub(crate) fn has_reclaimable_bitmaps(&self) -> bool {
+        self.images.values().any(|slot| {
+            matches!(
+                slot,
+                ImageSlot::Ready {
+                    picture,
+                    pixels,
+                    drawing,
+                    ..
+                } if drawing.is_empty() && (picture.is_some() || !pixels.is_empty())
+            )
+        })
+    }
+
+    /// 释放不需要的图片数据：`shown` 是绘制范围内的图片，`wanted` 是其中还缺显示大小像素的图片。
+    ///
+    /// 排版只需要图片的宽高，绘制只需要显示大小的像素。不在绘制范围内的图片释放像素和解码后
+    /// 的图片；在绘制范围内、像素已经齐全的图片只释放解码后的图片。占用的内存因此只取决于
+    /// 屏幕上的图片，与文档中图片的数量无关；图片再次进入绘制范围时重新读取。
+    fn release_images(&mut self, shown: &[PathBuf], wanted: &[PathBuf]) {
+        for (path, slot) in &mut self.images {
+            let ImageSlot::Ready {
+                picture,
+                pixels,
+                drawing,
+                ..
+            } = slot
+            else {
+                continue;
+            };
+            // 正在后台绘制的图片保持不变：绘制的结果仍然要采用。
+            if !drawing.is_empty() {
+                continue;
+            }
+            if !shown.contains(path) {
+                pixels.clear();
+                *picture = None;
+            } else if !wanted.contains(path) {
+                *picture = None;
+            }
+        }
+    }
+
+    /// 释放已缓存的图片像素与解码原图，保留图片尺寸与排版结果；再次绘制时按视口重新读取。
+    pub(crate) fn release_bitmaps(&mut self) {
+        self.release_images(&[], &[]);
+    }
+
+    /// 丢弃已读取的图片（联网设置改变时调用）：下次绘制时重新排版并重新读取。
+    pub fn forget_images(&mut self) {
+        self.images.clear();
+        self.urls.clear();
+        self.images_version += 1;
     }
 }

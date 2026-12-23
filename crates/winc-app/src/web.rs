@@ -1,4 +1,5 @@
-//! 取回网络上的文件：运行系统的 `curl`，未安装时运行 `wget`，本程序不链接网络库。
+//! 取回网络上的文件：运行系统的 `curl`，未安装时普通请求改用 `wget`（HTTPS 专用请求仅使用
+//! `curl`），本程序不链接网络库。
 //!
 //! 应用内更新、更新日志和 Markdown 网络图片都经过这里，跟随系统的代理设置。
 
@@ -30,13 +31,22 @@ pub(crate) fn command(program: &str) -> Command {
 /// 地址按字面请求（`--globoff`）：`curl` 默认把地址中的 `[1-100]`、`{a,b}` 展开成多个请求，
 /// 来自文档的地址可借此让一次下载发出任意数量的请求。
 pub(crate) fn curl() -> Command {
+    curl_with(winc_editor::proxy::apply)
+}
+
+/// 同 [`curl`]，用于 AI 请求：「AI 使用代理」关闭时不设代理。
+pub(crate) fn ai_curl() -> Command {
+    curl_with(|curl| winc_editor::proxy::apply_for(curl, winc_editor::proxy::Scope::Ai))
+}
+
+fn curl_with(proxy: impl FnOnce(&mut Command)) -> Command {
     let mut curl = command("curl");
     curl.args(["--proxy-anyauth", "--globoff"]);
     #[cfg(windows)]
     if revoke_best_effort() {
         curl.arg("--ssl-revoke-best-effort");
     }
-    winc_editor::proxy::apply(&mut curl);
+    proxy(&mut curl);
     curl
 }
 
@@ -205,6 +215,27 @@ pub(crate) fn fetch(url: &str, timeout: u64, limit: Option<u64>) -> Result<Vec<u
     fetch_with(url, &[], timeout, limit)
 }
 
+/// 同 [`fetch`]，并在下载过程中按已读取字节数占 `expected` 的百分比回调 `on_progress`（`0..=99`）。
+///
+/// # Errors
+///
+/// 请求失败或内容超出 `expected` 时返回失败的原因。
+pub(crate) fn fetch_with_progress(
+    url: &str,
+    timeout: u64,
+    expected: u64,
+    mut on_progress: impl FnMut(u8),
+) -> Result<Vec<u8>, Failure> {
+    request(
+        url,
+        &[],
+        timeout,
+        Some(expected),
+        false,
+        Some(&mut on_progress),
+    )
+}
+
 /// 同 [`fetch`]，请求时附带 `headers` 中的各个请求头（`名称: 值`）。
 ///
 /// # Errors
@@ -216,7 +247,17 @@ pub(crate) fn fetch_with(
     timeout: u64,
     limit: Option<u64>,
 ) -> Result<Vec<u8>, Failure> {
-    request(url, headers, timeout, limit, false)
+    request(url, headers, timeout, limit, false, None)
+}
+
+/// 仅允许 HTTPS 且限制跳转，防止插件二进制下载被重定向降级到 HTTP 或其他协议。
+///
+/// 该请求必须使用 `curl`（以支持 `--proto =https --proto-redir =https`），不会回退到 `wget`。
+pub(crate) fn fetch_https(url: &str, timeout: u64, limit: Option<u64>) -> Result<Vec<u8>, Failure> {
+    if !url.starts_with("https://") {
+        return Err(Failure::Invalid);
+    }
+    request_inner(url, &[], timeout, limit, false, true, None)
 }
 
 /// 同 [`fetch`]，让 `curl` 协商压缩并自动解压。不支持压缩或使用 `wget` 时读取原文。
@@ -225,7 +266,7 @@ pub(crate) fn fetch_with(
 ///
 /// 请求失败或解压后的内容超过 `limit` 字节时返回原因。
 pub(crate) fn fetch_compressed(url: &str, timeout: u64, limit: u64) -> Result<Vec<u8>, Failure> {
-    request(url, &[], timeout, Some(limit), true)
+    request(url, &[], timeout, Some(limit), true, None)
 }
 
 fn curl_request(headers: &[&str], timeout: u64, limit: Option<u64>) -> Command {
@@ -251,35 +292,55 @@ fn request(
     timeout: u64,
     limit: Option<u64>,
     compressed: bool,
+    on_progress: Option<&mut dyn FnMut(u8)>,
+) -> Result<Vec<u8>, Failure> {
+    request_inner(url, headers, timeout, limit, compressed, false, on_progress)
+}
+
+fn request_inner(
+    url: &str,
+    headers: &[&str],
+    timeout: u64,
+    limit: Option<u64>,
+    compressed: bool,
+    https_only: bool,
+    mut on_progress: Option<&mut dyn FnMut(u8)>,
 ) -> Result<Vec<u8>, Failure> {
     let mut curl = curl_request(headers, timeout, limit);
+    if https_only {
+        curl.args([
+            "--proto",
+            "=https",
+            "--proto-redir",
+            "=https",
+            "--max-redirs",
+            "5",
+        ]);
+    }
     let proxied = winc_editor::proxy::configured(&curl);
     curl.arg(url).stdin(Stdio::null());
     if compressed && supports_compression() {
         curl.arg("--compressed");
     }
-    let run = |cmd: &mut Command| match (compressed, limit) {
-        (true, Some(limit)) => bounded_output(cmd, limit),
-        _ => cmd.output(),
-    };
-    let (output, wget) = match run(&mut curl) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+    let streaming = compressed || on_progress.is_some();
+    let (output, wget) = match run_command(&mut curl, limit, &mut on_progress) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound && !https_only => {
             let mut wget = wget();
             wget.args(["-q", "-T", &timeout.to_string(), "-O", "-"]);
-            if compressed {
+            if streaming || limit.is_some() {
                 // 静默模式下也输出 HTTP 状态行，以区分文件缺失与服务错误。
                 wget.arg("-S");
             }
             wget.args(headers.iter().map(|header| format!("--header={header}")))
                 .arg(url)
                 .stdin(Stdio::null());
-            (run(&mut wget), true)
+            (run_command(&mut wget, limit, &mut on_progress), true)
         }
         output => (output, false),
     };
     let output = output.map_err(|e| Failure::Other(e.to_string()))?;
     if limit.is_some_and(|limit| output.stdout.len() as u64 > limit)
-        || (compressed && !wget && output.status.code() == Some(63))
+        || (limit.is_some() && !wget && output.status.code() == Some(63))
     {
         return Err(Failure::Invalid);
     }
@@ -289,17 +350,65 @@ fn request(
     Ok(output.stdout)
 }
 
+fn run_command(
+    cmd: &mut Command,
+    limit: Option<u64>,
+    on_progress: &mut Option<&mut dyn FnMut(u8)>,
+) -> io::Result<Output> {
+    match limit {
+        Some(limit) => bounded_output_with(cmd, limit, on_progress),
+        _ => cmd.output(),
+    }
+}
+
 /// 同时排空两条管道。旧版 `curl` 只限制传输量，解压后多读一个字节判断是否超限。
+#[cfg(all(test, unix))]
 fn bounded_output(cmd: &mut Command, limit: u64) -> io::Result<Output> {
+    bounded_output_with(cmd, limit, &mut None)
+}
+
+/// 同时排空两条管道；超过 `limit` 时终止子进程，提供 `on_progress` 时汇报百分比进度（`0..=99`）。
+fn bounded_output_with(
+    cmd: &mut Command,
+    limit: u64,
+    on_progress: &mut Option<&mut dyn FnMut(u8)>,
+) -> io::Result<Output> {
     let mut child = cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
-    let stdout = child.stdout.take().expect("piped stdout");
+    let mut stdout = child.stdout.take().expect("piped stdout");
     let stderr = child.stderr.take().expect("piped stderr");
     let mut body = Vec::new();
+    let mut last_percent = u8::MAX;
     let (read, diagnostics) = std::thread::scope(|scope| {
         let errors = scope.spawn(|| read_diagnostics(stderr));
-        let read = stdout.take(limit.saturating_add(1)).read_to_end(&mut body);
-        if read.is_err() || body.len() as u64 > limit {
-            let _ = child.kill();
+        let mut buf = [0u8; 32 * 1024];
+        let mut read = Ok(());
+        loop {
+            let remaining = limit.saturating_add(1).saturating_sub(body.len() as u64);
+            let want = (remaining as usize).min(buf.len());
+            match stdout.read(&mut buf[..want]) {
+                Ok(0) => break,
+                Ok(n) => {
+                    body.extend_from_slice(&buf[..n]);
+                    if body.len() as u64 > limit {
+                        let _ = child.kill();
+                        break;
+                    }
+                    if let Some(report) = on_progress.as_deref_mut() {
+                        let percent =
+                            ((body.len() as u64).saturating_mul(100) / limit.max(1)).min(99) as u8;
+                        if percent != last_percent {
+                            last_percent = percent;
+                            report(percent);
+                        }
+                    }
+                }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) => {
+                    let _ = child.kill();
+                    read = Err(error);
+                    break;
+                }
+            }
         }
         (read, errors.join().expect("stderr reader"))
     });

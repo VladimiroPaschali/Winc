@@ -11,7 +11,7 @@ use super::form::{FormKind, FormPlan};
 use super::log::LogConfirmed;
 use crate::app::editor::find::ref_name_field;
 use crate::app::{App, TextField};
-use crate::layout::DialogPart;
+use winc_layout::DialogPart;
 
 impl App {
     /// 在当前目录中初始化仓库，完成后重新查找仓库。

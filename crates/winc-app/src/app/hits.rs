@@ -58,7 +58,7 @@ pub(crate) struct DiagnosticCardHit {
     pub(crate) at: usize,
 }
 
-/// 「在文件中查找」预览区中代码的一帧几何，横向滚动用。
+/// 「在文件中查找」或位置浮窗的预览区中代码的一帧几何，横向滚动用。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct SearchPreview {
     /// 代码所在的区域（不含行号）。
@@ -101,6 +101,14 @@ pub struct Hits {
     pub(crate) start: Vec<(Rect, StartAction)>,
     /// 无法打开的文件的占位页上，各按钮的位置。
     pub(crate) placeholder: Vec<(Rect, PlaceholderAction)>,
+    /// 插件页面中各按钮的位置和标识。
+    pub(crate) plugin_page: Vec<(Rect, crate::app::plugins::page_input::PageHit)>,
+    /// 插件页面中接收放下的文件的输入框和容器，绘制时记录。
+    pub(crate) page_drops: Vec<crate::app::plugins::page_input::PageDrop>,
+    /// 只在指针进入图片时检查其中的热点。
+    pub(crate) page_images: Vec<crate::app::plugins::page_input::ImageHit>,
+    /// 插件页面中比正文列宽、可以横向滚动的表格的位置。
+    pub(crate) page_tables: Vec<crate::app::plugins::page_input::PageTable>,
     /// 已折叠行末尾 `⋯` 的可点击区域和行号，绘制时记录，点击后展开。
     pub(crate) folded: Vec<(Rect, usize)>,
     /// 超长行截断说明中「显示整行」的可点击区域和行号，绘制时记录。
@@ -121,7 +129,11 @@ pub struct Hits {
     pub(crate) diff: Vec<(Rect, DiffTarget)>,
     /// 状态栏右侧各可点击项的区域。
     pub(crate) status: Vec<(Rect, StatusItem)>,
+    /// 状态栏上内置按钮的区域。
+    pub(crate) status_buttons: Vec<(Rect, winc_keymap::Action)>,
     pub(crate) plugin_status: Vec<(Rect, usize)>,
+    /// 文件树标题行上插件按钮的区域。
+    pub(crate) plugin_sidebar: Vec<(Rect, usize)>,
     /// 状态栏路径中各段的可点击区域，以及段序号。
     pub(crate) crumbs: Vec<(Rect, usize)>,
     /// 文件树工具栏各按钮的位置，绘制时填入，点击时使用。
@@ -142,6 +154,12 @@ pub struct Hits {
     pub(crate) tabs: Vec<TabHit>,
     /// 绘制时记下的可点击位置。
     pub(crate) outline: Vec<(Rect, OutlineTarget)>,
+    /// 「已打开的编辑器」绘制时记下的可点击位置。
+    pub(crate) open_editors: Vec<(Rect, OpenEditorTarget)>,
+    /// 调试面板中的可点击区域，绘制时更新。
+    pub(crate) debug: Vec<(Rect, debug::DebugHit)>,
+    /// 问题面板中各条诊断的位置，绘制时更新。
+    pub(crate) problems: Vec<(Rect, usize)>,
     /// 可点击的区域，绘制时更新。
     pub(crate) log: Vec<(Rect, crate::app::git::log::LogTarget)>,
     /// Git 面板标题行中可点击的区域（日志的标签和按钮），绘制时更新。
@@ -201,6 +219,8 @@ pub struct Hits {
     pub(crate) suggest_card: Option<Rect>,
     /// 上一帧绘制的「在文件中查找」预览区的代码，横向滚动按它限制范围；没有画出时为 `None`。
     pub(crate) search_preview: Option<SearchPreview>,
+    /// 上一帧绘制的位置浮窗预览区的代码，没有画出时为 `None`。
+    pub(crate) places_preview: Option<SearchPreview>,
     /// 上一帧绘制的链接地址补全列表的各行：位置和行号。
     pub(crate) suggest: Vec<(Rect, usize)>,
     /// 上一帧在补全列表旁绘制的候选说明卡片；没有画出时为 `None`。
@@ -225,12 +245,12 @@ pub struct Hits {
     /// 当前帧绘制出的「安装方法…」链接的位置，以及链接所属的设置项。
     ///
     /// 文字宽度要到绘制时才知道，悬停和点击使用这里记录的位置。
-    pub(crate) install_links: Vec<(crate::layout::Setting, Rect)>,
+    pub(crate) install_links: Vec<(winc_layout::Setting, Rect)>,
     /// 当前帧绘制出的「恢复默认」的位置，以及它所属的设置项；位置随名称的宽度而定。
-    pub(crate) reset_links: Vec<(crate::layout::Setting, Rect)>,
+    pub(crate) reset_links: Vec<(winc_layout::Setting, Rect)>,
     /// 当前帧「快捷键」页中绘制出的按钮、链接和键帽上的 ×；位置随文字宽度而定，悬停和点击用
     /// 这里的。
-    pub(crate) keys_parts: Vec<(Rect, crate::layout::SettingsPart)>,
+    pub(crate) keys_parts: Vec<(Rect, winc_layout::SettingsPart)>,
     /// 标签页切换列表中各行的位置和行号（见 `SwitchList::rows`）。
     pub(crate) tab_switch: Vec<(Rect, usize)>,
     /// `.http` 文件行号栏中发送请求的按钮的位置和请求行的行号（从 0 起）。
@@ -253,6 +273,10 @@ impl Hits {
             name_hint,
             start,
             placeholder,
+            plugin_page,
+            page_drops,
+            page_images,
+            page_tables,
             folded,
             long_lines,
             inline_blame,
@@ -263,7 +287,9 @@ impl Hits {
             project,
             diff,
             status,
+            status_buttons,
             plugin_status,
+            plugin_sidebar,
             crumbs,
             tree_tools,
             tree_more,
@@ -273,6 +299,9 @@ impl Hits {
             picker_parts,
             tabs,
             outline,
+            open_editors,
+            debug,
+            problems,
             log,
             git_panel,
             merge,
@@ -300,6 +329,7 @@ impl Hits {
             markdown_numbers,
             suggest_card,
             search_preview,
+            places_preview,
             suggest,
             suggest_doc,
             selection_card,
@@ -328,11 +358,16 @@ impl Hits {
         start.clear();
         *suggest_card = None;
         *search_preview = None;
+        *places_preview = None;
         *suggest_doc = None;
         *selection_card = None;
         selection_tools.clear();
         suggest.clear();
         placeholder.clear();
+        plugin_page.clear();
+        page_drops.clear();
+        page_images.clear();
+        page_tables.clear();
         folded.clear();
         long_lines.clear();
         *inline_blame = None;
@@ -343,7 +378,9 @@ impl Hits {
         *project = Rect::default();
         diff.clear();
         status.clear();
+        status_buttons.clear();
         plugin_status.clear();
+        plugin_sidebar.clear();
         crumbs.clear();
         tree_tools.clear();
         *tree_more = None;
@@ -353,6 +390,9 @@ impl Hits {
         picker_parts.clear();
         tabs.clear();
         outline.clear();
+        open_editors.clear();
+        debug.clear();
+        problems.clear();
         log.clear();
         git_panel.clear();
         merge.clear();
