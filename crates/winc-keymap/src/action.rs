@@ -5,6 +5,7 @@ use super::*;
 mod english;
 mod group;
 mod list;
+mod pinyin;
 mod title;
 
 pub use list::ACTIONS;
