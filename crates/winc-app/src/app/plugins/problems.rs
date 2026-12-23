@@ -70,7 +70,7 @@ impl PluginProblemsResult {
         }
         for diagnostic in self.files.values_mut().flatten() {
             super::secrets::mask(&mut diagnostic.message, secrets, false);
-            if let Some(code) = &mut diagnostic.code {
+            if let Some(winc_lsp::DiagnosticCode::String(code)) = &mut diagnostic.code {
                 super::secrets::mask(code, secrets, false);
             }
         }
@@ -401,7 +401,9 @@ fn diagnostic(item: ProblemMatch<'_>, source: &str) -> Diagnostic {
         severity: Some(severity),
         message: item.message.to_owned(),
         source: Some(source.to_owned()),
-        code: item.code.map(str::to_owned),
+        code: item
+            .code
+            .map(|code| winc_lsp::DiagnosticCode::String(code.to_owned())),
         tags: Default::default(),
     }
 }

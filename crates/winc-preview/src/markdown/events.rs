@@ -75,6 +75,9 @@ impl Builder<'_> {
                 }
             }
             Tag::Paragraph => self.start_leaf(Leaf::Paragraph),
+            Tag::Heading { .. } if self.empty_sublist().is_some() => {
+                self.start_leaf(Leaf::Paragraph)
+            }
             Tag::Heading { level, .. } => self.start_leaf(Leaf::Heading(heading_level(level))),
             // 空单元格没有可对照的文字，因此记录内容应在的位置（左侧 `|` 之后一个空格处，
             // 规则同 `cells::cells`），使可编辑的预览中可以点击进入。
@@ -166,7 +169,23 @@ impl Builder<'_> {
     pub(super) fn end(&mut self, tag: TagEnd) {
         match tag {
             TagEnd::Paragraph if self.in_cell() => {}
-            TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::TableCell => self.finish_inline(),
+            TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::TableCell => {
+                let sublist = matches!(tag, TagEnd::Heading(_)).then(|| self.empty_sublist());
+                let Some(marker) = sublist.flatten() else {
+                    return self.finish_inline();
+                };
+                // 段落到上一行的末尾为止，其后是只有一个空项的列表。
+                if let Some(leaf) = &mut self.leaf {
+                    let above = self.source[..marker].rfind('\n').unwrap_or(marker);
+                    leaf.end = self.source[..above].trim_end_matches('\r').len();
+                }
+                self.finish_inline();
+                self.start = marker;
+                self.start(Tag::List(None));
+                self.start(Tag::Item);
+                self.end(TagEnd::Item);
+                self.end(TagEnd::List(false));
+            }
             TagEnd::BlockQuote(_) => {
                 self.finish_inline();
                 let bare = self.bare_marks(b'>');

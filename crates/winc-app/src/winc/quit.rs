@@ -6,16 +6,14 @@ use winc_config::State;
 
 use super::{Winc, WindowKey};
 
+type Inboxes = std::collections::HashMap<WindowKey, Vec<crate::app::plugins::code::PageLimit>>;
+
 /// ⌘Q 退出全部窗口的进度：正在问的窗口，和还没问的。
 #[derive(Debug, Default)]
 pub(super) struct Quitting {
     asking: Option<Asking>,
     rest: Vec<WindowKey>,
-    /// 已同意退出的各窗口同意时会丢失的修改（[`App::unsaved_on_quit`]）。
-    ///
-    /// 别的窗口还在询问时，已同意退出的窗口仍可编辑；全部同意后与当时比较，又有修改的窗口
-    /// 重新询问。
-    agreed: Vec<(WindowKey, Vec<(winc_editor::DocumentId, u64)>)>,
+    inboxes: Option<Inboxes>,
 }
 
 /// 正在请其退出的窗口。
@@ -35,7 +33,8 @@ impl Winc {
     /// 进行其他询问（关闭标签时的保存确认）时，等该询问结束后再请求它退出。
     pub(super) fn advance_quit(&mut self) -> bool {
         if self.left_screen {
-            return !self.shared.lsp.borrow().running();
+            return !self.shared.lsp.borrow().running()
+                && !crate::app::plugins::code::launching_plugins();
         }
         if self.quitting.is_none() {
             if !self
@@ -53,23 +52,15 @@ impl Winc {
                 .map(|slot| slot.key)
                 .collect();
             rest.sort_by_key(|key| Some(*key) != active);
-            let (asking, agreed) = (None, Vec::new());
             self.quitting = Some(Quitting {
-                asking,
                 rest,
-                agreed,
+                ..Default::default()
             });
         }
         loop {
             let Some(quitting) = &mut self.quitting else {
                 return false;
             };
-            for slot in &self.windows {
-                let known = quitting.agreed.iter().any(|(key, _)| *key == slot.key);
-                if slot.app.closing.quit_requested && !known {
-                    (quitting.agreed).push((slot.key, slot.app.unsaved_on_quit()));
-                }
-            }
             if let Some(asking) = quitting.asking {
                 let Some(app) = self.windows.iter().find(|s| s.key == asking.key) else {
                     quitting.asking = None;
@@ -92,25 +83,48 @@ impl Winc {
                 continue;
             }
             let Some(key) = quitting.rest.pop() else {
-                // 同意之后又有修改的窗口：撤回它的同意，重新询问。
-                let edited = quitting.agreed.iter().position(|(key, unsaved)| {
-                    let slot = self.windows.iter().find(|slot| slot.key == *key);
-                    slot.is_some_and(|slot| slot.app.unsaved_on_quit() != *unsaved)
+                // 其他窗口等待确认期间也可能收到修改，每轮只记录一次截止位置。
+                let inboxes = quitting.inboxes.get_or_insert_with(|| {
+                    self.windows
+                        .iter()
+                        .filter_map(|slot| {
+                            let limits = slot.app.page_inbox(&crate::app::CloseRequest::Quit);
+                            (!limits.is_empty()).then_some((slot.key, limits))
+                        })
+                        .collect()
                 });
-                let Some(edited) = edited else {
+                if !inboxes.is_empty()
+                    && self.windows.iter().any(|slot| {
+                        inboxes
+                            .get(&slot.key)
+                            .is_some_and(|limits| slot.app.page_inbox_pending(limits))
+                    })
+                {
+                    return false;
+                }
+                quitting.inboxes = None;
+                // 同意之后又有修改的窗口：撤回它的同意，重新询问。
+                let edited = self.windows.iter_mut().find(|slot| {
+                    slot.app.closing.quit_requested
+                        && slot.app.unsaved_on_quit() != slot.app.closing.approved
+                });
+                let Some(slot) = edited else {
                     if let Some(slot) = self.windows.first_mut() {
                         slot.app.stop_all_lsp();
                     }
-                    let running = self.shared.lsp.borrow().running();
+                    for slot in &mut self.windows {
+                        slot.app.stop_code_plugins();
+                    }
+                    let running = self.shared.lsp.borrow().running()
+                        || crate::app::plugins::code::launching_plugins();
                     if running {
                         self.leave_screen();
                     }
                     return !running;
                 };
-                let (key, _) = quitting.agreed.remove(edited);
-                if let Some(slot) = self.windows.iter_mut().find(|slot| slot.key == key) {
-                    slot.app.closing.quit_requested = false;
-                }
+                let key = slot.key;
+                slot.app.closing.quit_requested = false;
+                slot.app.closing.approved.clear();
                 self.ask_to_quit(key);
                 continue;
             };
@@ -170,6 +184,7 @@ impl Winc {
         crate::updates::cancel_restart();
         for slot in &mut self.windows {
             slot.app.closing.quit_requested = false;
+            slot.app.closing.approved.clear();
         }
     }
 

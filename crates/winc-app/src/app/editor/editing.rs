@@ -9,6 +9,11 @@ use super::*;
 
 use crate::app::scroll::editor::TopRow;
 
+/// 调整窗口大小时仍逐帧重新自动换行的最大字符数，超过时宽度稳定后再换行。
+///
+/// 取 1 Mi：整篇断行约 4 ms，不影响逐帧绘制。
+pub(in crate::app) const LIVE_WRAP_CHARS: usize = 1 << 20;
+
 /// 括号配对缓存的键：文档、版本号和光标位置都不变时，配对结果不变。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BraceKey {
@@ -75,6 +80,13 @@ impl App {
     }
 
     /// 返回竖向括号对引导线的显示方式。
+    /// 编辑区缩进参考线的显示方式（`editor.indentGuides`，默认显示全部）。
+    pub(crate) fn indent_guides(&self) -> winc_config::BracketGuides {
+        self.config
+            .indent_guides
+            .unwrap_or(winc_config::BracketGuides::All)
+    }
+
     pub(crate) fn bracket_pair_guides(&self) -> winc_config::BracketGuides {
         self.config.bracket_pair_guides.unwrap_or_default()
     }
@@ -120,6 +132,7 @@ impl App {
     /// 文本区宽度是否正在逐帧变化：侧栏或终端面板的动画进行中，或正在拖动两者的分隔条。
     pub(in crate::app) fn text_width_changing(&self) -> bool {
         self.panels.sidebar.motion.is_some()
+            || self.plugin_panel_moving()
             || self.terminal.primary.motion.is_some()
             || self.terminal.primary.grow.is_some()
             || self.terminal.other.motion.is_some()
@@ -128,6 +141,7 @@ impl App {
                 self.pointer.drag,
                 Drag::Splitter { .. }
                     | Drag::TerminalDivider { .. }
+                    | Drag::PluginPanelDivider { .. }
                     | Drag::SplitDivider { .. }
                     | Drag::PaneDivider { .. }
             )
@@ -142,7 +156,8 @@ impl App {
         }
         let width = self.word_wrap_on().then(|| self.wrap_cells());
         let tab_width = self.editor.active_tab_width();
-        let resizing = self.text_width_changing();
+        let window_resizing = self.window.resize_due.is_some();
+        let changing = self.text_width_changing();
         let visible = self.visible_lines();
         let Some(doc) = self.editor.active_mut() else {
             return;
@@ -151,8 +166,9 @@ impl App {
             return;
         }
         let before = doc.wrap_width();
+        let resizing = changing || window_resizing && doc.text().end_pos() > LIVE_WRAP_CHARS;
         // 整篇断行的耗时与行数成正比（20 万行约 115 ms），不能在宽度逐帧变化时每帧执行。此时沿用
-        // 已有的断行宽度，动画结束或松开分隔条后按最终宽度重新断行一次。
+        // 已有的断行宽度，动画结束、松开分隔条或窗口大小稳定后按最终宽度重新断行一次。
         let width = match (width, before) {
             (Some(_), Some((cells, _))) if resizing => Some(cells),
             _ => width,
@@ -289,12 +305,8 @@ impl App {
         let row_height = self.layout.minimap_row_height;
         let scroll = self.editor.active().map_or(0.0, |doc| doc.scroll_line);
         let shown = self.layout.minimap_visible_rows();
-        let first = crate::layout::minimap_first_row(
-            self.row_count(),
-            shown,
-            scroll,
-            self.max_scroll_line(),
-        );
+        let first =
+            winc_layout::minimap_first_row(self.row_count(), shown, scroll, self.max_scroll_line());
         let slider = Rect::new(
             area.x,
             area.y + (scroll - first as f64) as f32 * row_height,
@@ -340,7 +352,7 @@ impl App {
         let row_height = self.layout.minimap_row_height;
         let shown = self.layout.minimap_visible_rows();
         let max = self.max_scroll_line();
-        let first = crate::layout::minimap_first_row(total, shown, max, max);
+        let first = winc_layout::minimap_first_row(total, shown, max, max);
         let room = (max - first as f64) as f32 * row_height;
         if room > 0.0 {
             self.set_minimap_scroll(scroll + f64::from((y - from) / room) * max);
@@ -630,6 +642,10 @@ impl App {
 
     /// 复制选区（`cut` 为 `true` 时剪切）；没有选区时操作光标所在的整行。
     pub(in crate::app) fn copy(&mut self, cut: bool) {
+        // 三栏合并左右只读栏有选区时复制该选区（只读，剪切不修改）。
+        if !cut && self.copy_merge_side() {
+            return;
+        }
         // 十六进制视图：复制选中的字节，写成十六进制；只读，不能剪切。
         if self.hex_active() {
             if !cut {
@@ -779,10 +795,14 @@ impl App {
     /// 焦点在输入框时插入文本；在编辑区时粘贴文件、文本或图片，在文件树中粘贴文件或图片
     /// （见 `paste` 模块）。
     pub(in crate::app) fn paste(&mut self) {
+        if self.focus == Focus::PageField && self.paste_page_images() {
+            self.request_redraw();
+            return;
+        }
         match self.focus {
             focus if focus.is_field() => {
                 if let Some(content) = self.clipboard_text() {
-                    self.edit_field(|field| field.insert(&content));
+                    self.insert_field_text(&content);
                 }
             }
             Focus::Editor => self.paste_into_editor(),
@@ -852,6 +872,9 @@ impl App {
     ///
     /// 文档不可编辑时在状态栏提示原因，不执行命令。
     pub(in crate::app) fn run(&mut self, command: Command) {
+        if self.preview_has_focus() {
+            return;
+        }
         // 就地重命名期间编辑限制在名称之内并同步到各处出现；其他命令先确认重命名。
         if self.lsp_renaming() && self.lsp_rename_command(&command) {
             return;

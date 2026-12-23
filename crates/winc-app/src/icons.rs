@@ -7,12 +7,14 @@
 //! 图标尺寸以「宽×高」标注，单位为逻辑像素。多数图标以中心点定位；文件、目录、新建文件与文档
 //! 图标以左上角定位，具体见各函数的参数说明。
 
+mod debug;
 mod files;
 mod search;
 mod settings;
 mod symbols;
 mod writing;
 
+pub use debug::*;
 pub use files::*;
 pub use search::*;
 pub use settings::*;
@@ -54,7 +56,7 @@ pub const FILE_WIDTH: f32 = 12.0;
 pub const FOLDER_WIDTH: f32 = 15.0;
 /// 侧栏开关图标（`sidebar`）的宽度（逻辑像素）。取值为调参结果：宽度为偶数，取整后左右两侧
 /// 的留白对称。
-pub const SIDEBAR_WIDTH: f32 = 16.0;
+pub use winc_theme::SIDEBAR_WIDTH;
 
 /// 箭头 `V` 形折线的开口朝向。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -151,6 +153,23 @@ pub fn external(frame: &mut Frame<'_>, center: (f32, f32), color: Color, clip: R
     draw(frame, icon, center, extent, CHEVRON_STROKE, color, clip);
 }
 
+/// 绘制标签栏的后退、前进水平箭头（`forward` 为 `true` 时朝右）。
+pub fn nav_arrow(
+    frame: &mut Frame<'_>,
+    center: (f32, f32),
+    forward: bool,
+    color: Color,
+    clip: Rect,
+) {
+    let icon = if forward {
+        Icon::ArrowRight
+    } else {
+        Icon::ArrowLeft
+    };
+    let extent = fit(10.0, 12.0);
+    draw(frame, icon, center, extent, STROKE, color, clip);
+}
+
 /// 绘制提醒图标，12×11：三角形内一个感叹号。
 pub fn warning(frame: &mut Frame<'_>, center: (f32, f32), color: Color, clip: Rect) {
     let (icon, extent) = (Icon::Warning, 2.0 * RING);
@@ -163,10 +182,9 @@ pub fn info(frame: &mut Frame<'_>, center: (f32, f32), color: Color, clip: Rect)
     draw(frame, icon, center, extent, GLYPH_STROKE, color, clip);
 }
 
-/// 绘制铃铛图标，与 [`info`] 同一大小：表示提示。
+/// 绘制铃铛图标，约 13.5×13.5，与状态栏其余图标大小一致。
 pub fn bell(frame: &mut Frame<'_>, center: (f32, f32), color: Color, clip: Rect) {
-    let (icon, extent) = (Icon::Bell, 2.0 * RING);
-    draw(frame, icon, center, extent, GLYPH_STROKE, color, clip);
+    draw(frame, Icon::Bell, center, 13.5, GLYPH_STROKE, color, clip);
 }
 
 /// 绘制完成图标，11×11：圆圈内一个勾。
@@ -325,7 +343,7 @@ fn shape(
 }
 
 /// 绘制图标 `icon`：外形约 `extent` 逻辑像素见方，中心在 `center`，笔宽 `width`。
-fn draw(
+pub(crate) fn draw(
     frame: &mut Frame<'_>,
     icon: Icon,
     center: (f32, f32),
@@ -448,7 +466,7 @@ pub fn progress_ring(
 pub fn spin_turn() -> f32 {
     static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
     let start = START.get_or_init(std::time::Instant::now);
-    start.elapsed().as_secs_f32() * crate::theme::SPIN_SPEED
+    start.elapsed().as_secs_f32() * winc_theme::SPIN_SPEED
 }
 
 /// 运行（实心三角形，宽 7、高 8）：行号栏这类窄处的运行按钮，描边的 [`play`] 在其中显得拥挤。

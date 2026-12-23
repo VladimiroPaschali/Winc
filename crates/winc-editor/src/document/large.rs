@@ -99,7 +99,7 @@ struct EncodedOriginal {
     file: Handle,
     size: u64,
     mtime: Option<Stamp>,
-    tail: Vec<u8>,
+    tail: Arc<Vec<u8>>,
 }
 
 /// 大文件的文本：原文留在磁盘上按需读取，内存里只保存新增的文字和片段表。
@@ -111,11 +111,11 @@ pub struct LargeText {
     /// 转码副本所对应的本机原文件。保存前核对原文件的版本；副本自身不会被外部修改。
     decoded_from: Option<Arc<EncodedOriginal>>,
     /// 新增缓冲：插入的文字都追加在这里，只增不减。
-    added: String,
-    pieces: Vec<Piece>,
+    added: Arc<String>,
+    pieces: Arc<Vec<Piece>>,
     /// `chars_before[i]`、`lines_before[i]` 是前 `i` 个片段的字符数和换行数，比片段多一项。
-    chars_before: Vec<u64>,
-    lines_before: Vec<u64>,
+    chars_before: Arc<Vec<u64>>,
+    lines_before: Arc<Vec<u64>>,
     /// 单行可访问的字节数上限（字节），默认为 `LINE_CAP`。
     line_cap: usize,
     /// 最近读出的一行：（行号，文字，字符数）。
@@ -193,10 +193,10 @@ impl LargeText {
         let mut text = LargeText {
             original,
             decoded_from: None,
-            added: String::new(),
-            pieces,
-            chars_before: Vec::new(),
-            lines_before: Vec::new(),
+            added: Arc::default(),
+            pieces: Arc::new(pieces),
+            chars_before: Arc::default(),
+            lines_before: Arc::default(),
             line_cap,
             last_line: Mutex::new(None),
         };
@@ -844,10 +844,12 @@ impl LargeText {
             .read_full(original.base + new_len - check as u64, &mut tail)
             .is_ok()
         {
-            original.tail = tail;
+            original.tail = Arc::new(tail);
         }
-        original.checkpoints.retain(|c| c.byte < line_byte);
-        original.marks.retain(|m| m.byte < line_byte);
+        let checkpoints = Arc::make_mut(&mut original.checkpoints);
+        let marks = Arc::make_mut(&mut original.marks);
+        checkpoints.retain(|c| c.byte < line_byte);
+        marks.retain(|m| m.byte < line_byte);
         segment.checkpoints[0] = Checkpoint {
             line: 0,
             byte: line_byte,
@@ -858,10 +860,8 @@ impl LargeText {
             byte: c.byte,
             char: start.char + c.char,
         };
-        original
-            .checkpoints
-            .extend(segment.checkpoints.iter().map(shift));
-        original.marks.extend(segment.marks.iter().map(shift));
+        checkpoints.extend(segment.checkpoints.iter().map(shift));
+        marks.extend(segment.marks.iter().map(shift));
         original.len = segment.end;
         original.chars = start.char + segment.chars;
         original.newlines = start.line + segment.newlines;
@@ -874,7 +874,7 @@ impl LargeText {
         original.size = original.base + segment.end;
         original.mtime = metadata.modified;
 
-        self.pieces = vec![Piece {
+        self.pieces = Arc::new(vec![Piece {
             source: Source::Original,
             start: 0,
             bytes: original.len,
@@ -882,17 +882,29 @@ impl LargeText {
             newlines: original.newlines,
             orig_char: 0,
             orig_line: 0,
-        }];
+        }]);
         self.rebuild();
         Some(added_chars)
     }
 
-    /// 内存中保存的内容占用的字节数：新增缓冲和片段表；磁盘上的原文不算。
-    pub(crate) fn held_bytes(&self) -> usize {
+    /// 返回新增缓冲、片段表及行列索引占用的内存字节数，不含磁盘原文。
+    pub fn held_bytes(&self) -> usize {
         let pieces = self.pieces.capacity() * size_of::<Piece>();
         let index =
             (self.chars_before.capacity() + self.lines_before.capacity()) * size_of::<u64>();
-        self.added.capacity() + pieces + index
+        let original = &self.original;
+        let checkpoints =
+            (original.checkpoints.capacity() + original.marks.capacity()) * size_of::<Checkpoint>();
+        self.added.capacity()
+            + pieces
+            + index
+            + checkpoints
+            + original.tail.capacity()
+            + self
+                .decoded_from
+                .as_ref()
+                .map_or(0, |raw| raw.tail.capacity())
+            + size_of::<Self>()
     }
 
     /// 返回 `from` 到 `to`（字符偏移）之间的字节数，用于复制之前判断是否超过上限。
@@ -906,9 +918,7 @@ impl LargeText {
         total
     }
 
-    /// 创建副本：与原文件共用文件句柄，按位置读取，互不影响；片段表和行索引各自独立。
-    ///
-    /// 后台保存时使用：界面线程上继续编辑原来的内容，后台写出副本。
+    /// 快照共享新增文字、片段表和行列索引，后续修改时才复制相应缓冲区。
     ///
     /// # Errors
     ///
@@ -1031,10 +1041,10 @@ impl LargeText {
 
     /// 按片段表重建 `chars_before` 和 `lines_before`。
     fn rebuild(&mut self) {
-        self.chars_before.clear();
-        self.lines_before.clear();
-        self.chars_before.push(0);
-        self.lines_before.push(0);
+        Arc::make_mut(&mut self.chars_before).clear();
+        Arc::make_mut(&mut self.lines_before).clear();
+        Arc::make_mut(&mut self.chars_before).push(0);
+        Arc::make_mut(&mut self.lines_before).push(0);
         self.rebuild_from(0);
     }
 
@@ -1045,14 +1055,14 @@ impl LargeText {
             .last_line
             .get_mut()
             .unwrap_or_else(PoisonError::into_inner) = None;
-        self.chars_before.truncate(i + 1);
-        self.lines_before.truncate(i + 1);
+        let chars_before = Arc::make_mut(&mut self.chars_before);
+        chars_before.truncate(i + 1);
+        let lines_before = Arc::make_mut(&mut self.lines_before);
+        lines_before.truncate(i + 1);
 
         for p in &self.pieces[i..] {
-            self.chars_before
-                .push(self.chars_before.last().expect("至少有一项") + p.chars);
-            self.lines_before
-                .push(self.lines_before.last().expect("至少有一项") + p.newlines);
+            chars_before.push(chars_before.last().expect("至少有一项") + p.chars);
+            lines_before.push(lines_before.last().expect("至少有一项") + p.newlines);
         }
     }
 
@@ -1079,7 +1089,7 @@ impl LargeText {
                 let (byte, line) = self.original.locate_char(p.orig_char + c);
                 (
                     byte.saturating_sub(p.start).min(p.bytes),
-                    line.saturating_sub(p.orig_line),
+                    line.saturating_sub(p.orig_line).min(p.newlines),
                 )
             }
             Source::Added => {
@@ -1265,13 +1275,14 @@ impl LargeText {
         }
 
         let (left, right) = self.cut(self.pieces[i], c);
-        self.pieces[i] = left;
-        self.pieces.insert(i + 1, right);
+        let pieces = Arc::make_mut(&mut self.pieces);
+        pieces[i] = left;
+        pieces.insert(i + 1, right);
         // 切开不改变总数：只在两半之间插入一项前缀和，之后的各项不变。
-        self.chars_before
-            .insert(i + 1, self.chars_before[i] + left.chars);
-        self.lines_before
-            .insert(i + 1, self.lines_before[i] + left.newlines);
+        let chars_before = Arc::make_mut(&mut self.chars_before);
+        chars_before.insert(i + 1, chars_before[i] + left.chars);
+        let lines_before = Arc::make_mut(&mut self.lines_before);
+        lines_before.insert(i + 1, lines_before[i] + left.newlines);
         i + 1
     }
 
@@ -1306,7 +1317,7 @@ impl LargeText {
             .collect();
         let old = std::mem::take(&mut self.pieces);
         let mut out = Vec::with_capacity(old.len() + 2 * ranges.len());
-        let mut rest = old.into_iter();
+        let mut rest = old.iter().copied();
         // 旧表中尚未处理的部分：当前片段的剩余部分，及其在旧文字中的起点。
         let (mut cur, mut pos) = (rest.next(), 0u64);
         // 把旧文字中到 `to` 为止的部分移入新表（`keep` 为 `true`）或舍弃。
@@ -1337,7 +1348,7 @@ impl LargeText {
             out.extend(piece);
         }
         walk(u64::MAX, true, &mut out);
-        self.pieces = out;
+        self.pieces = Arc::new(out);
         self.rebuild();
     }
 
@@ -1352,14 +1363,14 @@ impl LargeText {
             orig_char: 0,
             orig_line: 0,
         };
-        self.added.push_str(text);
+        Arc::make_mut(&mut self.added).push_str(text);
         piece
     }
 
     fn delete(&mut self, from: u64, to: u64) {
         let a = self.split(from);
         let b = self.split(to);
-        self.pieces.drain(a..b);
+        Arc::make_mut(&mut self.pieces).drain(a..b);
         self.rebuild_from(a);
     }
 
@@ -1369,7 +1380,7 @@ impl LargeText {
         // 连续输入：前一个片段正好位于新增缓冲末尾时，直接延长该片段，片段数不增加。
         if at > 0 {
             let i = self.piece_at(at - 1);
-            let p = &mut self.pieces[i];
+            let p = &mut Arc::make_mut(&mut self.pieces)[i];
 
             if self.chars_before[i] + p.chars == at
                 && p.source == Source::Added
@@ -1384,7 +1395,7 @@ impl LargeText {
         }
 
         let i = self.split(at);
-        self.pieces.insert(i, piece);
+        Arc::make_mut(&mut self.pieces).insert(i, piece);
         self.rebuild_from(i);
     }
 }

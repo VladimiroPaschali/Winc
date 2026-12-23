@@ -70,3 +70,15 @@ jobs:
           chmod -R u=rwX,go=rX target/winc-arch-repo
           bsdtar --format zip -cf "$archive" -C target/winc-arch-repo .
           gh release upload "$RELEASE_TAG" "$archive" --repo "$GH_REPO" --clobber
+      - name: Notify Winc.si after Arch repository upload
+        env:
+          GH_TOKEN: ${{ secrets.WINC_SITE_DISPATCH_TOKEN }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          if [[ -z "${GH_TOKEN:-}" ]]; then
+            echo "::notice::WINC_SITE_DISPATCH_TOKEN is not set; skipping automatic Winc.si dispatch."
+            exit 0
+          fi
+          gh api --method POST repos/DEEIX-AI/Winc.si/dispatches \
+            -f event_type=winc-release \
+            -f "client_payload[tag]=$TAG"

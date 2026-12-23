@@ -23,6 +23,16 @@ impl App {
     pub(in crate::app) fn menu_check(&self, command: MenuCommand) -> Option<bool> {
         // 设置中的默认语言：当前的设置打勾。
         let target = self.overlays.context_menu.as_ref().map(|menu| &menu.target);
+        if let (Some(MenuTarget::PreviewProviders(_, _, selected)), MenuCommand::PageOption(i)) =
+            (target, command)
+        {
+            return Some(*selected == Some(i));
+        }
+        if let (Some(MenuTarget::PageSelect(_, _, _, selected)), MenuCommand::PageOption(i)) =
+            (target, command)
+        {
+            return Some(selected.map(usize::from) == Some(i));
+        }
         if let Some(&MenuTarget::MarkdownBlock(element, _)) = target {
             return match command {
                 MenuCommand::MarkdownBlock(BlockOp::Convert(want)) => {
@@ -66,13 +76,16 @@ impl App {
         if let MenuCommand::ShowTab(i) = command {
             return Some(self.editor.active == Some(i));
         }
+        if let MenuCommand::DebugSelect(i) = command {
+            return Some(self.debug_choice(&self.debug_choices()) == Some(i));
+        }
         if let MenuCommand::RunSelect(i) = command {
             let current = self.run.current();
             return Some(current.is_some_and(|c| self.run.list.get(i) == Some(c)));
         }
         if let MenuCommand::MergeBlame(part) = command {
             let id = self.editor.active()?.id;
-            let panes = self.review_panes(id)?;
+            let panes = self.merge_panes_for(id)?;
             return Some(*panes.blamed.get(part)?);
         }
         if command == MenuCommand::ToggleBlame {
@@ -88,8 +101,11 @@ impl App {
         if command == MenuCommand::LogFirstParent {
             return Some(self.log_view().is_some_and(|v| v.query.first_parent));
         }
-        if let Some(on) = self.log_filter_checked(command) {
-            return Some(on);
+        if let MenuCommand::LogSince(days) = command {
+            return Some(
+                self.log_view()
+                    .is_some_and(|v| v.query.since_days.unwrap_or(0) == days),
+            );
         }
         if command == MenuCommand::CommitAmend {
             return Some(self.git.commit.amend);
@@ -127,27 +143,24 @@ impl App {
         if command == MenuCommand::CommitFix {
             return Some(self.state.commit_fix);
         }
+        if command == MenuCommand::ToggleOpenEditors {
+            return Some(self.panels.open_editors.visible);
+        }
+        if command == MenuCommand::ToggleOutlineSection {
+            return Some(self.config.outline != Some(false));
+        }
         if command == MenuCommand::TerminalMaximize {
             return Some(self.terminal.dock(self.terminal_action_dock()).maximized);
         }
         if command == MenuCommand::MarkdownLineNumbers {
             return Some(self.markdown_line_numbers_on());
         }
-        // 日志的作者筛选：现在用着的那一项。
-        let query = self.log_view().map(|v| &v.query);
         if let MenuCommand::FormRemote(i) = command {
             return Some(self.form_remote_chosen(i));
         }
         if let MenuCommand::StatusPlace(i) = command {
             return Some(self.location_places().get(i).is_some_and(|p| p.current));
         }
-        if let (MenuCommand::LogAuthor(i), Some(q)) = (command, query) {
-            return Some(match i.checked_sub(1) {
-                None => q.authors.is_empty(),
-                Some(i) => (self.git.log.authors.get(i)).is_some_and(|a| q.authors.contains(a)),
-            });
-        }
-
         // 状态栏的缩进、行尾、编码、语言菜单：当前使用的那一种。
         let status_doc = match &self.overlays.context_menu {
             Some(ContextMenu {
@@ -217,8 +230,10 @@ impl App {
                     .any(|id| id == l.id)
             }),
             MenuCommand::Locale(i) => {
-                winc_i18n::LocaleChoice::ALL.get(i)
-                    == Some(&self.config.language.unwrap_or_default())
+                let current = self.config.language.clone().unwrap_or_default();
+                self.locale_choices()
+                    .get(i)
+                    .is_some_and(|(choice, _)| *choice == current)
             }
             MenuCommand::NamedTheme(dark, i) => self.theme_slot(dark) == i,
             MenuCommand::PluginChoice(index) => match target {
@@ -242,13 +257,14 @@ impl App {
                     }),
                 _ => return None,
             },
-            MenuCommand::KeymapPreset(preset) => crate::keymap::current_preset() == preset,
+            MenuCommand::KeymapPreset(preset) => winc_keymap::current_preset() == preset,
             MenuCommand::Whitespace(i) => {
                 winc_config::RenderWhitespace::ALL.get(i)
                     == Some(&self.config.render_whitespace.unwrap_or_default())
             }
             MenuCommand::BracketGuides(setting, i) => {
                 let current = match setting {
+                    Setting::IndentGuides => self.indent_guides(),
                     Setting::BracketGuides => self.bracket_pair_guides(),
                     Setting::BracketGuidesHorizontal => self.bracket_pair_guides_horizontal(),
                     _ => return Some(false),
@@ -280,6 +296,10 @@ impl App {
             }
             MenuCommand::SearchStyle(i) => {
                 winc_config::SearchStyle::ALL.get(i) == Some(&self.search_style())
+            }
+            MenuCommand::OpenFolderIn(i) => {
+                winc_layout::OPEN_FOLDER_CHOICES.get(i)
+                    == Some(&self.config.open_folder_in_new_window)
             }
             MenuCommand::DropFolder(i) => {
                 winc_config::FolderDrop::ALL.get(i)

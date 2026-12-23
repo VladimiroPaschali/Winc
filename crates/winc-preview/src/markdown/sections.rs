@@ -45,19 +45,7 @@ impl Markdown {
 
     /// 返回各顶层块作为标题时的锚点，同名的第二个起加上 `-1`、`-2`；不是标题时为 `None`。
     pub fn heading_keys(&self) -> Vec<Option<String>> {
-        let mut seen: HashMap<String, usize> = HashMap::new();
-        (self.blocks.iter())
-            .map(|block| {
-                let Block::Heading(_, inline) = block else {
-                    return None;
-                };
-                let slug = slug(&inline.text);
-                let n = seen.entry(slug.clone()).or_default();
-                let key = if *n == 0 { slug } else { format!("{slug}-{n}") };
-                *n += 1;
-                Some(key)
-            })
-            .collect()
+        heading_keys(&self.blocks)
     }
 
     /// 返回有文字的顶层标题：级别、文字和锚点（见 [`Markdown::heading_keys`]）。
@@ -82,6 +70,39 @@ impl Markdown {
         plain_text(blocks, &mut text);
         Some(text.trim_end().trim_end_matches('↩').trim_end().to_owned())
     }
+}
+
+impl Block {
+    /// 这一块自身或其中任意一层的块是否满足 `wanted`，收起的折叠块同样查找。
+    pub fn any(&self, wanted: &dyn Fn(&Block) -> bool) -> bool {
+        let inner = |blocks: &[Block]| blocks.iter().any(|b| b.any(wanted));
+        wanted(self)
+            || match self {
+                Block::Quote(_, blocks)
+                | Block::Footnote(_, blocks)
+                | Block::Details { blocks, .. } => inner(blocks),
+                Block::List(_, items) => items.iter().any(|item| inner(&item.blocks)),
+                _ => false,
+            }
+    }
+}
+
+/// 返回 `blocks` 中各顶层块作为标题时的去重锚点（同名的第二个起加上 `-1`、`-2`）。
+pub(super) fn heading_keys(blocks: &[Block]) -> Vec<Option<String>> {
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    blocks
+        .iter()
+        .map(|block| {
+            let Block::Heading(_, inline) = block else {
+                return None;
+            };
+            let slug = slug(&inline.text);
+            let n = seen.entry(slug.clone()).or_default();
+            let key = if *n == 0 { slug } else { format!("{slug}-{n}") };
+            *n += 1;
+            Some(key)
+        })
+        .collect()
 }
 
 /// 把 `blocks` 中的文字依次接到 `out` 后面，块之间隔一个空格。

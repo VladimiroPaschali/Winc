@@ -1,13 +1,16 @@
 //! 文档请求的路由、排队、取消和版本校验。
 //!
-//! 文档可以同时使用多个服务器。补全与代码操作交给每个支持的服务器，全部应答后合并；其余请求
-//! 按顺序交给第一个支持的服务器，悬停、签名、导航和符号在结果为空或出错时改问下一个。
+//! 文档可以同时使用多个服务器。悬停说明逐份显示，补全、代码操作与内联提示等全部应答后合并。
+//! 其余请求按顺序交给第一个支持的服务器，签名、导航和符号在结果为空或出错时改问下一个。
 
 use std::time::Duration;
 
 use winc_lsp::{InteractiveResponse, PositionEncoding, Request, RequestError, RequestId, Response};
 
 use super::*;
+
+mod plugin;
+pub(in crate::app) use plugin::Attached;
 
 /// 交互请求的时限（秒，2）。
 ///
@@ -20,7 +23,7 @@ pub(super) const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 /// 全工程的符号索引，耗时随项目规模增长，大型
 /// 项目常需数秒。重命名等待期间文档只读，用户可按 `Esc` 随时取消，因此取较长的上限，只防止
 /// 服务器无应答时一直等待。
-pub(super) const WORKSPACE_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+pub(in crate::app) const WORKSPACE_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// 待处理请求的键。同一类别的新查询替换旧查询。
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -123,6 +126,15 @@ pub(super) enum Feature {
     },
     /// 切换 C/C++/Objective-C 头文件与源文件（`textDocument/switchSourceHeader`），无结果时回退到本地查找。
     SwitchSourceHeader,
+    /// 代码插件经 `winc/lspRequest` 发出的请求，应答交还给该插件。
+    Plugin {
+        /// 插件标识。
+        name: String,
+        /// 发出请求时插件进程的启动序号。
+        generation: u64,
+        /// 请求在该进程中的序号。
+        token: u64,
+    },
 }
 
 impl Feature {
@@ -134,7 +146,9 @@ impl Feature {
             Self::Hover => Lane::Hover,
             Self::Signature => Lane::Signature,
             Self::Completion => Lane::Completion,
-            Self::ResolveCompletion(_) | Self::PullDiagnostics => return None,
+            Self::ResolveCompletion(_) | Self::PullDiagnostics | Self::Plugin { .. } => {
+                return None;
+            }
             Self::ResolveSnippet(_) => Lane::ResolveSnippet,
             Self::CompletionDoc { .. } => Lane::CompletionDoc,
             Self::Actions => Lane::Actions,
@@ -166,9 +180,8 @@ impl Feature {
             Self::Completion | Self::Actions | Self::CardActions(_) | Self::InlayHints(_) => {
                 Mode::All
             }
-            Self::Hover | Self::Signature | Self::Navigate { .. } | Self::Symbols => {
-                Mode::One { retry: true }
-            }
+            Self::Hover => Mode::Stream,
+            Self::Signature | Self::Navigate { .. } | Self::Symbols => Mode::One { retry: true },
             _ => Mode::One { retry: false },
         }
     }
@@ -184,6 +197,8 @@ enum Mode {
     },
     /// 交给每个能构造请求的服务器，全部应答后合并。
     All,
+    /// 交给每个能构造请求的服务器，各份应答到达时分别处理。
+    Stream,
 }
 
 /// 按服务器的能力构造请求；服务器不支持时返回 `None`。
@@ -230,7 +245,7 @@ pub(super) struct Pending {
     pub(super) encoding: PositionEncoding,
     /// 应答对应的操作。
     pub(super) feature: Feature,
-    /// 所属的合并组；只交给一个服务器时为 `None`。
+    /// 所属的合并组，无需等待其他服务器时为 `None`。
     pub(super) group: Option<u64>,
     /// 结果为空或出错时改问的服务器（按顺序）及构造请求的方式；不改问时为 `None`。
     retry: Option<(Vec<ServerKey>, Make)>,
@@ -262,7 +277,7 @@ impl App {
         self.forget_lsp_pulls(id);
         self.forget_symbols(id);
         if self.editor.active().is_some_and(|doc| doc.id == id) || self.lsp.active == Some(id) {
-            self.lsp.hover = Default::default();
+            self.forget_detached_hover(id);
             self.lsp.signature = Default::default();
             self.lsp.actions = Default::default();
             self.lsp.card = Default::default();
@@ -302,8 +317,11 @@ impl App {
         let completion_active = completion
             || self.snippet_completion_available()
             || self.manifest_active()
+            || self.completion_plugin_declared()
             || self.lsp.completion.active();
-        let a = hover.then(|| self.lsp_hover_tick(now)).flatten();
+        let a = (hover || self.config.preview_images_on_hover == Some(true))
+            .then(|| self.lsp_hover_tick(now, hover))
+            .flatten();
         let b = signature.then(|| self.lsp_signature_tick(now)).flatten();
         let c = completion_active
             .then(|| self.lsp_completion_tick(now))
@@ -311,6 +329,7 @@ impl App {
         let g = completion_active
             .then(|| self.lsp_completion_doc_tick(now))
             .flatten();
+        let j = self.lsp_completion_plugin_tick(now);
         let d = (actions || self.lsp_enabled() && self.active_config_fix().is_some())
             .then(|| self.lsp_action_tick(now))
             .flatten();
@@ -327,6 +346,7 @@ impl App {
             .chain(e)
             .chain(f)
             .chain(g)
+            .chain(j)
             .chain(h)
             .chain(i)
             .chain(manifest)
@@ -428,7 +448,10 @@ impl App {
             return false;
         };
         let lane = feature.lane();
-        if let Some(lane) = lane {
+        // 重新请求一台服务器的悬停说明时，保留其他服务器对同一位置的查询。
+        if let Some(lane) = lane
+            && (attempt == 0 || lane != Lane::Hover)
+        {
             for (key, session) in &mut self.lsp.sessions {
                 if let Some(old) = session.requests.remove(&lane) {
                     hub.cancel(key, old.id);
@@ -466,11 +489,11 @@ impl App {
                 continue;
             };
             sent.push((index, request, caps.encoding));
-            if mode != Mode::All {
+            if matches!(mode, Mode::One { .. }) {
                 break;
             }
         }
-        let group = (sent.len() > 1).then(|| {
+        let group = (mode == Mode::All && sent.len() > 1).then(|| {
             self.lsp.last_group += 1;
             let order = sent
                 .iter()
@@ -610,9 +633,12 @@ impl App {
             self.lsp_card_actions_result(key, code_actions(parts));
             return;
         }
+        let completion =
+            matches!(pending.feature, Feature::Completion) && self.lsp.completion.has_lsp_pending();
         if !self.editor.active().is_some_and(|doc| {
-            (doc.id, doc.revision, doc.selection)
-                == (pending.doc, pending.revision, pending.selection)
+            doc.id == pending.doc
+                && (completion
+                    || (doc.revision, doc.selection) == (pending.revision, pending.selection))
         }) {
             return;
         }
@@ -655,6 +681,14 @@ impl App {
             }
             Feature::PullDiagnostics => {
                 self.lsp_pulled(&key, wake, &pending, result);
+                return;
+            }
+            Feature::Plugin {
+                name,
+                generation,
+                token,
+            } => {
+                self.code_language_answer(&name, (generation, token), result);
                 return;
             }
             Feature::Symbols => {
@@ -751,10 +785,12 @@ impl App {
         // 差异的光标在右侧文件中时，请求来自该文件的文档（见 `App::in_diff_navigation`）。
         let in_diff = self.diff_navigation_doc();
         let from_diff = in_diff.is_some();
+        let completion =
+            matches!(pending.feature, Feature::Completion) && self.lsp.completion.has_lsp_pending();
         if !in_diff.or_else(|| self.editor.active()).is_some_and(|doc| {
             doc.id == pending.doc
-                && doc.revision == pending.revision
-                && doc.selection == pending.selection
+                && (completion
+                    || (doc.revision == pending.revision && doc.selection == pending.selection))
         }) {
             return;
         }
@@ -781,6 +817,7 @@ impl App {
             | Feature::InlayHints(_)
             | Feature::ResolveInlay(_)
             | Feature::PullDiagnostics
+            | Feature::Plugin { .. }
             | Feature::Rename => unreachable!(),
             Feature::PrepareRename => {
                 let target = match result {
@@ -827,11 +864,9 @@ impl App {
             }
 
             Feature::Hover => {
-                let hover = match result {
-                    Ok(Response::Hover(hover)) => hover,
-                    _ => None,
-                };
-                self.lsp_hover_result(wake, encoding, hover);
+                if let Ok(Response::Hover(hover)) = result {
+                    self.lsp_hover_result(wake, encoding, hover);
+                }
             }
 
             Feature::Format => {
@@ -860,7 +895,6 @@ fn unanswered(result: &Result<Response, RequestError>) -> bool {
     match result {
         Err(RequestError::Timeout) => false,
         Err(_) => true,
-        Ok(Response::Hover(hover)) => hover.is_none(),
         Ok(
             Response::Definition(places)
             | Response::Navigation(places)

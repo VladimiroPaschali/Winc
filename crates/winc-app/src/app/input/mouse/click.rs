@@ -2,6 +2,7 @@
 
 use super::super::touch;
 use super::*;
+use crate::app::git::log::BranchRow;
 use crate::app::git::panel::PanelHit;
 
 impl App {
@@ -9,55 +10,85 @@ impl App {
     ///
     /// 左键按在按钮上时先不执行，留到松开（见 [`App::release_button`]）。
     pub(in crate::app) fn on_mouse_down(&mut self, button: MouseButton) {
+        self.dismiss_tooltip();
         // 上一次按下没有收到松开：不再等它。
         self.pointer.deferred_press = None;
-        if button == MouseButton::Left && self.defers_press() {
-            self.pointer.deferred_press = Some(self.pointer.mouse);
+        if self.plugins.is_some() {
+            self.page_interaction(None);
+        }
+        if button == MouseButton::Left
+            && let Some(press) = self.deferred_target(self.pointer.mouse)
+        {
+            self.pointer.deferred_press = Some(press);
             return;
         }
         self.mouse_pressed(button);
         self.settle_tree();
     }
 
-    /// 鼠标下是否是一个一次性的按钮，其操作应在松开时才执行。
+    /// 鼠标下是否是一个按钮或状态栏项，其操作应在松开时才执行。
     ///
-    /// 只包括点一下就完成的按钮；打开菜单的按钮、可以拖动的部件（标签、文件树、滚动条、
-    /// 分隔条、文字）按下就开始响应。
-    fn defers_press(&self) -> bool {
+    /// 只包括点一下就完成的按钮或状态栏项；打开菜单的按钮、可以拖动的部件（标签、文件树、
+    /// 滚动条、分隔条、文字）按下就开始响应；菜单已打开时按下直接交由菜单收起，不延迟。
+    fn deferred_target(&self, at: (f32, f32)) -> Option<DeferredPress> {
         if self.settings.open
             || self.overlays.has_dialog()
             || self.overlays.picker.open
+            || self.popup().is_some()
             || self.lsp_renaming()
             || self.pointer.modifiers.control_key() && cfg!(target_os = "macos")
         {
-            return false;
+            return None;
         }
-        let (x, y) = self.pointer.mouse;
-        matches!(
-            self.target_at(x, y),
+        let target = self.target_at(at.0, at.1);
+        let page = if let Target::PluginPage(index) = target {
+            if self.page_press_immediate(index) {
+                return None;
+            }
+            Some(self.page_hit_at(index, at)?)
+        } else if let Target::BarButton(id) = target {
+            if !Self::bar_button_waits(id) {
+                return None;
+            }
+            None
+        } else if matches!(
+            target,
             Target::NoticeButton(..)
                 | Target::NoticeClose(_)
                 | Target::TreeTool(_)
                 | Target::SidebarButton
+                | Target::TabNav(_)
                 | Target::NewTab
                 | Target::Preview(_)
-                | Target::Browser
-                | Target::RunFile
                 | Target::LatexStatus
                 | Target::Placeholder(_)
                 | Target::Start(_)
                 | Target::HttpRun(_)
-        )
+                | Target::Status(_)
+        ) {
+            None
+        } else {
+            return None;
+        };
+        Some(DeferredPress { at, target, page })
     }
 
     /// 左键松开：按下时留待松开的按钮，鼠标仍在同一个按钮上才执行。
     pub(in crate::app) fn release_button(&mut self) {
         self.release_color_picker();
-        let Some((px, py)) = self.pointer.deferred_press.take() else {
+        let Some(press) = self.pointer.deferred_press.take() else {
             return;
         };
-        let (x, y) = self.pointer.mouse;
-        if self.target_at(px, py) == self.target_at(x, y) {
+        let same = |at| {
+            self.deferred_target(at).is_some_and(|now| {
+                if press.page.is_some() {
+                    now.page == press.page
+                } else {
+                    now.target == press.target
+                }
+            })
+        };
+        if same(press.at) && same(self.pointer.mouse) {
             self.mouse_pressed(MouseButton::Left);
             self.settle_tree();
         }
@@ -188,6 +219,7 @@ impl App {
         let (x, y) = self.pointer.mouse;
         if button == MouseButton::Left
             && !self.picker_chooses_form_base()
+            && !self.overlays.has_dialog()
             && self
                 .hits
                 .lsp_actions
@@ -209,6 +241,16 @@ impl App {
             || self.popup_mouse_down(button)
             || self.tab_switch_mouse_down(button)
         {
+            return;
+        }
+        // 项目图标选择弹窗为模态对话框：在窗格、终端、差异与鼠标快捷键之前拦截全部点击。
+        if self.overlays.project_icon_dialog.is_some() {
+            if button == MouseButton::Left {
+                let double = self.click_count(x, y) >= 2;
+                self.press_project_icon_dialog(x, y, double);
+            } else {
+                self.close_project_icon_dialog();
+            }
             return;
         }
 
@@ -457,6 +499,41 @@ impl App {
             }
             target => target,
         };
+        if self.preview_page().is_some() && (l.editor.contains(x, y) || l.split.contains(x, y)) {
+            self.focus_preview(self.preview_page_area().contains(x, y));
+        }
+        if self.plugins.is_some()
+            && matches!(
+                target,
+                Target::None
+                    | Target::Editor
+                    | Target::Tree(_)
+                    | Target::Scrollbar(Scrollbar::Page(_), _)
+            )
+            && let Some(doc) = self.page_at(x, y).or_else(|| self.docked_page_at(x, y))
+        {
+            self.page_interaction(Some(doc));
+            if !matches!(target, Target::Scrollbar(..)) {
+                if self.overlays.picker.open || self.panels.name_input.is_some() {
+                    self.settle_outside_press();
+                }
+                if self.press_page_text(doc) {
+                    self.report_page_focus();
+                    return;
+                }
+                if self.focus == Focus::PageField {
+                    return;
+                }
+                self.set_focus(self.page_home_focus(doc));
+                if let Some(page) = self.plugin_page_mut(doc) {
+                    page.focus = None;
+                    page.view.selection = None;
+                }
+                self.report_page_focus();
+                self.request_redraw();
+                return;
+            }
+        }
         // 点在快速打开、名字输入框以外：先收尾，再按点到的部件处理这次按下。
         if self.settles_outside_press(&target) {
             self.settle_outside_press();
@@ -522,7 +599,9 @@ impl App {
                 | Scrollbar::Outline
                 | Scrollbar::CommitHistory
                 | Scrollbar::GitPanel
-                | Scrollbar::LogBranches),
+                | Scrollbar::LogBranches
+                | Scrollbar::Debug(_)
+                | Scrollbar::Problems),
                 grab,
             ) => {
                 self.grab_scrollbar(bar, grab);
@@ -537,6 +616,10 @@ impl App {
                     Focus::Prompt
                 };
                 self.set_focus(focus);
+                self.click_field(x, y);
+            }
+            Target::TreeFilter => {
+                self.set_focus(Focus::TreeFilter);
                 self.click_field(x, y);
             }
             Target::Search => self.click_search(x, y),
@@ -560,12 +643,12 @@ impl App {
             Target::TreeMore => self.open_tree_tools_menu(),
             Target::ProjectName => self.open_project_menu(),
             Target::SidebarButton => self.toggle_sidebar(),
+            Target::TabNav(forward) => self.navigate_history(forward),
             Target::NewTab => self.press_new_tab(),
             Target::TabList => self.open_tab_list_menu(),
+            Target::PreviewProviders => self.preview_menu(),
             Target::Preview(mode) => self.choose_preview_mode(mode),
-            Target::Browser => self.open_in_browser(),
-            Target::RunFile => self.run_active_file(),
-            Target::PluginButton(bar, index) => self.press_plugin_button(bar, index),
+            Target::BarButton(id) => self.click_bar_button(id),
             Target::MarkdownLink(link) => self.open_markdown_link(link),
             Target::MarkdownToc(target) => self.press_toc(target),
             Target::MarkdownText(_) => self.click_markdown(x, y),
@@ -615,6 +698,9 @@ impl App {
                     self.tabs.rename_pending = can_rename.then_some(id).flatten();
                     self.pointer.pressed_tab = id;
                     self.press_tab(index, (x, y));
+                    if self.plugins.is_some() && self.editor.active == Some(index) {
+                        self.page_interaction(id);
+                    }
                     if double && preview {
                         self.keep_tab(index);
                     } else if double
@@ -637,6 +723,10 @@ impl App {
             Target::ResizeEdge(direction) => self.start_resize(direction),
             Target::Tree(_) => self.click_tree(x, y),
             Target::Placeholder(action) => self.run_placeholder_action(action),
+            Target::PluginPage(index) => {
+                self.click_page_button(index);
+                self.report_page_focus();
+            }
             Target::Suggest(row) => self.accept_suggest(row),
             Target::SelectionTool(tool) => self.run_selection_tool(tool),
             // 文件栏的右边缘：双击恢复默认宽度，否则开始拖动。
@@ -696,9 +786,13 @@ impl App {
                     click.count = 2;
                 }
             }
-            // 分支面板里的分支：单击筛选，双击签出（第一次点击已经按它筛选了），
-            // 再连续点击不做别的。
-            Target::Log(target @ crate::app::git::log::LogTarget::BranchRow(i)) => {
+            // 分支和标签单击筛选，分支双击签出。分组和目录每次按下都要切换折叠。
+            Target::Log(target @ crate::app::git::log::LogTarget::BranchRow(i))
+                if matches!(
+                    self.log_branch_rows().get(i),
+                    Some(BranchRow::Branch { .. } | BranchRow::Tag(_))
+                ) =>
+            {
                 match self.click_count(x, y) {
                     1 => self.press_log(target),
                     2 => self.checkout_log_branch_row(i),
@@ -748,6 +842,7 @@ impl App {
                 self.show_whole_line(line);
             }
             Target::Blame(line) => self.click_blame(line),
+            Target::Breakpoint(line) => self.toggle_breakpoint(Some(line)),
             // 行尾标注只在按住主修饰键时查看提交，普通点击与点行尾空白相同。
             Target::InlineBlame(line) if self.command_held() => self.click_blame(line),
             Target::ChangeMark(_) => {
@@ -847,7 +942,7 @@ impl App {
                     }
                     HeaderHit::Position => self.toggle_terminal_position(),
                     HeaderHit::Maximize => self.toggle_terminal_maximized(),
-                    HeaderHit::Split => self.split_terminal(),
+                    HeaderHit::Split => self.split_terminal(None),
                     HeaderHit::Hide => self.collapse_terminal_dock(),
                     HeaderHit::Editor => self.move_terminal_to_editor(),
                     HeaderHit::Panel => self.move_terminal_to_panel(),
@@ -906,6 +1001,7 @@ impl App {
             Target::CommitDrawerDivider(drawer) => {
                 let parts = self.commit_parts();
                 let area = match drawer {
+                    crate::app::CommitDrawer::History => parts.history,
                     crate::app::CommitDrawer::Worktrees => parts.worktrees,
                     crate::app::CommitDrawer::Stashes => parts.stashes,
                 };
@@ -925,6 +1021,10 @@ impl App {
                 self.pointer.drag = Drag::GitPanelDivider { start: y, size };
             }
             Target::GitPanel(hit) => self.press_git_panel(hit),
+            Target::PluginPanelDivider => {
+                let size = self.layout.plugin_panel.w;
+                self.pointer.drag = Drag::PluginPanelDivider { start: x, size };
+            }
             Target::TerminalDivider(dock) => {
                 // 最大化、还原途中按下时停在终点，从当前大小开始拖。
                 self.terminal.dock_mut(dock).grow = None;
@@ -997,7 +1097,7 @@ impl App {
     /// 当前点击由触摸点按产生时取 [`touch::TAP_SLOP`]，容纳两次落指之间的位置偏差；
     /// 鼠标点击取 4 逻辑像素，容纳按下与松开之间指针的轻微移动。
     pub(super) fn repeat_slop(&self) -> f32 {
-        if self.touch.tapping {
+        if self.input.touch.tapping {
             touch::TAP_SLOP
         } else {
             4.0

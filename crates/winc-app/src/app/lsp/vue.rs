@@ -56,9 +56,15 @@ pub(super) fn hosts_plugin(key: &ServerKey) -> bool {
 ///
 /// # Errors
 ///
-/// 找不到 TypeScript 服务器或 Vue 插件，或只能使用 TypeScript 7 时返回原因，按当前界面语言写出。
-pub(super) fn companion(shell: &Shell, root: &Path, vue: &Path) -> Result<ServerKey, String> {
-    let options = plugin_options(root, vue)?;
+/// 找不到 TypeScript 服务器或 Vue 插件，或项目 TypeScript 版本与插件不兼容时返回原因，
+/// 按当前界面语言写出。
+pub(super) fn companion(
+    shell: &Shell,
+    root: &Path,
+    vue: &Path,
+    settings: &super::configured::Servers,
+    project: Option<&super::configured::ProjectServers>,
+) -> Result<ServerKey, String> {
     let typescript7 = || t!("lsp-vue-typescript-7").to_owned();
     let (program, args) =
         (shell.lsp_program("typescript", root, None, &[])).map_err(|error| match error.kind() {
@@ -72,21 +78,26 @@ pub(super) fn companion(shell: &Shell, root: &Path, vue: &Path) -> Result<Server
             false => t!("lsp-vue-typescript-missing").to_owned(),
         });
     }
-    Ok(ServerKey {
+    let mut key = ServerKey {
         root: root.to_path_buf(),
         program,
         args: args.into_iter().map(Into::into).collect(),
-        options: Some(options),
+        options: None,
         user_options: None,
         overrides: Vec::new(),
         plugin_env: false,
         project: None,
         env: Vec::new(),
-    })
+    }
+    .configured(settings, project);
+    let options = plugin_options(root, vue, !has_custom_tsserver_path(&key))?;
+    key.options = Some(options);
+    Ok(key)
 }
 
 /// 为 Vue 项目中脚本文档的 TypeScript 服务器 `key` 加上 Vue 插件，使其与 `.vue` 文档共用同一个
-/// 进程；不是 Vue 项目、找不到 Vue 服务器或插件时原样返回。
+/// 进程；不是 Vue 项目、找不到 Vue 服务器或插件，或项目 TypeScript 版本与插件不兼容时原样返回，
+/// 避免插件在旧版 TypeScript 中崩溃导致普通 `.ts` 文件悬停等语义功能静默失效。
 ///
 /// 是否为 Vue 项目按根目录的 `package.json` 是否依赖 `vue` 判断。会访问磁盘，应在后台线程调用。
 pub(super) fn with_plugin(shell: &Shell, mut key: ServerKey) -> ServerKey {
@@ -94,7 +105,8 @@ pub(super) fn with_plugin(shell: &Shell, mut key: ServerKey) -> ServerKey {
         return key;
     }
     let vue = shell.lsp_program("vue", &key.root, None, &[]).ok();
-    let options = vue.and_then(|(program, _)| plugin_options(&key.root, &program).ok());
+    let check_ts = !has_custom_tsserver_path(&key);
+    let options = vue.and_then(|(program, _)| plugin_options(&key.root, &program, check_ts).ok());
     key.options = options;
     key
 }
@@ -102,12 +114,21 @@ pub(super) fn with_plugin(shell: &Shell, mut key: ServerKey) -> ServerKey {
 /// 返回加载 Vue 插件的初始化选项（JSON 原文）。插件随 `@vue/language-server` 安装，从 Vue 服务器
 /// 程序 `vue`（根目录 `root` 所在主机上的路径）的位置找到该包；选项中的位置同样是那台主机上的。
 ///
+/// `check_ts` 为真时检查项目 `node_modules/typescript` 版本是否满足插件最低要求。
+///
 /// # Errors
 ///
-/// 找不到 `@vue/language-server` 包时返回原因。
-fn plugin_options(root: &Path, vue: &Path) -> Result<String, String> {
+/// 找不到 `@vue/language-server` 包或项目 TypeScript 版本过旧时返回原因。
+fn plugin_options(root: &Path, vue: &Path, check_ts: bool) -> Result<String, String> {
     let program = winc_editor::shell::lsp_local_path(root, vue);
     let package = language_server_package(&program).ok_or_else(|| t!("lsp-vue-plugin-missing"))?;
+    if check_ts && let Some((found, required)) = incompatible_typescript(root, &package) {
+        return Err(t!(
+            "lsp-vue-typescript-old",
+            required = required,
+            found = found
+        ));
+    }
     let location = winc_editor::shell::lsp_native_path(&package);
     let location = winc_config::Json::String(location).compact();
     Ok(format!(
@@ -137,18 +158,133 @@ fn language_server_package(vue: &Path) -> Option<PathBuf> {
         .find(|dir| package(dir))
 }
 
+/// 用户或项目初始化选项中是否已显式指定 `tsserver.path`（覆盖项目自带的 TypeScript）。
+fn has_custom_tsserver_path(key: &ServerKey) -> bool {
+    key.user_options
+        .as_deref()
+        .and_then(winc_config::Json::parse)
+        .and_then(|json| {
+            json.get("tsserver")?
+                .get("path")?
+                .as_str()
+                .map(|path| !path.trim().is_empty())
+        })
+        .unwrap_or(false)
+}
+
+/// 项目 `node_modules/typescript`（含 monorepo 向上提升）版本低于 `@vue/language-server` 要求时，
+/// 返回 `(当前版本, 最低版本)`。
+fn incompatible_typescript(root: &Path, package: &Path) -> Option<(String, String)> {
+    let required = vue_required_typescript(package)?;
+    let remote = winc_backend::is_remote(root);
+    let found = root
+        .ancestors()
+        .take_while(|dir| !remote || winc_backend::is_remote(dir))
+        .find_map(|dir| {
+            read_manifest(&dir.join("node_modules/typescript/package.json"))?
+                .get("version")?
+                .as_str()
+                .map(str::to_owned)
+        })?;
+    let parsed = parse_major_minor(&found)?;
+    (parsed < required).then(|| (found, format!("{}.{}", required.0, required.1)))
+}
+
+/// 返回 `@vue/language-server` 包要求的最低 TypeScript `(major, minor)` 版本。
+fn vue_required_typescript(package: &Path) -> Option<(u32, u32)> {
+    let manifest = read_manifest(&package.join("package.json"))?;
+    if let Some(spec) = manifest
+        .get("peerDependencies")
+        .and_then(|deps| deps.get("typescript"))
+        .and_then(winc_config::Json::as_str)
+        && let Some(version) = parse_major_minor(spec)
+    {
+        return Some(version);
+    }
+    let version = manifest.get("version")?.as_str()?;
+    let (major, _) = parse_major_minor(version)?;
+    (major >= 2).then_some((5, 0))
+}
+
+/// 从版本号或范围字符串（如 `"4.7.4"`、`">=5.0.0"`、`^5.0`）中提取首个 `major.minor`。
+fn parse_major_minor(text: &str) -> Option<(u32, u32)> {
+    let start = text.find(|c: char| c.is_ascii_digit())?;
+    let mut parts = text[start..].split('.');
+    let major: u32 = parts.next()?.parse().ok()?;
+    let minor_str: String = parts
+        .next()?
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
+    let minor: u32 = minor_str.parse().ok()?;
+    Some((major, minor))
+}
+
+/// 读取并解析不超过 [`MANIFEST_LIMIT`] 的 JSON 清单文件。
+fn read_manifest(path: &Path) -> Option<winc_config::Json> {
+    let small = winc_backend::fs::metadata(path).is_ok_and(|meta| meta.len <= MANIFEST_LIMIT);
+    let text = small
+        .then(|| winc_backend::fs::read_to_string(path).ok())
+        .flatten()?;
+    winc_config::Json::parse(&text)
+}
+
 /// 根目录 `root` 的 `package.json` 是否在依赖中列出 `vue`。
 fn depends_on_vue(root: &Path) -> bool {
-    let path = root.join("package.json");
-    let small = winc_backend::fs::metadata(&path).is_ok_and(|meta| meta.len <= MANIFEST_LIMIT);
-    let text = small
-        .then(|| winc_backend::fs::read_to_string(&path).ok())
-        .flatten();
-    let Some(manifest) = text.as_deref().and_then(winc_config::Json::parse) else {
+    let Some(manifest) = read_manifest(&root.join("package.json")) else {
         return false;
     };
     ["dependencies", "devDependencies", "peerDependencies"]
         .into_iter()
         .filter_map(|field| manifest.get(field)?.as_object())
         .any(|deps| deps.contains_key("vue"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_project_typescript_is_rejected_for_vue_plugin_unless_tsserver_path_overridden() {
+        let dir = std::env::temp_dir().join(format!("winc-vue-ts-compat-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let ts_pkg = dir.join("node_modules/typescript");
+        let vue_pkg = dir.join("vue-ls");
+        std::fs::create_dir_all(&ts_pkg).unwrap();
+        std::fs::create_dir_all(&vue_pkg).unwrap();
+        std::fs::write(vue_pkg.join("package.json"), r#"{"version":"3.4.4"}"#).unwrap();
+
+        std::fs::write(ts_pkg.join("package.json"), r#"{"version":"4.7.4"}"#).unwrap();
+        assert_eq!(
+            incompatible_typescript(&dir, &vue_pkg),
+            Some(("4.7.4".into(), "5.0".into()))
+        );
+        // monorepo 子包下可向上找到提升到根目录的 node_modules/typescript。
+        let sub = dir.join("packages/web");
+        std::fs::create_dir_all(&sub).unwrap();
+        assert_eq!(
+            incompatible_typescript(&sub, &vue_pkg),
+            Some(("4.7.4".into(), "5.0".into()))
+        );
+
+        std::fs::write(ts_pkg.join("package.json"), r#"{"version":"5.9.3"}"#).unwrap();
+        assert_eq!(incompatible_typescript(&dir, &vue_pkg), None);
+
+        let mut key = ServerKey {
+            root: dir.clone(),
+            program: PathBuf::from("typescript-language-server"),
+            args: Vec::new(),
+            options: None,
+            user_options: None,
+            overrides: Vec::new(),
+            plugin_env: false,
+            project: None,
+            env: Vec::new(),
+        };
+        assert!(!has_custom_tsserver_path(&key));
+        key.user_options = Some(r#"{"tsserver":{"path":"/opt/ts5/tsserver.js"}}"#.into());
+        assert!(has_custom_tsserver_path(&key));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

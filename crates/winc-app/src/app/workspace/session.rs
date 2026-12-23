@@ -38,7 +38,7 @@ pub enum StartAction {
     /// 「首次设置」：弹出当前外观的「主题」菜单。
     Theme,
     /// 「首次设置」：开启或关闭一个可选模块。
-    Module(crate::keymap::Module),
+    Module(winc_keymap::Module),
     /// 「首次设置」第一页底部的「继续」：进入快捷键一页。
     SetupNext,
     /// 「首次设置」快捷键一页底部的「返回」。
@@ -48,7 +48,7 @@ pub enum StartAction {
     /// 「首次设置」快捷键一页底部的「完成」：结束首次设置。
     FinishSetup,
     /// 欢迎页上的一项常用操作：执行该命令，同按它的快捷键。
-    Command(crate::keymap::Action),
+    Command(winc_keymap::Action),
 }
 
 impl App {
@@ -59,6 +59,20 @@ impl App {
     /// `path` 可以是项目文件（见 [`super::project`]），按其第一个目录判断；该目录位于未连接的
     /// 远端主机时先连接，再打开项目。
     pub(in crate::app) fn open_folder(&mut self, path: &Path) {
+        if let Some((target, folder, virtual_root)) = self.wsl_remote_folder(path) {
+            if winc_backend::remote::is_connected(&target)
+                || self
+                    .link
+                    .shared
+                    .window_with(&virtual_root, self.link.key)
+                    .is_some()
+            {
+                self.open_folder(&virtual_root);
+            } else {
+                self.remote_open(target, folder, crate::app::remote::After::Open);
+            }
+            return;
+        }
         let Some((root, project)) = self.folder_target(path) else {
             return;
         };
@@ -214,10 +228,16 @@ impl App {
             self.switch_folder(target);
             return;
         }
-        if self.terminals_untouched() {
-            self.close_all_terminal_tabs();
-        }
-        self.open_folder_now(target);
+        let target = target.to_path_buf();
+        self.after_page_messages(None, None, move |app| {
+            if app.editor.root().is_some() || app.keep_editing_pages(None) {
+                return;
+            }
+            if app.terminals_untouched() {
+                app.close_all_terminal_tabs();
+            }
+            app.open_folder_now(&target);
+        });
     }
 
     /// 询问是否把窗口里的未命名文档移入要打开的目录 `target`。
@@ -260,6 +280,14 @@ impl App {
     ///
     /// 不处理当前已打开的目录和其他标签，调用方须先完成这些处理。`path` 为项目文件时打开项目。
     pub(crate) fn open_folder_now(&mut self, path: &Path) {
+        if let Some((target, folder, virtual_root)) = self.wsl_remote_folder(path) {
+            if winc_backend::remote::is_connected(&target) {
+                self.open_folder_now(&virtual_root);
+            } else {
+                self.remote_open(target, folder, crate::app::remote::After::Open);
+            }
+            return;
+        }
         let Some((folder, project)) = self.folder_target(path) else {
             return;
         };
@@ -296,6 +324,7 @@ impl App {
             return;
         }
 
+        self.code_watch_host();
         self.apply_compact_folders();
         self.apply_tree_sort_order();
         self.apply_tree_details();
@@ -315,6 +344,7 @@ impl App {
             SidebarView::Files => Focus::Tree,
             SidebarView::Search => Focus::GlobalQuery,
             SidebarView::Commit => self.commit_view_focus(),
+            SidebarView::Plugin(_) => Focus::SidebarPage,
         };
         self.set_focus(focus);
 
@@ -368,6 +398,17 @@ impl App {
         let session = self.state.session_for(&root).cloned();
         self.restore_group(session.as_ref());
         self.add_idea_modules(&root);
+        self.restore_session_extras(session.as_ref());
+    }
+
+    /// 恢复会话里的附加状态：LSP 来源映射、工作区最近文件与「已打开的编辑器」面板开关。
+    fn restore_session_extras(&mut self, session: Option<&winc_config::Session>) {
+        let Some(session) = session else {
+            return;
+        };
+        self.restore_lsp_origins(&session.lsp_origins);
+        self.restore_recent_files(&session.recent_files);
+        self.panels.open_editors.visible = session.open_editors;
     }
 
     /// 是否正在后台读取备份、还没有恢复打开的目录的标签；这时编辑区显示正在恢复。
@@ -393,9 +434,11 @@ impl App {
         };
         self.disk.restoring = None;
         // 恢复期间打开的文件排在恢复的标签之后，仍是当前标签（见 `restore_prepared`）。
-        let restored = restore_prepared(&mut self.editor, session.as_ref(), prepared);
+        let plugins = self.plugins_enabled();
+        let restored = restore_prepared(&mut self.editor, session.as_ref(), prepared, plugins);
         self.reveal_restored();
         self.adopt_restored(restored);
+        self.restore_session_extras(session.as_ref());
         if session
             .as_ref()
             .is_some_and(|session| session.sidebar_hidden)
@@ -468,6 +511,7 @@ impl App {
         }
         self.editor.workspace = None;
         self.prune_config_problems();
+        self.code_watch_host();
         self.disk.restoring = None;
         // 放开这个目录的备份锁（见 `release_folder_lock`）。留下的未命名文档之后备份到没有目录的
         // 窗口名下。
@@ -476,7 +520,7 @@ impl App {
         self.watch_folder();
         self.set_sidebar(false);
         self.set_focus(Focus::Editor);
-        self.set_window_title(crate::layout::PRODUCT_NAME);
+        self.set_window_title(winc_layout::PRODUCT_NAME);
         self.relayout();
         self.request_redraw();
     }
@@ -487,6 +531,7 @@ impl App {
     /// 已关闭标签的记录（`⇧⌘T`）以及后退前进历史。
     fn reset_folder_views(&mut self) {
         self.sync_terminal_labels();
+        self.discard_debugging();
         // 等文件树读好后要做的事（选中某一行等）属于旧目录。
         self.panels.tree.scans.forget_follow_ups();
         // 输入框和浮层中保存的行号、路径属于旧目录，在新目录中无效。
@@ -513,12 +558,14 @@ impl App {
         self.panels.tree.motion = None;
         self.panels.tree.scroll = 0.0;
         self.panels.tree.scroll_x = 0.0;
+        self.history.files.clear();
         self.history.closed.clear();
         self.jumps.navigation.clear();
         // 旧目录的标签都已关闭时立即解除本窗口对旧目录语言服务器的占用，不再等到空闲超时。
         if self.editor.documents.is_empty() {
             self.leave_lsp();
         }
+        self.refresh_project_icon();
     }
 
     /// 把当前项目（见 [`App::session_key`]）记为上次的目录，移到最近列表的最前面，并立即写入
@@ -552,30 +599,57 @@ impl App {
     /// 目录 `folder` 开在另一个窗口里时请应用层切到该窗口，返回是否存在已打开 `folder` 的窗口。
     ///
     /// Wayland 上应用不能自行切换窗口：凭本窗口（用户正在操作的窗口）申请的激活令牌切换，令牌
-    /// 发来后再请求（见 `App::activation_token_done`）。合成器不一定照办，可能只把该窗口标记为
+    /// 发来后再请求（见 `App::request_focus`）。合成器不一定照办，可能只把该窗口标记为
     /// 需要注意，因此同时在本窗口说明目录已开在另一个窗口中。
     pub(in crate::app) fn focus_window_with(&mut self, folder: &Path) -> bool {
         let Some(key) = self.link.shared.window_with(folder, self.link.key) else {
             return false;
         };
         #[cfg(all(unix, not(target_os = "macos")))]
-        if let Some(window) = (self.window.handle.clone()).filter(|w| crate::wayland::is_wayland(w))
+        if self
+            .window
+            .handle
+            .as_ref()
+            .is_some_and(|w| crate::wayland::is_wayland(w))
         {
-            use winit::platform::startup_notify::WindowExtStartupNotify;
             let name = winc_editor::display_name(folder);
             self.flash(winc_i18n::t!(
                 "workspace-folder-open-elsewhere",
                 name = name
             ));
+        }
+        self.request_focus(key);
+        true
+    }
+
+    /// 请求切到编号为 `key` 的窗口；当前窗口已持有焦点时不重复激活。
+    pub(crate) fn request_focus(&mut self, key: crate::winc::WindowKey) {
+        if self.link.key == Some(key)
+            && !self.window.hidden
+            && self.window.handle.as_ref().is_some_and(|w| w.has_focus())
+        {
+            #[cfg(all(unix, not(target_os = "macos")))]
+            {
+                self.opening.handoff = None;
+            }
+            return;
+        }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        if let Some(window) = self
+            .window
+            .handle
+            .as_ref()
+            .filter(|w| crate::wayland::is_wayland(w))
+        {
+            use winit::platform::startup_notify::WindowExtStartupNotify;
             if let Ok(serial) = window.request_activation_token() {
                 self.opening.handoff = Some((serial, key));
-                return true;
+                return;
             }
         }
         self.link
             .shared
             .request(crate::winc::Request::Focus(key, None));
-        true
     }
 
     /// 合成器发来了编号为 `serial` 的激活令牌 `token`：是为切换窗口申请的，就凭它切过去。
@@ -628,12 +702,14 @@ impl App {
             active: tabs.active,
             languages: tabs.languages,
             encodings: tabs.encodings,
+            page_tabs: tabs.pages,
             ..Session::default()
         })
     }
 
     /// 返回记入现场的标签（见 [`Self::session_tab`]）、当前标签在其中的位置、各文档对应的
-    /// 位置，以及标签上手动选过的语言和编码；`remote` 为假时不含远端主机上的文件。
+    /// 位置、标签上手动选过的语言和编码，以及其中的文件页面标签。`remote` 为假时不含远端主机上
+    /// 的文件。
     fn session_tabs(&self, remote: bool) -> SessionTabs {
         let mut out = SessionTabs::default();
         for (i, doc) in self.editor.documents.iter().enumerate() {
@@ -643,6 +719,10 @@ impl App {
             if let winc_config::Tab::File(path) = &tab {
                 if !remote && winc_backend::is_remote(path) {
                     continue;
+                }
+                if let Some((plugin, page)) = self.session_page(doc.id) {
+                    let tab = out.tabs.len();
+                    out.pages.push(winc_config::PageTab { tab, plugin, page });
                 }
                 // 未命名文档的语言记在备份中。
                 if let Some(language) = doc.chosen_language() {
@@ -697,6 +777,7 @@ impl App {
             slots,
             languages,
             encodings,
+            pages: page_tabs,
         } = self.session_tabs(true);
         let panes = self.session_panes(&slots);
 
@@ -716,24 +797,44 @@ impl App {
         }
         let sidebar_hidden = !self.panels.sidebar.visible;
         let outline_open = self.panels.outline.open;
+        let open_editors = self.panels.open_editors.visible;
         let outline_height = self.panels.outline.height;
         let locked = (self.editor.documents.iter()).filter(|doc| doc.is_locked());
         let readonly = locked.filter_map(|doc| doc.path.clone()).collect();
         let readonly_all = self.editor.all_locked();
         let pinned = (self.editor.documents.iter())
             .filter(|doc| doc.is_pinned())
-            .filter_map(|doc| doc.path.clone())
+            .filter_map(|doc| {
+                doc.path
+                    .as_deref()
+                    .or_else(|| self.plugin_page_file(doc.id))
+            })
+            .map(Path::to_path_buf)
             .collect();
-        let bookmarks = self
-            .editor
-            .all_bookmarks()
-            .into_iter()
-            .map(|(path, marks)| (path, marks.lines().to_vec()))
-            .collect();
+        let marks = self.editor.all_bookmarks();
+        let marked = |lines: fn(&winc_editor::Bookmarks) -> &[usize]| {
+            (marks.iter())
+                .filter(|(_, marks)| !lines(marks).is_empty())
+                .map(|(path, marks)| (path.clone(), lines(marks).to_vec()))
+                .collect()
+        };
+        let bookmarks = marked(winc_editor::Bookmarks::lines);
+        let breakpoints = marked(winc_editor::Bookmarks::breakpoints);
         let outline = self.outline_session(&folder);
         let folds = self.editor.all_folds().into_iter().collect();
         let earlier = self.state.session_for(&folder).and_then(|s| s.window);
         let window = self.window_frame_now().or(earlier);
+        let lsp_origins = self.lsp.session_origins(&self.editor);
+        let recent_files = if self.records_recent_files() {
+            self.history
+                .files
+                .iter()
+                .filter(|path| self.folder_root(path).is_some())
+                .cloned()
+                .collect()
+        } else {
+            Vec::new()
+        };
         self.update_state(move |state| {
             places::record(state, &places);
             state.remember_files(&files);
@@ -753,6 +854,7 @@ impl App {
                 tabs,
                 active,
                 bookmarks,
+                breakpoints,
                 outline,
                 folds,
                 terminal,
@@ -769,11 +871,15 @@ impl App {
                 readonly_all,
                 sidebar_hidden,
                 outline_open,
+                open_editors,
                 outline_height,
                 window,
                 panes,
                 repositories,
                 aux,
+                page_tabs,
+                lsp_origins,
+                recent_files,
             });
         });
     }
@@ -865,15 +971,14 @@ impl App {
     }
 
     /// 在后台重新读出状态文件：其他 winc 进程可能修改了最近列表。读不出来时保留内存中的状态。
-    pub(in crate::app) fn reload_state(&mut self) {
+    pub(crate) fn reload_state(&mut self) {
         let Some(path) = self.store.state_path.clone() else {
             return;
         };
         let ticket = self.link.shared.lsp_policy.ticket();
         let Some(proxy) = self.link.proxy.clone() else {
             if let Ok(Some(state)) = State::read(&path) {
-                self.observe_lsp_state(ticket, &state.lsp);
-                self.state = state;
+                self.state_stored(self.store.state_requests, state, Some(ticket));
             }
             return;
         };
@@ -886,6 +991,12 @@ impl App {
                 Some(ticket),
             ));
         });
+    }
+
+    /// 同步另一窗口的插件授权与视图开关，并作废先于本次同步发出的旧回读请求。
+    pub(crate) fn adopt_plugin_approvals(&mut self, source: &State) {
+        self.store.state_requests += 1;
+        self.state.adopt_plugin_approvals(source);
     }
 
     /// 后台读写完了状态文件：内存中的状态换成文件里的，其中有其他 winc 进程写入的内容。
@@ -1001,8 +1112,8 @@ impl App {
         match action {
             StartAction::Settings => self.open_settings(),
             StartAction::NewFile => self.new_file(),
-            StartAction::Open => self.pick(Pick::Open),
-            StartAction::OpenFolder => self.pick(Pick::OpenFolder),
+            StartAction::Open => self.choose_remote_or_pick(Pick::Open),
+            StartAction::OpenFolder => self.choose_folder_to_open(),
             StartAction::CloneRepository => self.open_clone_dialog(),
             StartAction::Remote => self.open_remote_picker(),
             StartAction::Language | StartAction::Theme => {
@@ -1027,13 +1138,14 @@ impl App {
                 self.run_action(action);
             }
             StartAction::Module(module) => {
-                use crate::keymap::Module;
+                use winc_keymap::Module;
                 self.settings_toggle(match module {
                     Module::Git => Setting::GitModule,
                     Module::Terminal => Setting::TerminalModule,
                     Module::Remote => Setting::RemoteModule,
                     Module::Lsp => Setting::LspModule,
                     Module::Plugins => Setting::PluginsModule,
+                    Module::Debug => Setting::DebugModule,
                 });
             }
             StartAction::Recent(index) => {
@@ -1086,8 +1198,29 @@ pub(in crate::app) type PreparedTabs = Arc<Mutex<Vec<(PathBuf, Option<Session>, 
 struct SessionTabs {
     tabs: Vec<winc_config::Tab>,
     active: Option<usize>,
-    /// 各文档对应 `tabs` 中的位置。
+    /// 各个文档对应 `tabs` 中的位置。
     slots: Vec<(DocumentId, usize)>,
     languages: Vec<(PathBuf, String)>,
     encodings: Vec<(PathBuf, String)>,
+    pages: Vec<winc_config::PageTab>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn adopt_plugin_approvals_copies_file_pages_off_and_ignores_stale_reload() {
+        let mut app = App::for_test(winc_editor::Editor::default(), Config::default());
+        let stale = app.state.clone();
+        let stale_req = app.store.state_requests;
+
+        let mut source = app.state.clone();
+        source.set_file_page_on("acme.csv", "grid", false);
+        app.adopt_plugin_approvals(&source);
+        assert!(!app.state.file_page_on("acme.csv", "grid"));
+
+        app.state_stored(stale_req, stale, None);
+        assert!(!app.state.file_page_on("acme.csv", "grid"));
+    }
 }

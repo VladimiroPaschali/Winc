@@ -98,7 +98,8 @@ struct CatalogEntry {
 #[derive(Debug, Default)]
 pub(super) struct CatalogSnippets {
     entries: Vec<CatalogEntry>,
-    pub(super) inline: BTreeMap<usize, SnippetBody>,
+    /// 按快捷键条目和步骤的下标保存正文，独立片段的步骤下标为零。
+    pub(super) inline: BTreeMap<(usize, usize), SnippetBody>,
 }
 
 impl CatalogSnippets {
@@ -160,16 +161,25 @@ impl CatalogSnippets {
             }
         }
         for (index, binding) in plugin.keybindings.iter().enumerate() {
-            let KeybindingTarget::InlineSnippet(body) = &binding.target else {
-                continue;
+            let steps = match &binding.target {
+                KeybindingTarget::Steps(steps) => steps.as_slice(),
+                target => std::slice::from_ref(target),
             };
-            if let Some(body) = Snippet::parse_checked(body) {
-                out.inline.insert(index, SnippetBody(Arc::new(body)));
-            } else {
-                plugin.problems.push(t!(
-                    "settings-plugin-invalid-inline-snippet",
-                    key = binding.key.as_str()
-                ));
+            for (i, step) in steps.iter().enumerate() {
+                let KeybindingTarget::InlineSnippet(body) = step else {
+                    continue;
+                };
+                if let Some(body) = Snippet::parse_checked(body) {
+                    out.inline.insert((index, i), SnippetBody(Arc::new(body)));
+                } else {
+                    let mut key = binding.key.clone();
+                    if matches!(binding.target, KeybindingTarget::Steps(_)) {
+                        key.push_str(&format!(" steps[{}]", i + 1));
+                    }
+                    plugin
+                        .problems
+                        .push(t!("settings-plugin-invalid-inline-snippet", key = key));
+                }
             }
         }
         out
@@ -469,14 +479,17 @@ impl SnippetIndex {
     ) {
         let mut seen = BTreeSet::new();
         let mut unknown = BTreeSet::new();
+        let mut localized_cache = std::collections::HashMap::new();
         for entry in &catalog.entries {
             let key_ptr = Arc::as_ptr(&entry.snippet);
             let snippet = if entry.snippet.plugin == *source {
                 Arc::clone(&entry.snippet)
             } else {
-                let mut localized = (*entry.snippet).clone();
-                localized.plugin = Arc::clone(source);
-                Arc::new(localized)
+                Arc::clone(localized_cache.entry(key_ptr).or_insert_with(|| {
+                    let mut localized = (*entry.snippet).clone();
+                    localized.plugin = Arc::clone(source);
+                    Arc::new(localized)
+                }))
             };
             let language = if entry.language.as_ref() == "*" {
                 "*"

@@ -70,6 +70,10 @@ pub struct AuxSearch {
     pub query: String,
     /// 文件筛选的文字。
     pub mask: String,
+    /// 不搜索的文件的文字。
+    pub exclude: String,
+    /// 是否也搜索被忽略的文件。
+    pub include_ignored: bool,
     /// 是否按文件筛选。
     pub mask_on: bool,
     /// 是否只在 `dir` 中搜索。
@@ -113,6 +117,8 @@ pub(super) fn aux_json(aux: &AuxSession) -> Json {
         let mut search = vec![
             ("query", Json::String(s.query.clone())),
             ("mask", Json::String(s.mask.clone())),
+            ("exclude", Json::String(s.exclude.clone())),
+            ("ignored", Json::Bool(s.include_ignored)),
             ("maskOn", Json::Bool(s.mask_on)),
             ("inDir", Json::Bool(s.in_dir)),
             ("case", Json::Bool(s.case_sensitive)),
@@ -161,6 +167,8 @@ pub(super) fn read_aux(s: &BTreeMap<String, Json>) -> Option<AuxSession> {
         AuxSearch {
             query: text("query"),
             mask: text("mask"),
+            exclude: text("exclude"),
+            include_ignored: flag(s, "ignored"),
             mask_on: flag(s, "maskOn"),
             in_dir: flag(s, "inDir"),
             dir: s.get("dir").and_then(Json::as_str).map(PathBuf::from),

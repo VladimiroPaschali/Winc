@@ -607,7 +607,7 @@ impl App {
             return false;
         }
         let Some(spot) = spot else { return false };
-        self.open_path(&spot.path);
+        self.open_text_path(&spot.path);
         self.jump_to(spot.line, spot.col, 0);
         if self.editor.active().is_none() {
             self.set_focus(Focus::Terminal);

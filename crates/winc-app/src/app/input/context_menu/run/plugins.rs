@@ -1,7 +1,8 @@
 //! 执行插件设置页菜单中的命令。
 
 use super::*;
-use crate::layout::{MarketDetailTab, PluginDoc};
+use crate::app::plugins::code::CodeProcessAction;
+use winc_layout::{MarketDetailTab, PluginDoc};
 
 impl App {
     pub(super) fn run_install_plugin_command(&mut self, command: MenuCommand) {
@@ -10,7 +11,8 @@ impl App {
             MenuCommand::PickPluginArchive => self.pick(Pick::PluginArchive),
             MenuCommand::InstallPluginGit => self.open_plugin_git_dialog(),
             MenuCommand::PickDevelopmentPluginFolder => self.pick(Pick::DevelopmentPluginFolder),
-            MenuCommand::NewPlugin => self.open_new_plugin_dialog(),
+            MenuCommand::NewPlugin => self.open_new_plugin_dialog(false),
+            MenuCommand::NewCodePlugin => self.open_new_plugin_dialog(true),
             MenuCommand::OpenPluginsFolder => self.open_plugins_folder(),
             _ => {}
         }
@@ -23,6 +25,17 @@ impl App {
             MenuCommand::ViewPluginOverview => self.open_plugin_doc(&path, PluginDoc::Overview),
             MenuCommand::ViewPluginReadme => self.open_plugin_doc(&path, PluginDoc::Readme),
             MenuCommand::ViewPluginChangelog => self.open_plugin_doc(&path, PluginDoc::Changelog),
+            MenuCommand::RestartPluginProcess | MenuCommand::ShowPluginProcessLog => {
+                let Some(plugin) = self.code_plugin_at(&path) else {
+                    return;
+                };
+                let action = if command == MenuCommand::RestartPluginProcess {
+                    CodeProcessAction::Restart
+                } else {
+                    CodeProcessAction::ShowLog
+                };
+                self.run_code_process_action(&plugin, action);
+            }
             MenuCommand::RemovePlugin => self.ask_remove_plugin(&path),
             MenuCommand::PluginGrant(index, grant) => {
                 self.change_plugin_permission(&path, index, grant)

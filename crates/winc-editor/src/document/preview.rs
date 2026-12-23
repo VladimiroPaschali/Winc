@@ -93,6 +93,7 @@ impl Document {
         let Some(kind) = self.preview_kind() else {
             return false;
         };
+        self.plugin_changed();
         if self.previewing() {
             self.picture = None;
             self.rendered = false;
@@ -136,7 +137,7 @@ impl Document {
 
     /// 释放已经解码好的图，返回是否释放了；再次显示时重新解码（[`PictureState::Loading`]）。
     ///
-    /// 用于不在屏幕上的标签：解码后的图片最多约 26 MB（2560 × 2560 RGBA）。
+    /// 用于不在屏幕上的标签：解码后的图片最多约 64 MB（长截图）。
     pub fn release_picture(&mut self) -> bool {
         if !matches!(self.picture, Some(PictureState::Ready(_))) {
             return false;

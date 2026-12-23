@@ -46,6 +46,14 @@ impl App {
         }
     }
 
+    /// 选择要打开的文件或项目：当前文档或打开着的目录在远端时在同一主机上用内置面板浏览，否则用系统面板。
+    pub(in crate::app) fn choose_remote_or_pick(&mut self, kind: Pick) {
+        match self.remote_file_dir() {
+            Some((target, dir)) => self.browse_remote_to_pick(target, dir, kind),
+            None => self.pick(kind),
+        }
+    }
+
     /// 选择要打开的目录：打开着远端目录时在同一主机上从它的上级开始浏览，选定后按现有的规则
     /// 在本窗口或新窗口打开；否则用系统面板。
     pub(in crate::app) fn choose_folder_to_open(&mut self) {
@@ -55,13 +63,22 @@ impl App {
         }
     }
 
+    /// 当前活动文档或打开着的目录在远端时，返回其主机和起始浏览目录（活动文档的父目录或工作区根目录）。
+    fn remote_file_dir(&self) -> Option<(winc_backend::Target, String)> {
+        if let Some(path) = self.editor.active().and_then(|doc| doc.path.as_deref())
+            && let Some(parent) = remote_parent(path)
+        {
+            return Some(parent);
+        }
+        let at = winc_backend::locate(self.editor.root()?)?;
+        let dir = String::from_utf8_lossy(&at.path).into_owned();
+        let dir = if dir.is_empty() { "/".to_owned() } else { dir };
+        Some((at.target, dir))
+    }
+
     /// 打开着的目录在远端时，返回其主机和上级目录（远端的路径）。
     fn remote_root_parent(&self) -> Option<(winc_backend::Target, String)> {
-        let at = winc_backend::locate(self.editor.root()?)?;
-        let path = String::from_utf8_lossy(&at.path).into_owned();
-        let parent = path.rsplit_once('/').map_or("/", |(up, _)| up);
-        let dir = if parent.is_empty() { "/" } else { parent };
-        Some((at.target, dir.to_owned()))
+        remote_parent(self.editor.root()?)
     }
 
     /// 把目录 `path` 加为附加的目录；不能添加时说明原因。
@@ -108,6 +125,20 @@ impl App {
         self.folders_changed();
     }
 
+    /// 调整附加目录的显示顺序，写回项目文件并保存工作区与会话状态，不触发磁盘移动或全量重建索引。
+    pub(in crate::app) fn reorder_extra_folder(&mut self, from: usize, to: usize) {
+        let moved =
+            (self.editor.workspace.as_mut()).is_some_and(|ws| ws.reorder_extra_folder(from, to));
+        if !moved {
+            return;
+        }
+        self.write_back_project();
+        self.remember_workspace();
+        self.remember_session();
+        self.relayout();
+        self.request_redraw();
+    }
+
     /// 返回 `path` 所在的目录（打开的目录或附加的目录）；不在其中时返回打开的目录。
     ///
     /// 新建、改名、移动以它为界，不越出所在的目录。
@@ -129,7 +160,7 @@ impl App {
         let mut name = crate::app::TextField::default();
         name.set_text(self.state.recent_alias(&folder).unwrap_or_default());
         let kind = crate::app::git::form::FormKind::RenameGroup(folder);
-        self.show_form_dialog(kind, name, crate::layout::DialogPart::Branch);
+        self.show_form_dialog(kind, name, winc_layout::DialogPart::Branch);
     }
 
     /// 更新指定目录的显示名称。
@@ -208,6 +239,7 @@ impl App {
         self.git_scan_repositories();
         self.index_folder();
         self.remember_session();
+        self.refresh_project_icon();
         self.update_window_title();
         self.relayout();
         self.request_redraw();
@@ -393,6 +425,10 @@ impl App {
             group.push(MenuEntry::Item(save, true));
         }
         if workspace.is_some() {
+            group.push(MenuEntry::Item(MenuCommand::ChangeProjectIcon, true));
+            if self.project_icon().is_some() {
+                group.push(MenuEntry::Item(MenuCommand::ResetProjectIcon, true));
+            }
             group.push(MenuEntry::Item(MenuCommand::RenameGroup, true));
             group.push(MenuEntry::Separator);
         }
@@ -596,4 +632,13 @@ impl App {
         self.save_config();
         self.request_redraw();
     }
+}
+
+/// 路径 `path` 在远端时，返回其主机和上级目录（远端路径）。
+fn remote_parent(path: &Path) -> Option<(winc_backend::Target, String)> {
+    let at = winc_backend::locate(path)?;
+    let full = String::from_utf8_lossy(&at.path);
+    let parent = full.rsplit_once('/').map_or("/", |(up, _)| up);
+    let dir = if parent.is_empty() { "/" } else { parent };
+    Some((at.target, dir.to_owned()))
 }

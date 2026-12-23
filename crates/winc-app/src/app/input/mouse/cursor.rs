@@ -3,7 +3,7 @@
 use super::target::Target;
 use super::*;
 use crate::app::workspace::search_dialog::DialogPart;
-use crate::layout::PanelButton;
+use winc_layout::PanelButton;
 
 impl App {
     /// 根据鼠标位置和拖动状态更新鼠标指针的样式；鼠标在其他窗格上时按那个窗格判断。
@@ -18,6 +18,12 @@ impl App {
             self.set_cursor_icon(CursorIcon::Default);
             return;
         }
+        if matches!(self.pointer.drag, Drag::PageText { .. })
+            || matches!(self.pointer.drag, Drag::Field) && self.focus == Focus::PageField
+        {
+            self.set_cursor_icon(CursorIcon::Text);
+            return;
+        }
         if matches!(self.pointer.drag, Drag::DiffSplit { .. }) {
             self.set_cursor_icon(CursorIcon::ColResize);
             return;
@@ -30,6 +36,15 @@ impl App {
             } else {
                 CursorIcon::Default
             });
+            return;
+        }
+        if self.overlays.project_icon_dialog.is_some() {
+            let icon = if self.project_icon_dialog_hover(x, y) {
+                CursorIcon::Pointer
+            } else {
+                CursorIcon::Default
+            };
+            self.set_cursor_icon(icon);
             return;
         }
         if let Some(picker) = &self.overlays.color_picker
@@ -140,7 +155,7 @@ impl App {
                 DialogPart::Edge(_, 0) => CursorIcon::EwResize,
                 DialogPart::Edge(h, v) if h == v => CursorIcon::NwseResize,
                 DialogPart::Edge(..) => CursorIcon::NeswResize,
-                DialogPart::Query => CursorIcon::Text,
+                DialogPart::Query | DialogPart::Mask | DialogPart::Exclude => CursorIcon::Text,
                 _ => CursorIcon::Default,
             };
             self.set_cursor_icon(icon);
@@ -150,12 +165,17 @@ impl App {
         // 源代码、差异、Markdown 预览和日志详情仅在最上层的目标为文字时显示文本光标；拖选差异、
         // 预览和日志详情期间保持显示。
         let target = self.target_at(x, y);
-        let in_text = (self.active_shows_text() && self.layout.text.contains(x, y)
+        let in_text = ((self.active_shows_text() && self.layout.text.contains(x, y)
             || self.over_diff_text(x, y))
             && x < self.layout.editor.right() - SCROLLBAR_HIT
+            || self.over_merge_side_text(x, y))
             && matches!(target, Target::Editor | Target::InlineBlame(_));
         // 日志详情中可选择的文字上（不含可点击的提交号和文件）显示文本光标。
         let in_field = self.field_at(x, y).is_some()
+            || matches!(target, Target::PluginPage(at) if self.page_hit_is_field(at))
+            || (self.plugins.is_some()
+                && matches!(target, Target::None | Target::Editor | Target::Tree(_))
+                && self.page_text_hovered())
             || matches!(
                 self.pointer.drag,
                 Drag::LogText
@@ -163,6 +183,7 @@ impl App {
                     | Drag::PdfText
                     | Drag::DiffSelect { .. }
                     | Drag::DiffSelectRead { .. }
+                    | Drag::MergeSelectSide { .. }
                     | Drag::DiffColumns { .. }
             )
             || matches!(target, Target::MarkdownText(None))
@@ -187,7 +208,9 @@ impl App {
                 CursorIcon::Default
             }
         } else if let Some(drag) = self.commit_dragging() {
-            if drag.target.is_none() && self.commit_parts().list.contains(x, y) {
+            if self.terminal_drop_group(x, y).is_some() {
+                CursorIcon::Copy
+            } else if drag.target.is_none() && self.commit_parts().list.contains(x, y) {
                 CursorIcon::NotAllowed
             } else {
                 CursorIcon::Default
@@ -213,11 +236,26 @@ impl App {
             }
         } else if self.active_terminal_list_edge().is_some() {
             CursorIcon::ColResize
-        } else if self.active_terminal_split().is_some() {
-            if self.terminal_group_right() {
+        } else if let Some(index) = self.active_terminal_split() {
+            if self
+                .terminal_pane_dividers()
+                .get(index)
+                .is_some_and(|d| d.column)
+            {
                 CursorIcon::RowResize
             } else {
                 CursorIcon::ColResize
+            }
+        } else if matches!(self.pointer.drag, Drag::DebugSplitter(_))
+            || matches!(
+                self.pointer.hover,
+                Hover::Debug(crate::app::debug::DebugHit::Splitter(_))
+            )
+        {
+            if self.debug_parts().wide {
+                CursorIcon::ColResize
+            } else {
+                CursorIcon::RowResize
             }
         } else if matches!(self.pointer.drag, Drag::GitPanelDivider { .. })
             || self.pointer.hover == Hover::GitPanel(crate::app::git::panel::PanelHit::Divider)
@@ -231,6 +269,10 @@ impl App {
             } else {
                 CursorIcon::RowResize
             }
+        } else if matches!(self.pointer.drag, Drag::PluginPanelDivider { .. })
+            || self.pointer.hover == Hover::PluginPanelDivider
+        {
+            CursorIcon::ColResize
         } else if self.split_divider_active() {
             if self.split_position().vertical() {
                 CursorIcon::RowResize
@@ -277,6 +319,7 @@ impl App {
             || matches!(target, Target::InlineBlame(_)) && self.command_held()
             || self.terminal.link.is_some()
             || self.pointer.link.is_some()
+            || self.page_link_hovered()
             || matches!(target, Target::Panel(Hover::Panel(PanelButton::OpenFolder)))
         {
             // 提交图中的线可点击（沿线跳转）；终端中命令块的色带和吸顶的命令行同样可点击。

@@ -14,8 +14,8 @@ use crate::app::git::form::{FormDialog, FormKind, FormPlan};
 use crate::app::git::question::{QuestionInput, QuestionValue, QuestionView};
 use crate::app::input::context_menu::{MenuButton, MenuCommand, MenuEntry, MenuTarget};
 use crate::app::status::breadcrumb::MENU_TITLE_INSET;
-use crate::app::{App, NoticeKind, StatusItem, TextField};
-use crate::layout::DialogPart;
+use crate::app::{App, BarButtonId, NoticeKind, TextField};
+use winc_layout::DialogPart;
 
 /// 转发对话框「正在转发」时 `FormDialog::running` 的取值：它不是 Git 操作的编号，只表示按钮
 /// 暂不可用。
@@ -189,7 +189,7 @@ impl App {
                 } else {
                     let message = t!(
                         "terminal-port-forward-failed",
-                        host = target.as_str(),
+                        host = target.display_name(),
                         remote = remote,
                         error = error
                     );
@@ -236,8 +236,8 @@ impl App {
         let Some(target) = self.port_host() else {
             return self.open_remote_picker();
         };
-        let item = StatusItem::Remote;
-        let Some(&(rect, _)) = self.hits.status.iter().find(|&&(_, i)| i == item) else {
+        let button = BarButtonId::Builtin(winc_keymap::Action::RemoteConnect);
+        let Some(rect) = self.bar_button_rect(button) else {
             return;
         };
         let forwards = remote::port_forwards(&target);
@@ -247,7 +247,7 @@ impl App {
             .collect();
         let at = (rect.x - MENU_TITLE_INSET, rect.y);
         self.open_button_menu(
-            MenuButton::Status(item),
+            MenuButton::Bar(button),
             MenuTarget::Ports(target, forwards, pending),
             at,
         );
@@ -369,7 +369,7 @@ impl App {
                 self.flash(t!(
                     "workspace-port-forgotten",
                     remote = remote,
-                    host = target.as_str()
+                    host = target.display_name()
                 ));
             }
             _ => {}

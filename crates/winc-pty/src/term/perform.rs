@@ -714,6 +714,12 @@ impl Emulator {
                     }
                 }
                 39 => pen.fg = Color::Default,
+                // Windows PowerShell 5.1 自带的 PSReadLine 在每个着色的词之后输出 `ESC[37m` 和
+                // `ESC[40m`，用传统控制台的灰字黑底表示恢复默认颜色。按字面处理时，浅色主题中会
+                // 出现黑块。
+                40 if cfg!(windows) && params.len() == 1 && pen.fg == Color::Indexed(7) => {
+                    (pen.fg, pen.bg) = (Color::Default, Color::Default);
+                }
                 n @ 40..=47 => pen.bg = Color::Indexed((n - 40) as u8),
                 48 => {
                     if let Some(color) = extended_color(param, &mut iter) {

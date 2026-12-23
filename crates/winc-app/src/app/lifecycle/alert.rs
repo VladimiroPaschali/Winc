@@ -204,14 +204,14 @@ impl App {
     ) {
         // 按最小窗口也能容纳的行数预留按钮位置，长路径折行后仍能关闭提示框。
         let font = cpui_render::Font::ui(self.fonts.ui_small);
-        let width = (self.layout.window.w - 2.0 * crate::theme::SETTINGS_MARGIN)
-            .min(crate::theme::DIALOG_W)
-            - 2.0 * crate::theme::SETTINGS_PAD;
+        let width = (self.layout.window.w - 2.0 * winc_theme::SETTINGS_MARGIN)
+            .min(winc_theme::DIALOG_W)
+            - 2.0 * winc_theme::SETTINGS_PAD;
         let mut rows: Vec<_> = lines
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .flat_map(|line| {
-                crate::layout::wrap_text(line, width, |s| self.frame.fonts.measure(font, s))
+                winc_layout::wrap_text(line, width, |s| self.frame.fonts.measure(font, s))
             })
             .take(9)
             .collect();
@@ -390,6 +390,7 @@ impl App {
         if let Some(event) = event {
             self.handle_event(event);
         }
+        self.resume_page_close();
         self.update_ime_area();
     }
 

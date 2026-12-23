@@ -309,8 +309,9 @@ impl App {
     fn commit_section_opened(&mut self, title: &str, view: Result<DiffView, String>) {
         match view {
             Ok(view) => {
-                self.editor.show_diff_in(None, title, view, None);
+                let index = self.editor.show_diff_in(None, title, view, None);
                 self.relayout();
+                self.show_first_hunk(index);
                 self.request_redraw();
             }
             Err(e) => self.flash(e),

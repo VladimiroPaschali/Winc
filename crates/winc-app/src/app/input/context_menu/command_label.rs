@@ -7,7 +7,10 @@ use super::*;
 /// 返回菜单项的标题；带数据的项（最近的目录、工作树）由调用方给出标题，这里返回空串。
 pub(super) fn command_label(command: MenuCommand) -> &'static str {
     match command {
-        MenuCommand::PluginContribution(_) | MenuCommand::PluginButton(_) => "",
+        MenuCommand::PluginContribution(_)
+        | MenuCommand::PageOption(_)
+        | MenuCommand::PluginButton(_)
+        | MenuCommand::OpenWith(_) => "",
         MenuCommand::CustomizeSnippet(false) => t!("menu-customize-snippet"),
         MenuCommand::CustomizeSnippet(true) => t!("menu-customize-snippet-project"),
         MenuCommand::GitAction(action) => {
@@ -29,6 +32,8 @@ pub(super) fn command_label(command: MenuCommand) -> &'static str {
         MenuCommand::SaveProjectAs => t!("cmd-save-project-as"),
         MenuCommand::OpenProject => t!("cmd-open-project"),
         MenuCommand::SaveProject => t!("menu-save-project"),
+        MenuCommand::ChangeProjectIcon => t!("cmd-change-project-icon"),
+        MenuCommand::ResetProjectIcon => t!("cmd-reset-project-icon"),
         MenuCommand::OpenGroup(_) => t!("menu-open-group"),
         MenuCommand::GroupFolder(..) => "",
         MenuCommand::OpenWithDefaultApp => t!("common-open-with-default-app"),
@@ -56,6 +61,7 @@ pub(super) fn command_label(command: MenuCommand) -> &'static str {
         MenuCommand::MoveToSplitRight => t!("cmd-move-to-split-right"),
         MenuCommand::MoveToSplitDown => t!("cmd-move-to-split-down"),
         MenuCommand::MoveToNewWindow => t!("cmd-move-to-new-window"),
+        MenuCommand::MoveToOtherWindow => t!("cmd-move-to-other-window"),
         MenuCommand::CloseRight => t!("menu-close-tabs-right"),
         MenuCommand::CloseLeft => t!("menu-close-tabs-left"),
         MenuCommand::OpenFiles => t!("cmd-open-selected"),
@@ -81,16 +87,19 @@ pub(super) fn command_label(command: MenuCommand) -> &'static str {
         MenuCommand::InstallPluginGit => t!("settings-plugin-install-git"),
         MenuCommand::PickDevelopmentPluginFolder => t!("settings-plugin-install-development"),
         MenuCommand::NewPlugin => t!("settings-plugin-new"),
+        MenuCommand::NewCodePlugin => t!("settings-plugin-new-code"),
         MenuCommand::OpenPluginsFolder => t!("settings-plugins-open-folder"),
         MenuCommand::InstallCommunityPlugin => t!("settings-plugin-community-install"),
         MenuCommand::OpenCommunityPluginUrl => t!("settings-plugin-community-open-url"),
         MenuCommand::ViewCommunityReadme => t!("settings-plugin-community-readme"),
         MenuCommand::ViewCommunityOverview => t!("settings-plugin-community-overview"),
         MenuCommand::UpdatePluginFromGit => t!("settings-plugin-update-git"),
-        MenuCommand::ViewPluginOverview => crate::layout::PluginDoc::Overview.label(),
-        MenuCommand::ViewPluginReadme => crate::layout::PluginDoc::Readme.label(),
-        MenuCommand::ViewPluginChangelog => crate::layout::PluginDoc::Changelog.label(),
+        MenuCommand::ViewPluginOverview => winc_layout::PluginDoc::Overview.label(),
+        MenuCommand::ViewPluginReadme => winc_layout::PluginDoc::Readme.label(),
+        MenuCommand::ViewPluginChangelog => winc_layout::PluginDoc::Changelog.label(),
         MenuCommand::OpenPluginFolder => t!("settings-plugin-open-folder"),
+        MenuCommand::RestartPluginProcess => t!("settings-plugin-restart-process"),
+        MenuCommand::ShowPluginProcessLog => t!("settings-plugin-show-log"),
         MenuCommand::RemovePlugin => t!("settings-plugin-remove"),
         MenuCommand::ImportThemeFile => t!("theme-import-file"),
         MenuCommand::ImportTheme(_) => "",
@@ -103,7 +112,7 @@ pub(super) fn command_label(command: MenuCommand) -> &'static str {
         MenuCommand::LspStop => t!("cmd-lsp-stop"),
         MenuCommand::LspRestart => t!("cmd-lsp-restart"),
         MenuCommand::LspLog => t!("lsp-log"),
-        MenuCommand::LspLogOf(_) => "",
+        MenuCommand::LspInfo(_) | MenuCommand::LspLogOf(_) => "",
         MenuCommand::LspProblems => t!("lsp-problems"),
         MenuCommand::LspRevoke => t!("lsp-revoke"),
         MenuCommand::LspSilence => t!("lsp-silence"),
@@ -124,6 +133,7 @@ pub(super) fn command_label(command: MenuCommand) -> &'static str {
         | MenuCommand::CompareWithTab(_)
         | MenuCommand::LatexProblem(_)
         | MenuCommand::RunSelect(_)
+        | MenuCommand::DebugSelect(_)
         | MenuCommand::NewTerminalShell(_)
         | MenuCommand::NewEditorTerminalShell(_)
         | MenuCommand::OpenRecentFile(_)
@@ -139,10 +149,10 @@ pub(super) fn command_label(command: MenuCommand) -> &'static str {
         MenuCommand::ProxyMode(ProxyMode::Environment) => t!("settings-proxy-environment"),
         MenuCommand::ProxyMode(ProxyMode::Custom) => t!("settings-proxy-custom"),
         MenuCommand::SplitPreviewPosition(position) => {
-            crate::layout::split_preview_position_label(position)
+            winc_layout::split_preview_position_label(position)
         }
-        MenuCommand::OutlinePosition(position) => crate::layout::outline_position_label(position),
-        MenuCommand::MoveOutline(position) => crate::layout::outline_move_label(position),
+        MenuCommand::OutlinePosition(position) => winc_layout::outline_position_label(position),
+        MenuCommand::MoveOutline(position) => winc_layout::outline_move_label(position),
         MenuCommand::MoveAuxTabs(true) => t!("workspace-aux-move-right"),
         MenuCommand::MoveAuxTabs(false) => t!("workspace-aux-move-bottom"),
         MenuCommand::TerminalPosition(false) => t!("settings-terminal-position-bottom"),
@@ -151,13 +161,13 @@ pub(super) fn command_label(command: MenuCommand) -> &'static str {
         MenuCommand::TerminalTabPosition(true) => t!("settings-terminal-tab-position-right"),
         MenuCommand::OptionAsMeta(i) => winc_config::OptionAsMeta::ALL
             .get(i)
-            .map_or("", |&choice| crate::layout::option_as_meta_label(choice)),
+            .map_or("", |&choice| winc_layout::option_as_meta_label(choice)),
         MenuCommand::RightClick(i) => winc_config::TerminalRightClick::ALL
             .get(i)
-            .map_or("", |&choice| crate::layout::right_click_label(choice)),
+            .map_or("", |&choice| winc_layout::right_click_label(choice)),
         MenuCommand::TerminalTheme(i) => winc_config::ThemeChoice::ALL
             .get(i)
-            .map_or("", |&choice| crate::layout::terminal_theme_label(choice)),
+            .map_or("", |&choice| winc_layout::terminal_theme_label(choice)),
         MenuCommand::OutlineItem(_) | MenuCommand::OutlineEmpty => "",
         MenuCommand::NewWorktree => t!("menu-new-worktree"),
         MenuCommand::LocationThisWindow => t!("git-location-this-window"),
@@ -180,7 +190,10 @@ pub(super) fn command_label(command: MenuCommand) -> &'static str {
         MenuCommand::GitContinue => t!("menu-git-continue"),
         MenuCommand::GitSkip => t!("menu-git-skip"),
         MenuCommand::GitShowDiff => t!("menu-git-show-diff"),
+        MenuCommand::BlameShowCommit => t!("git-blame-open-commit"),
         MenuCommand::GitOpenFile => t!("menu-git-open-file"),
+        MenuCommand::GitAddFile => t!("menu-git-add"),
+        MenuCommand::GitCommitFile => t!("menu-git-commit-file"),
         MenuCommand::GitRollbackFile => t!("menu-git-roll-back"),
         MenuCommand::GitStashFiles => t!("menu-git-stash-files"),
         MenuCommand::CommitChangelistNew => t!("git-changelist-new"),
@@ -228,6 +241,7 @@ pub(super) fn command_label(command: MenuCommand) -> &'static str {
         MenuCommand::LogOpenInBrowser => t!("git-open-in-browser"),
         MenuCommand::LogCopyWebLink => t!("git-copy-web-link"),
         MenuCommand::LogCompareWithLocal => t!("menu-log-compare-with-local"),
+        MenuCommand::LogRestoreFile => t!("menu-log-restore-file"),
         MenuCommand::ToggleBlame => t!("menu-git-blame"),
         MenuCommand::MergeBlame(_) => t!("menu-git-blame"),
         MenuCommand::GitStash => t!("menu-git-stash"),
@@ -262,6 +276,8 @@ pub(super) fn command_label(command: MenuCommand) -> &'static str {
         MenuCommand::CommitNoVerify => t!("menu-commit-no-verify"),
         MenuCommand::TreeRefresh => t!("workspace-tree-tool-refresh"),
         MenuCommand::TreeCollapseAll => t!("menu-tree-collapse-all"),
+        MenuCommand::ToggleOpenEditors => t!("workspace-open-editors"),
+        MenuCommand::ToggleOutlineSection => t!("workspace-outline-title"),
         MenuCommand::TreeLocate => t!("menu-tree-locate"),
         MenuCommand::TreeFilter => t!("menu-tree-filter"),
         MenuCommand::SelectAll => t!("cmd-select-all"),
@@ -277,7 +293,9 @@ pub(super) fn command_label(command: MenuCommand) -> &'static str {
         MenuCommand::EmptySearchHistory => t!("workspace-find-history-empty"),
         MenuCommand::NewEditorTerminal => t!("cmd-new-terminal"),
         MenuCommand::NewSshTerminal => t!("cmd-new-ssh-terminal"),
-        MenuCommand::SplitTerminal => t!("cmd-split-terminal"),
+        MenuCommand::SplitTerminal(None) => t!("cmd-split-terminal"),
+        MenuCommand::SplitTerminal(Some(Axis::Row)) => t!("cmd-split-terminal-right"),
+        MenuCommand::SplitTerminal(Some(Axis::Column)) => t!("cmd-split-terminal-down"),
         MenuCommand::MoveTerminalRight => t!("menu-terminal-move-right"),
         MenuCommand::MoveTerminalDown => t!("menu-terminal-move-down"),
         MenuCommand::MoveTerminalToDock(true) => t!("menu-terminal-move-to-right-panel"),
@@ -310,15 +328,10 @@ pub(super) fn command_label(command: MenuCommand) -> &'static str {
         },
         MenuCommand::GitStashOp(op, _) => op.label(),
         MenuCommand::GitDropAllStashes => t!("git-stash-drop-all"),
-        MenuCommand::LogAuthor(0) => t!("menu-log-all-authors"),
         MenuCommand::LogSince(0) => t!("menu-log-all-dates"),
-        MenuCommand::LogPath(0) => t!("menu-log-all-paths"),
-        MenuCommand::LogPathOther => t!("menu-log-other-path"),
-        MenuCommand::LogAuthorMe => t!("menu-log-author-me"),
         MenuCommand::LogColumn(column) => column.label(),
         MenuCommand::LogFirstParent => t!("git-log-first-parent"),
-        MenuCommand::LogRepo(_) | MenuCommand::LogSince(_) | MenuCommand::LogPath(_) => "",
-        MenuCommand::LogAuthor(_) | MenuCommand::FormRemote(_) => "",
+        MenuCommand::LogSince(_) | MenuCommand::FormRemote(_) => "",
         MenuCommand::GitAbort => t!("git-operation-abort"),
         MenuCommand::GitBranch(op, _) => op.label(),
         MenuCommand::Language(i) | MenuCommand::SkipOnSave(i) => {
@@ -326,53 +339,54 @@ pub(super) fn command_label(command: MenuCommand) -> &'static str {
         }
         MenuCommand::BracketGuides(_, i) => winc_config::BracketGuides::ALL
             .get(i)
-            .map_or("", |&choice| crate::layout::bracket_guides_label(choice)),
+            .map_or("", |&choice| winc_layout::bracket_guides_label(choice)),
         MenuCommand::Whitespace(i) => winc_config::RenderWhitespace::ALL
             .get(i)
-            .map_or("", |&choice| crate::layout::whitespace_label(choice)),
+            .map_or("", |&choice| winc_layout::whitespace_label(choice)),
         MenuCommand::VimClipboard(i) => winc_config::VimClipboard::ALL
             .get(i)
-            .map_or("", |&choice| crate::layout::vim_clipboard_label(choice)),
-        MenuCommand::VimKeyOwner(vim) => crate::layout::vim_key_owner_label(vim),
+            .map_or("", |&choice| winc_layout::vim_clipboard_label(choice)),
+        MenuCommand::VimKeyOwner(vim) => winc_layout::vim_key_owner_label(vim),
         MenuCommand::OpenWorktree(i) => winc_config::WorktreeOpen::ALL
             .get(i)
-            .map_or("", |&choice| crate::layout::open_worktree_label(choice)),
+            .map_or("", |&choice| winc_layout::open_worktree_label(choice)),
         MenuCommand::StartupView(i) => winc_config::StartupView::ALL
             .get(i)
-            .map_or("", |&choice| crate::layout::startup_view_label(choice)),
+            .map_or("", |&choice| winc_layout::startup_view_label(choice)),
         MenuCommand::PullMode(i) => winc_config::PullMode::ALL
             .get(i)
-            .map_or("", |&choice| crate::layout::pull_mode_label(choice)),
+            .map_or("", |&choice| winc_layout::pull_mode_label(choice)),
         MenuCommand::AiProtocol(i) => {
             (winc_config::AiProtocol::ALL.get(i)).map_or("", |&choice| choice.name())
         }
         MenuCommand::LogPlacement(i) => winc_config::LogPlacement::ALL
             .get(i)
-            .map_or("", |&choice| crate::layout::log_placement_label(choice)),
+            .map_or("", |&choice| winc_layout::log_placement_label(choice)),
         MenuCommand::SearchStyle(i) => winc_config::SearchStyle::ALL
             .get(i)
-            .map_or("", |&choice| crate::layout::search_style_label(choice)),
+            .map_or("", |&choice| winc_layout::search_style_label(choice)),
+        MenuCommand::OpenFolderIn(i) => winc_layout::OPEN_FOLDER_CHOICES
+            .get(i)
+            .map_or("", |&choice| winc_layout::open_folder_label(choice)),
         MenuCommand::DropFolder(i) => winc_config::FolderDrop::ALL
             .get(i)
-            .map_or("", |&choice| crate::layout::drop_folder_label(choice)),
+            .map_or("", |&choice| winc_layout::drop_folder_label(choice)),
         MenuCommand::TreeSortOrder(i) => winc_config::TreeSortOrder::ALL
             .get(i)
-            .map_or("", |&choice| crate::layout::tree_sort_order_label(choice)),
+            .map_or("", |&choice| winc_layout::tree_sort_order_label(choice)),
         MenuCommand::AutoSave(i) => winc_config::AutoSave::ALL
             .get(i)
-            .map_or("", |&choice| crate::layout::auto_save_label(choice)),
+            .map_or("", |&choice| winc_layout::auto_save_label(choice)),
         MenuCommand::PathSeparator(i) => winc_config::PathSeparator::ALL
             .get(i)
-            .map_or("", |&choice| crate::layout::path_separator_label(choice)),
+            .map_or("", |&choice| winc_layout::path_separator_label(choice)),
         MenuCommand::CursorStyle(i) => winc_config::CursorStyle::ALL
             .get(i)
-            .map_or("", |&choice| crate::layout::cursor_style_label(choice)),
+            .map_or("", |&choice| winc_layout::cursor_style_label(choice)),
         MenuCommand::SmoothCaret(i) => winc_config::SmoothCaret::ALL
             .get(i)
-            .map_or("", |&choice| crate::layout::smooth_caret_label(choice)),
-        MenuCommand::Locale(i) => winc_i18n::LocaleChoice::ALL
-            .get(i)
-            .map_or("", |&choice| crate::layout::locale_label(choice)),
+            .map_or("", |&choice| winc_layout::smooth_caret_label(choice)),
+        MenuCommand::Locale(_) => "",
         MenuCommand::FontDefault => t!("settings-font-default"),
         MenuCommand::Font(i) | MenuCommand::FallbackFont(i) => cpui_render::installed_fonts()
             .get(i)
@@ -397,10 +411,10 @@ pub(super) fn command_label(command: MenuCommand) -> &'static str {
         },
         MenuCommand::TextWidth(i) => winc_config::TextWidth::ALL
             .get(i)
-            .map_or("", |&choice| crate::layout::text_width_label(choice)),
+            .map_or("", |&choice| winc_layout::text_width_label(choice)),
         MenuCommand::BackgroundFit(i) => winc_config::BackgroundFit::ALL
             .get(i)
-            .map_or("", |&choice| crate::layout::background_fit_label(choice)),
+            .map_or("", |&choice| winc_layout::background_fit_label(choice)),
         MenuCommand::OpenFolder => t!("cmd-open-folder"),
         MenuCommand::OpenWslFolder(i) => crate::system::wsl_distributions()
             .get(i)
@@ -415,6 +429,7 @@ pub(super) fn command_label(command: MenuCommand) -> &'static str {
         MenuCommand::CloseProject => t!("menu-close-project"),
         MenuCommand::Cut => t!("cmd-cut"),
         MenuCommand::Copy => t!("cmd-copy"),
+        MenuCommand::CopyMarkdown => t!("menu-copy-markdown"),
         MenuCommand::Paste => t!("cmd-paste"),
         MenuCommand::ForwardPort => t!("workspace-port-forward"),
         MenuCommand::PortOpen(_) => t!("workspace-port-open"),
@@ -423,11 +438,14 @@ pub(super) fn command_label(command: MenuCommand) -> &'static str {
         MenuCommand::PortRetry(_) => t!("workspace-port-retry"),
         MenuCommand::PortForget(_) => t!("workspace-port-forget"),
         MenuCommand::GoToDefinition => t!("cmd-go-to-definition"),
+        MenuCommand::GoToDefinitionBeside => t!("cmd-go-to-definition-beside"),
         MenuCommand::LspNavigate(kind) => navigation_action(kind).title(),
         MenuCommand::OpenLink => t!("cmd-open-link"),
         MenuCommand::FindReferences => t!("cmd-find-references"),
+        MenuCommand::FindInFiles => t!("cmd-find-in-files"),
         MenuCommand::AddBookmark => t!("menu-add-bookmark"),
         MenuCommand::RemoveBookmark => t!("menu-remove-bookmark"),
+        MenuCommand::ToggleBreakpoint => t!("cmd-toggle-breakpoint"),
         MenuCommand::ListBookmarks => t!("cmd-list-bookmarks"),
         MenuCommand::Format => t!("cmd-format"),
         MenuCommand::CompareWithClipboard => t!("menu-compare-with-clipboard"),
@@ -469,6 +487,7 @@ pub(super) fn command_label(command: MenuCommand) -> &'static str {
         MenuCommand::HexGoTo => t!("menu-hex-go-to"),
         MenuCommand::UseLanguage(i) => winc_syntax::languages().get(i).map_or("", |l| l.name),
         MenuCommand::UsePlainText => winc_syntax::detect("").name,
+        MenuCommand::SearchLanguage => t!("menu-search-language"),
         MenuCommand::DetectLanguage => t!("menu-detect-language"),
         // 块菜单的各项：标题随目标类型而定。
         MenuCommand::MarkdownBlock(op) => op.label(),

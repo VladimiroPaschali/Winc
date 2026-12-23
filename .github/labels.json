@@ -25,12 +25,35 @@
     {
       "name": "area: syntax",
       "color": "d4c5f9",
-      "description": "Highlighting, go to definition and find usages",
+      "description": "Syntax highlighting and language detection",
       "field": [
         "Area"
       ],
       "answers": [
+        "Syntax highlighting",
         "Syntax highlighting / navigation"
+      ]
+    },
+    {
+      "name": "area: lsp",
+      "color": "d4c5f9",
+      "description": "Language server diagnostics, completion, go to definition and renaming",
+      "field": [
+        "Area"
+      ],
+      "answers": [
+        "Language servers"
+      ]
+    },
+    {
+      "name": "area: debugger",
+      "color": "d4c5f9",
+      "description": "Breakpoints, stepping, variables and debug adapters",
+      "field": [
+        "Area"
+      ],
+      "answers": [
+        "Debugger"
       ]
     },
     {
@@ -58,11 +81,12 @@
     {
       "name": "area: file tree",
       "color": "d4c5f9",
-      "description": "The file tree and its actions",
+      "description": "Files, tabs, workspaces and the file tree",
       "field": [
         "Area"
       ],
       "answers": [
+        "Files / file tree",
         "File tree"
       ]
     },
@@ -74,6 +98,7 @@
         "Area"
       ],
       "answers": [
+        "Markdown / preview",
         "Preview"
       ]
     },
@@ -108,6 +133,28 @@
       ],
       "answers": [
         "SSH remote / WSL"
+      ]
+    },
+    {
+      "name": "area: plugins",
+      "color": "d4c5f9",
+      "description": "Plugins for themes, languages, tools and commands",
+      "field": [
+        "Area"
+      ],
+      "answers": [
+        "Plugins"
+      ]
+    },
+    {
+      "name": "area: ai",
+      "color": "d4c5f9",
+      "description": "AI assistant and model providers",
+      "field": [
+        "Area"
+      ],
+      "answers": [
+        "AI"
       ]
     },
     {
@@ -213,7 +260,9 @@
         "Platforms"
       ],
       "answers": [
-        "Windows"
+        "Windows",
+        "Windows (x86_64)",
+        "Windows (ARM64)"
       ]
     },
     {
@@ -241,23 +290,25 @@
     {
       "name": "arch: x86_64",
       "color": "bfdadc",
-      "description": "Reported on x86_64 Linux",
+      "description": "Reported on an x86_64 processor",
       "field": [
         "Platform"
       ],
       "answers": [
-        "Linux (x86_64)"
+        "Linux (x86_64)",
+        "Windows (x86_64)"
       ]
     },
     {
       "name": "arch: ARM64",
       "color": "bfdadc",
-      "description": "Reported on ARM64 Linux",
+      "description": "Reported on an ARM64 processor",
       "field": [
         "Platform"
       ],
       "answers": [
-        "Linux (ARM64)"
+        "Linux (ARM64)",
+        "Windows (ARM64)"
       ]
     },
     {

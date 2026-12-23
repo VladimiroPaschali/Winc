@@ -1,11 +1,13 @@
 //! 插件按钮与命令不显示的原因。决定显示与否的各处判断直接给出这些原因，插件设置页据此说明
 //! 每个按钮和命令为何不显示。
 
+use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
+use winc_config::Json;
 use winc_config::plugin::{Platform, Platforms, When};
 
 use super::*;
-use crate::keymap::Action;
+use winc_keymap::Action;
 
 /// 显示条件 `when` 中不成立的一项。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,6 +33,8 @@ pub(in crate::app) enum Clause {
 /// 命令在当前目标处不能运行的原因。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::app) enum Need {
+    /// 命令引用 Git 变量，当前不在提供这些值的 Git 菜单中。
+    Git,
     /// 命令引用目标文件，当前没有目标文件。
     File,
     /// 命令引用选中的多个文件，当前没有这样的目标。
@@ -122,6 +126,8 @@ pub(in crate::app) enum Hidden {
     OtherPane,
     /// 状态栏已隐藏。
     StatusBarOff,
+    /// 侧栏没有显示文件视图。
+    SidebarOff,
 }
 
 /// 返回插件未开启的原因，插件已开启时为 `None`。
@@ -174,7 +180,16 @@ pub(super) fn blocked(
     match requested {
         Some((root, true)) => {
             let key = project_switch_key(root, &manifest.id);
-            let allowed = global || state.command_approved(&key, PROJECT_ALLOWED);
+            let allowed = global
+                || state.command_approved(
+                    &key,
+                    &project_allowed(
+                        &plugin.folder,
+                        plugin.development,
+                        &manifest.version,
+                        &manifest.permissions,
+                    ),
+                );
             (!allowed).then_some(Blocked::ProjectPending)
         }
         Some((_, false)) if global => Some(Blocked::ProjectOff),
@@ -183,8 +198,24 @@ pub(super) fn blocked(
     }
 }
 
-/// 用户允许项目开启插件时记下的值。
-pub(super) const PROJECT_ALLOWED: &str = "on";
+/// 项目启用决定与已批准的插件实例一致；旧的无身份 `on` 需重新确认。
+pub(super) fn project_allowed(
+    folder: &Path,
+    development: bool,
+    version: &str,
+    permissions: &[Permission],
+) -> String {
+    let scope = Json::Array(vec![
+        Json::Bool(development),
+        Json::String(version.to_owned()),
+        Json::Array(permissions.iter().map(Permission::to_json).collect()),
+    ]);
+    let mut hash = Sha256::new();
+    hash.update(folder.as_os_str().as_encoded_bytes());
+    hash.update([0]);
+    hash.update(scope.compact());
+    format!("on:{:x}", hash.finalize())
+}
 
 /// 返回记录用户是否允许项目 `root` 开启插件 `id` 的键。项目设置来自目录中的文件，开启用户已
 /// 关闭的插件须经用户同意。
@@ -262,6 +293,7 @@ fn clause_text(clause: Clause, when: &When, languages: &[&winc_syntax::Language]
 /// 返回命令不能运行的原因 `need` 的说明。`command` 为该命令，`languages` 为可用的语言。
 fn need_text(need: Need, command: &PluginCommand, languages: &[&winc_syntax::Language]) -> String {
     match need {
+        Need::Git => t!("settings-plugin-hidden-git").to_owned(),
         Need::File => t!("settings-plugin-hidden-file").to_owned(),
         Need::Targets => t!("settings-plugin-hidden-targets").to_owned(),
         Need::Selection => t!("settings-plugin-hidden-selection").to_owned(),
@@ -326,6 +358,7 @@ impl App {
             Hidden::NoRoom => t!("settings-plugin-hidden-no-room").to_owned(),
             Hidden::OtherPane => t!("settings-plugin-hidden-other-pane").to_owned(),
             Hidden::StatusBarOff => t!("settings-plugin-hidden-status-bar").to_owned(),
+            Hidden::SidebarOff => t!("settings-plugin-hidden-sidebar").to_owned(),
         }
     }
 }

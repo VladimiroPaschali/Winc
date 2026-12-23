@@ -230,6 +230,19 @@ fn other_encodings_open_edit_and_save_back() {
 }
 
 #[test]
+fn switching_to_utf16_uses_a_bom() {
+    let dir = scratch("utf16-selection");
+    let path = dir.join("text.txt");
+    fs::write(&path, "Hello 中文\n").unwrap();
+    let mut doc = Document::open(DocumentId(1), path.clone()).unwrap();
+    assert!(doc.set_save_encoding(Encoding::Utf16Le));
+    doc.save().unwrap();
+    let bytes = fs::read(&path).unwrap();
+    assert!(bytes.starts_with(&[0xff, 0xfe]));
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn a_file_deleted_on_disk_is_not_saved_quietly() {
     let dir = scratch("deleted");
     let path = dir.join("a.txt");
@@ -513,6 +526,35 @@ fn growing_files_only_read_what_was_added() {
         doc.text_range(0, usize::MAX)
             .unwrap()
             .ends_with("很多字\nafter save\n")
+    );
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+/// 文件被重命名替换且新内容只是在原内容后追加时，文档记录的文件来源随之更新。
+#[cfg(unix)]
+#[test]
+fn appended_replacement_file_updates_the_recorded_source() {
+    use std::os::unix::fs::MetadataExt;
+
+    let dir = scratch("append-replaced");
+    let path = dir.join("a.txt");
+    fs::write(&path, "first\n").unwrap();
+    let mut doc = Document::open(DocumentId(1), path.clone()).unwrap();
+    let temporary = dir.join("a.txt.tmp");
+    fs::write(&temporary, "first\nsecond\n").unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&temporary)
+        .unwrap()
+        .set_modified(SystemTime::now() + std::time::Duration::from_secs(5))
+        .unwrap();
+    fs::rename(&temporary, &path).unwrap();
+    assert_eq!(doc.sync_with_disk().unwrap(), DiskChange::Appended);
+    assert_eq!(doc.text_range(0, usize::MAX).unwrap(), "first\nsecond\n");
+    let current = fs::metadata(&path).unwrap();
+    assert_eq!(
+        doc.file_source(),
+        Some((path.as_path(), Some((current.dev(), current.ino()))))
     );
     fs::remove_dir_all(&dir).unwrap();
 }
@@ -801,5 +843,32 @@ fn oversized_edits_of_a_large_file_can_be_undone() {
     assert_eq!(doc.text().end_pos(), 0);
     doc.execute(Command::Undo, 10, 4);
     assert_eq!(doc.text().end_pos(), content.len());
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+/// 文件标签读入后原地恢复为插件页面时，此前移入文档的书签、断点和折叠块仍保留在编辑器状态中。
+#[test]
+fn restore_page_after_load_preserves_adopted_bookmarks_breakpoints_and_folds() {
+    let dir = scratch("restore-page-annotations");
+    let raw = dir.join("main.rs");
+    fs::write(&raw, "fn f() {\n    let a = 1;\n    let b = 2;\n}\n").unwrap();
+
+    let mut editor = crate::Editor::default();
+    let path = editor.document_path(&raw);
+    let mut marks = crate::Bookmarks::from_lines(vec![1]);
+    marks.set_breakpoints(vec![2]);
+    let folds = vec![(0, 2)];
+    editor.bookmarks.insert(path.clone(), marks.clone());
+    editor.folds.insert(path.clone(), folds.clone());
+
+    let index = editor.open(&path);
+    assert!(editor.bookmarks.is_empty() && editor.folds.is_empty());
+    assert_eq!(editor.documents[index].bookmarks(), &marks);
+    assert_eq!(editor.documents[index].folded(), folds);
+
+    assert!(editor.restore_page(index, "插件页面"));
+    assert_eq!(editor.all_bookmarks().get(&path), Some(&marks));
+    assert_eq!(editor.all_folds().get(&path), Some(&folds));
+
     fs::remove_dir_all(&dir).unwrap();
 }

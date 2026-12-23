@@ -40,6 +40,12 @@ pub fn reveal_label() -> &'static str {
 pub fn open_with_default_app(path: &Path) -> io::Result<()> {
     // 交给本机的程序，只接受本机路径：远端主机上的文件无法由本机的程序打开。
     winc_backend::ensure_local(path)?;
+    let safe = if !path.is_absolute() && path.as_os_str().as_encoded_bytes().starts_with(b"-") {
+        std::borrow::Cow::Owned(std::path::PathBuf::from(".").join(path))
+    } else {
+        std::borrow::Cow::Borrowed(path)
+    };
+    let path = safe.as_ref();
     if cfg!(target_os = "macos") {
         spawn(Command::new("open").arg(path))
     } else if cfg!(windows) {
@@ -106,10 +112,84 @@ pub(crate) fn no_browser() -> io::Error {
 /// 应用。因此只放行网页和邮件，本地文件由调用方在编辑区中打开。
 const URL_SCHEMES: &[&str] = &["http", "https", "mailto"];
 
-/// 链接 `url` 的协议是否在 [`URL_SCHEMES`] 中（不区分大小写）。
+enum UrlError {
+    UnsupportedScheme,
+    Invalid,
+}
+
+fn check_openable_url(url: &str) -> Result<(), UrlError> {
+    if url.is_empty() {
+        return Err(UrlError::Invalid);
+    }
+    let Some((scheme, rest)) = url.split_once(':') else {
+        return Err(UrlError::Invalid);
+    };
+    if !URL_SCHEMES.iter().any(|s| s.eq_ignore_ascii_case(scheme)) {
+        return Err(UrlError::UnsupportedScheme);
+    }
+    if url
+        .chars()
+        .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '"' | '\\'))
+    {
+        return Err(UrlError::Invalid);
+    }
+    if scheme.eq_ignore_ascii_case("mailto") {
+        if let Some((_, query)) = rest.split_once('?') {
+            for pair in query.split('&') {
+                let raw_key = pair.split_once('=').map_or(pair, |(k, _)| k);
+                let key = percent_decode_ascii(raw_key);
+                if key.eq_ignore_ascii_case("attach") || key.eq_ignore_ascii_case("attachment") {
+                    return Err(UrlError::Invalid);
+                }
+            }
+        }
+        return if rest.is_empty() {
+            Err(UrlError::Invalid)
+        } else {
+            Ok(())
+        };
+    }
+    if rest.strip_prefix("//").is_some_and(|after| {
+        let end = after.find(['/', '?', '#']).unwrap_or(after.len());
+        !after[..end].is_empty()
+    }) {
+        Ok(())
+    } else {
+        Err(UrlError::Invalid)
+    }
+}
+
+/// 链接 `url` 的协议是否在 [`URL_SCHEMES`] 中（不区分大小写）且格式合法。
 pub fn openable_url(url: &str) -> bool {
-    url.split_once(':')
-        .is_some_and(|(scheme, _)| URL_SCHEMES.iter().any(|s| s.eq_ignore_ascii_case(scheme)))
+    check_openable_url(url).is_ok()
+}
+
+fn percent_decode_ascii(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (hex_nibble(bytes[i + 1]), hex_nibble(bytes[i + 2]))
+        {
+            out.push(((hi << 4) | lo) as char);
+            i += 3;
+        } else {
+            out.push(bytes[i] as char);
+            i += 1;
+        }
+    }
+    out
+}
+
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
 }
 
 /// 用系统的默认应用打开链接 `url`，只打开 [`URL_SCHEMES`] 中的协议。
@@ -119,13 +199,17 @@ pub fn openable_url(url: &str) -> bool {
 /// - 协议不在 [`URL_SCHEMES`] 中时返回 `io::ErrorKind::PermissionDenied`。
 /// - 无法启动系统的打开命令时返回 `io::Error`。
 pub fn open_url(url: &str) -> io::Result<()> {
-    if !openable_url(url) {
-        return Err(io::Error::new(
+    match check_openable_url(url) {
+        Ok(()) => open_with_default_app(Path::new(url)),
+        Err(UrlError::UnsupportedScheme) => Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             winc_i18n::t!("common-link-scheme-not-allowed"),
-        ));
+        )),
+        Err(UrlError::Invalid) => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            winc_i18n::t!("common-link-invalid"),
+        )),
     }
-    open_with_default_app(Path::new(url))
 }
 
 /// 已注册的 WSL 发行版名称，默认发行版在最前，其余按注册表中的顺序；未安装 WSL 时为空。
@@ -254,7 +338,8 @@ pub fn move_to_trash(path: &Path) -> io::Result<()> {
     winc_backend::ensure_local(path)?;
     #[cfg(target_os = "macos")]
     {
-        crate::macos::move_to_trash(path)
+        // 可能在后台线程上调用：系统返回的自动释放对象在本次调用结束时释放。
+        objc2::rc::autoreleasepool(|_| crate::macos::move_to_trash(path))
     }
 
     #[cfg(all(unix, not(target_os = "macos")))]
@@ -264,9 +349,12 @@ pub fn move_to_trash(path: &Path) -> io::Result<()> {
 
     #[cfg(windows)]
     {
-        // WSL 发行版中的路径是网络路径，没有回收站：直接删除，不交给系统再询问一次。
+        // WSL 发行版中的路径是网络路径，没有回收站：在发行版内直接删除，不交给系统再询问一次。
         if has_no_trash(path, true) {
-            return winc_backend::fs::remove_all(path);
+            return remove_many(vec![path.to_path_buf()])
+                .into_iter()
+                .next()
+                .map_or(Ok(()), |(_, result)| result);
         }
         crate::windows::move_to_recycle_bin(path)
     }
@@ -281,34 +369,59 @@ pub fn move_to_trash(path: &Path) -> io::Result<()> {
     }
 }
 
-/// 批量把路径移到系统废纸篓（远端路径直接删除）：Windows 上使用默认废纸篓且有多个本机路径时，
-/// 走单次 `SHFileOperationW` 批量调用，避免大批量回滚或删除时按文件逐个弹窗确认。
+/// 批量永久删除 `paths` 中的各项：返回与 `paths` 顺序一致的结果。
+///
+/// Windows 上位于 WSL 发行版中的路径按发行版分组后在发行版内批量删除，避开文件共享无法删除
+/// Linux 符号链接的问题，同时减少跨系统往返。其余路径经 `winc_backend::fs::remove_all` 删除。
+pub fn remove_many(paths: Vec<std::path::PathBuf>) -> Vec<(std::path::PathBuf, io::Result<()>)> {
+    if !cfg!(windows) {
+        return paths
+            .into_iter()
+            .map(|path| {
+                let result = winc_backend::fs::remove_all(&path);
+                (path, result)
+            })
+            .collect();
+    }
+    paths
+        .into_iter()
+        .map(|path| {
+            let result = winc_backend::fs::remove_all(&path);
+            (path, result)
+        })
+        .collect()
+}
+
+/// 批量把路径移到系统废纸篓（远端路径和 WSL 路径直接删除）：Windows 上使用默认废纸篓时，
+/// WSL 路径按发行版批量删除，多个本机路径走单次 `SHFileOperationW` 批量调用，避免大批量回滚或
+/// 删除时按文件逐个弹窗确认。
 pub fn trash_many(
     paths: Vec<std::path::PathBuf>,
     trash: fn(&Path) -> io::Result<()>,
 ) -> Vec<(std::path::PathBuf, io::Result<()>)> {
     #[cfg(windows)]
-    if paths.len() > 1
-        && !paths.iter().any(|p| winc_backend::is_remote(p))
-        && std::ptr::fn_addr_eq(trash, move_to_trash as fn(&Path) -> io::Result<()>)
-    {
+    if std::ptr::fn_addr_eq(trash, move_to_trash as fn(&Path) -> io::Result<()>) {
         let mut results = Vec::new();
-        let mut batch = Vec::new();
+        let mut wsl_paths = Vec::new();
+        let mut local_batch = Vec::new();
         for path in paths {
-            if let Err(e) = winc_backend::ensure_local(&path) {
-                results.push((path, Err(e)));
-            } else if has_no_trash(&path, true) {
+            if winc_backend::is_remote(&path) {
                 let res = winc_backend::fs::remove_all(&path);
                 results.push((path, res));
+            } else if has_no_trash(&path, true) {
+                wsl_paths.push(path);
             } else {
-                batch.push(path);
+                local_batch.push(path);
             }
         }
-        if !batch.is_empty() {
-            match crate::windows::move_all_to_recycle_bin(&batch) {
-                Ok(()) => results.extend(batch.into_iter().map(|p| (p, Ok(())))),
+        if !wsl_paths.is_empty() {
+            results.extend(remove_many(wsl_paths));
+        }
+        if !local_batch.is_empty() {
+            match crate::windows::move_all_to_recycle_bin(&local_batch) {
+                Ok(()) => results.extend(local_batch.into_iter().map(|p| (p, Ok(())))),
                 Err(e) => {
-                    if let Some(first) = batch.into_iter().next() {
+                    if let Some(first) = local_batch.into_iter().next() {
                         results.push((first, Err(e)));
                     }
                 }
@@ -406,6 +519,12 @@ const TERMINALS: [&str; 6] = [
 /// （`windows`）上 WSL 发行版中的路径。
 pub fn has_no_trash(path: &Path, windows: bool) -> bool {
     winc_backend::is_remote(path) || windows && winc_editor::wsl::locate(path).is_some()
+}
+
+/// 本机的 `path` 是否已不存在（不跟随符号链接）。远端的路径不查询，总是为否。
+pub(crate) fn is_gone(path: &Path) -> bool {
+    !winc_backend::is_remote(path)
+        && winc_backend::fs::symlink_metadata(path).is_err_and(|e| winc_backend::fs::is_absent(&e))
 }
 
 /// 在外部终端中打开 `dir`。

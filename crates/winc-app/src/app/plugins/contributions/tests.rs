@@ -18,6 +18,7 @@ fn manifest(id: &str, entries: &str) -> InstalledPlugin {
         duplicate: None,
         docs: Default::default(),
         reads: Arc::default(),
+        install_stamp: 0,
     }
 }
 
@@ -108,7 +109,7 @@ fn platform_disjoint_entries_coexist_and_only_overlapping_entries_conflict() {
     for (index, platform) in indices.iter().zip([Platform::Linux, Platform::Windows]) {
         assert!(active.commands[*index].platforms.contains(platform));
     }
-    let (stroke, second) = crate::keymap::parse_spec("ctrl+alt+j").unwrap();
+    let (stroke, second) = winc_keymap::parse_spec("ctrl+alt+j").unwrap();
     assert_eq!(
         active.shortcuts.has_key(stroke, second),
         Platform::LOCAL != Platform::Macos
@@ -121,4 +122,44 @@ fn platform_disjoint_entries_coexist_and_only_overlapping_entries_conflict() {
         ]
     );
     assert_eq!(notes[1], [conflict("formatters", "rust")]);
+}
+
+#[test]
+fn load_plugin_localization_rejects_symlinks_and_oversized_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let plugin_dir = dir.path().join("plugin");
+    let outside = dir.path().join("secret.ftl");
+    std::fs::create_dir(&plugin_dir).unwrap();
+    std::fs::write(&outside, "hello = world\n").unwrap();
+
+    #[cfg(unix)]
+    {
+        let link = plugin_dir.join("ext.ftl");
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        let loc = plugin::PluginLocalization {
+            id: "xx-test".to_owned(),
+            name: "Test".to_owned(),
+            path: PathBuf::from("ext.ftl"),
+        };
+        assert!(load_plugin_localization(&plugin_dir, &loc).is_err());
+
+        let loc_dir = plugin_dir.join("locales");
+        std::fs::create_dir(&loc_dir).unwrap();
+        std::os::unix::fs::symlink(&outside, loc_dir.join("leak.ftl")).unwrap();
+        let loc = plugin::PluginLocalization {
+            id: "xx-test".to_owned(),
+            name: "Test".to_owned(),
+            path: PathBuf::from("locales"),
+        };
+        assert!(load_plugin_localization(&plugin_dir, &loc).is_err());
+    }
+
+    let huge = plugin_dir.join("huge.ftl");
+    std::fs::write(&huge, vec![b'a'; (MAX_LOCALIZATION_BYTES + 1) as usize]).unwrap();
+    let loc = plugin::PluginLocalization {
+        id: "xx-test".to_owned(),
+        name: "Test".to_owned(),
+        path: PathBuf::from("huge.ftl"),
+    };
+    assert!(load_plugin_localization(&plugin_dir, &loc).is_err());
 }

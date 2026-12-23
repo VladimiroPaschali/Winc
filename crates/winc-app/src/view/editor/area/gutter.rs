@@ -109,13 +109,51 @@ impl Screen<'_> {
         );
     }
 
-    /// 书签绘制在行号左侧的空白处（开着逐行追溯时在那一栏右边），没有书签时画 LaTeX 的错误红点。
+    /// 行 `line` 有断点或书签，行号左侧的位置已被占用。
+    pub(super) fn marked(&self, line: usize) -> bool {
+        self.doc.bookmarks().contains(line) || self.has_breakpoint(line)
+    }
+
+    /// 行 `line` 有要显示的断点。
+    pub(super) fn has_breakpoint(&self, line: usize) -> bool {
+        self.breakpoints
+            && self
+                .doc
+                .bookmarks()
+                .breakpoints()
+                .binary_search(&line)
+                .is_ok()
+    }
+
+    /// 断点和书签绘制在行号左侧的空白处（开着逐行追溯时在那一栏右边），同一行两者都有时只画断点，
+    /// 都没有时画 LaTeX 的错误红点。鼠标指着可以设置断点的位置时画一个淡的断点。
     pub(super) fn draw_bookmark(&self, frame: &mut Frame<'_>, row: &Row<'_>) {
-        if self.doc.bookmarks().contains(row.line) {
+        if self.has_breakpoint(row.line) {
+            let path = self.doc.path.as_deref();
+            let rejected = path.is_some_and(|path| self.app.breakpoint_rejected(path, row.line));
+            let center = self.bookmark_center(row);
+            icons::breakpoint(
+                frame,
+                center,
+                !rejected,
+                self.app.palette.error,
+                self.gutter,
+            );
+        } else if self.doc.bookmarks().contains(row.line) {
             let center = self.bookmark_center(row);
             icons::bookmark(frame, center, self.app.palette.accent, self.gutter);
         } else if self.problems.binary_search(&row.line).is_ok() {
             self.draw_problem_dot(frame, row, self.app.palette.error);
+        } else if self.breakpoints && self.app.pointer.hover == Hover::Breakpoint(row.line) {
+            let color = self.app.palette.error;
+            let center = self.bookmark_center(row);
+            icons::breakpoint(
+                frame,
+                center,
+                true,
+                color.alpha(color.a * 0.35),
+                self.gutter,
+            );
         }
     }
 
@@ -178,7 +216,7 @@ impl Screen<'_> {
         let Some(requests) = &self.http_requests else {
             return;
         };
-        if requests.binary_search(&row.line).is_err() || self.doc.bookmarks().contains(row.line) {
+        if requests.binary_search(&row.line).is_err() || self.marked(row.line) {
             return;
         }
         let (app, p, gutter) = (self.app, &*self.app.palette, self.gutter);
@@ -274,15 +312,23 @@ pub(in crate::view) fn draw_blame_cell(
     } else {
         (commit.time - oldest) as f32 / (newest - oldest) as f32
     };
-    // 鼠标指着的那一次提交：它的每一行都铺一层底色。
-    if hover == Some(index) {
-        let band = Rect::new(x, bar_y, w, bar_h);
-        frame.rect_clipped(band, 0.0, p.hover, column);
-    }
-    let bar_color = if commit.uncommitted {
+    let hue = if commit.uncommitted {
         p.diff_modified.mark
     } else {
-        p.accent.alpha(p.accent.a * (0.12 + 0.7 * strength))
+        p.git_lane(blame_color_slot(&commit.oid))
+    };
+    let band = Rect::new(x, bar_y, w, bar_h);
+    // 按提交哈希分配克制的多色柔底与色条：不同提交一眼可区分，同时仍以明暗体现提交新旧。
+    let tint = if hover == Some(index) {
+        p.hover
+    } else {
+        hue.alpha(hue.a * (0.08 + 0.07 * strength))
+    };
+    frame.rect_clipped(band, 0.0, tint, column);
+    let bar_color = if commit.uncommitted {
+        hue
+    } else {
+        hue.alpha(hue.a * (0.45 + 0.5 * strength))
     };
     frame.rect_clipped(
         Rect::new(x + 6.0, bar_y, 3.0, bar_h),
@@ -294,6 +340,14 @@ pub(in crate::view) fn draw_blame_cell(
         return;
     };
     let follows = above.is_some_and(|above| blame.lines.get(above) == Some(&index));
+    if above.is_some() && !follows {
+        frame.rect_clipped(
+            Rect::new(x, bar_y, w, 1.0),
+            0.0,
+            p.separator.alpha(p.separator.a * 0.45),
+            column,
+        );
+    }
     let color = match (hover == Some(index), follows) {
         (true, _) => p.text,
         (false, false) => p.text_muted,
@@ -314,4 +368,14 @@ pub(in crate::view) fn draw_blame_cell(
     let room = (clip.right() - author_x).max(0.0);
     let author = crate::view::ellipsize(frame, &commit.author, app.fonts.ui_small, room);
     ui_text_small(frame, app, author_x, band, &author, color, clip);
+}
+
+/// 按提交哈希稳定映射到调色板序号，使同一提交在各栏保持同一色相。
+fn blame_color_slot(oid: &str) -> u8 {
+    let mut hash: u32 = 2_166_136_261;
+    for byte in oid.bytes() {
+        hash ^= u32::from(byte);
+        hash = hash.wrapping_mul(16_777_619);
+    }
+    hash as u8
 }

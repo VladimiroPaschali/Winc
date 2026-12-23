@@ -70,6 +70,45 @@ fn a_project_file_opens_its_folders_and_records_changes() {
     assert_eq!(session.project.as_deref(), Some(file.as_path()));
     assert_eq!(app.state.recent.first(), Some(&file));
 
+    // 拖动附加顶层目录可重排顺序并写回项目文件，主目录位置与磁盘路径不变。
+    let extra_row = app
+        .editor
+        .workspace
+        .as_ref()
+        .unwrap()
+        .row_of(&extra)
+        .unwrap();
+    let docs_row = app
+        .editor
+        .workspace
+        .as_ref()
+        .unwrap()
+        .row_of(&docs)
+        .unwrap();
+    let tree = app.layout.tree;
+    let from_y = tree.y + (extra_row as f32 + 0.5) * winc_theme::TREE_ROW;
+    let to_y = tree.y + (docs_row as f32 + 0.1) * winc_theme::TREE_ROW;
+    let x = tree.x + 24.0;
+    app.panels.tree.drag = Some(crate::app::TreeDrag::new(
+        app.editor.workspace.as_ref().unwrap(),
+        extra_row,
+        (x, from_y),
+    ));
+    app.drag_tree_item(x, to_y);
+    assert!(app.tree_dragging().unwrap().folder_insert.is_some());
+    assert_eq!(app.tree_dragging().unwrap().target, None);
+    app.release_tree_item();
+    assert_eq!(app.editor.root(), Some(main.as_path()));
+    assert_eq!(app.extra_folders(), [extra.clone(), docs.clone()]);
+    let reordered = winc_config::read_project(&file).unwrap();
+    let paths: Vec<_> = reordered
+        .iter()
+        .map(|f| winc_config::files::canonicalize(&f.path).unwrap())
+        .collect();
+    assert_eq!(paths, [main.clone(), extra.clone(), docs.clone()]);
+    assert_eq!(reordered[2].name.as_deref(), Some("文档"));
+    assert!(docs.is_dir() && extra.is_dir());
+
     // 移除到只剩打开的目录：名字仍是项目的。
     app.remove_folder(&docs);
     app.remove_folder(&extra);

@@ -28,7 +28,7 @@ pub use blame::{
 };
 pub use branch::BranchDeleted;
 pub use commit::RecentHistory;
-pub use contents::VersionContent;
+pub use contents::{SubmoduleCommits, VersionContent};
 pub use ignore_rules::{IgnoreFile, add_ignore_rule};
 pub use output::{on_output, output_since, output_snapshot, output_text};
 pub use pending::{FilePatch, PatchLimits, PendingPatch};
@@ -36,12 +36,12 @@ pub use rebase::{RebaseAction, RebaseCommit, RebasePlan, RebaseStep, rebase_todo
 pub use remote::{
     CloneProgress, PluginTrees, Remote, TagTarget, repository_dir_name, valid_dir_name,
 };
-pub use sync::{Carried, MINIMUM_VERSION, Outgoing, Synced, TransferPreview};
+pub use sync::{Carried, MINIMUM_VERSION, Outgoing, SyncSettings, Synced, TransferPreview};
 pub use web::{Forge, WebRepo};
 mod discover;
 pub use discover::{
     are_repositories, find_repositories, find_root, is_repository, nested_repositories,
-    scan_repositories,
+    repository_presence, scan_repositories,
 };
 mod history;
 mod hosts;
@@ -82,7 +82,8 @@ pub(crate) const STATUS_TIMEOUT: Duration = Duration::from_secs(30);
 /// 本机时区的换算由 `git` 完成（`format-local`），不需要读取时区数据库。
 const LOG_DATE: &str = "--date=format-local:%Y-%m-%d %H:%M";
 /// 日志中单个提交的输出格式，由 [`parse_log`] 解析。
-const LOG_FORMAT: &str = "--format=%H%x1f%P%x1f%aN%x1f%aE%x1f%at%x1f%ad%x1f%D%x1f%s%x1e";
+const LOG_FORMAT: &str =
+    "--format=%H%x1f%P%x1f%aN%x1f%aE%x1f%at%x1f%ad%x1f%D%x1f%s%x1f%ct%x1f%cd%x1e";
 /// 取文件内容最长的运行时间（10 秒）。
 ///
 /// 读取大仓库里的对象通常在毫秒级；超过该时间视为 `git` 失去响应。
@@ -169,6 +170,14 @@ pub struct Branch {
     /// 落后上游的提交数；没有上游时为 0，超过 `u16::MAX` 时记作 `u16::MAX`。
     pub behind: u16,
 }
+impl Branch {
+    /// 明确区分同名本地分支、远程分支和标签。
+    pub fn full_ref(&self) -> String {
+        let kind = if self.remote { "remotes" } else { "heads" };
+        format!("refs/{kind}/{}", self.name)
+    }
+}
+
 /// 日志里的一个提交。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Commit {
@@ -182,8 +191,14 @@ pub struct Commit {
     pub email: String,
     /// 作者写下这次提交的时间（Unix 秒）。
     pub time: i64,
-    /// 同一时间换成本机时区的写法：「2026-10-26 14:32」。
+    /// 提交者时间，跨仓库合并日志时用于排序。
+    pub committed: i64,
+    /// 合并日志中的来源仓库；单仓库日志沿用视图的根目录。
+    pub repository: Option<Arc<PathBuf>>,
+    /// 作者时间换成本机时区的写法：「2026-10-26 14:32」。
     pub local: String,
+    /// 提交者时间换成本机时区的写法，与 [`Commit::local`] 相同时为 `None`。
+    pub committed_local: Option<String>,
     /// 指向该提交的引用：分支、远程分支、标签、`HEAD`。
     pub refs: Vec<Ref>,
     /// 说明的第一行。
@@ -392,6 +407,8 @@ pub struct Entry {
     /// 该条目是整个未被跟踪的目录（`git` 只报一项，路径以 `/` 结尾）；读状态时记下，绘制时
     /// 不再查询文件系统。
     pub is_dir: bool,
+    /// 该条目是子模块（gitlink）；工作区路径是子模块目录，不是普通文件。
+    pub is_submodule: bool,
 }
 
 impl Entry {
@@ -460,6 +477,8 @@ pub struct Status {
     /// `HEAD` 变化时（提交、切换分支），提交号随之变化。
     /// 据此判断各文件在 `HEAD` 里的内容是否需要重新取。
     pub oid: Option<String>,
+    /// 仓库当前生效的 user.email（小写）；未配置时为空。
+    pub user_email: String,
     /// 有上游分支时，本地领先的提交数。
     pub ahead: u32,
     /// 有上游分支时，本地落后的提交数。
@@ -579,12 +598,9 @@ fn git_dir(root: &Path) -> Option<PathBuf> {
 
 /// 仓库共用的 `git` 目录：工作树（`git worktree`）的 `.git` 文件指向它自己的目录，hooks、
 /// 各工作树的记录（`worktrees/`）在那里的 `commondir` 所指的目录里。
-fn git_common_dir(root: &Path) -> Option<PathBuf> {
+pub fn git_common_dir(root: &Path) -> Option<PathBuf> {
     let dir = git_dir(root)?;
-    match winc_backend::fs::read_to_string(dir.join("commondir")) {
-        Ok(common) => Some(dir.join(common.trim())),
-        Err(_) => Some(dir),
-    }
+    Some(trust::common_dir(&dir).unwrap_or(dir))
 }
 
 impl Status {
@@ -668,6 +684,8 @@ pub struct Git {
     trust: Arc<Mutex<Trust>>,
     /// 处理输入请求的 askpass 程序，见 [`Git::with_askpass`]。
     askpass: Option<Askpass>,
+    /// 是否为插件运行：插件的命令不受「Git 使用代理」开关控制。
+    plugin: bool,
     /// 远端的仓库没有提交者身份时是否借用本机的，见 [`Git::borrow_identity`]。各个副本共用。
     identity: Arc<std::sync::atomic::AtomicBool>,
 }
@@ -702,7 +720,7 @@ impl Git {
     /// 仓库 `root` 是否有可用的 `git`：本机的仓库需要本机的 `git`，发行版和远端主机上的仓库
     /// 使用各自系统中的 `git`。
     pub fn reaches(&self, root: &Path) -> bool {
-        self.local || winc_backend::is_remote(root) || crate::wsl::locate_here(root).is_some()
+        self.local || winc_backend::is_remote(root)
     }
 
     /// 在仓库 `root` 里运行 `git status`。
@@ -714,9 +732,11 @@ impl Git {
         if !self.reaches(root) {
             return Err(Unavailable::NotInstalled.to_string());
         }
-        self.inspect(root)?;
+        let (_, email) = self.inspect_with(root, cancel)?;
         let mut command = self.command(root);
+        // 包装程序跨系统转发时可能丢失 GIT_OPTIONAL_LOCKS。避免后台查询写回索引触发下一次刷新。
         command.args([
+            "--no-optional-locks",
             "status",
             "--porcelain=v2",
             "-z",
@@ -742,6 +762,7 @@ impl Git {
         if operation == Some(Operation::Rebase) {
             status.progress = dir.as_deref().and_then(rebase_progress);
         }
+        status.user_email = email;
         (status.git_dir, status.operation) = (dir, operation);
         // 嵌套的仓库是另一个仓库，不是当前仓库未跟踪的文件：回滚未跟踪的文件时不得删除它。
         status.nested = nested_repositories(&mut status.entries);
@@ -980,7 +1001,7 @@ impl Git {
             args.extend(batch.iter().cloned());
             return self.operate(root, &args);
         }
-        let native = !winc_backend::is_remote(root) && crate::wsl::locate_here(root).is_none();
+        let native = !winc_backend::is_remote(root);
         if cfg!(windows) && native {
             return Err(winc_i18n::t!("git-stash-too-many").to_owned());
         }
@@ -1027,8 +1048,12 @@ impl Git {
         // 本机的 `git`（不是远端主机和 WSL 里的）在联网的命令上跟随系统的代理设置；暂存、提交
         // 这些不联网的命令不读系统设置，不为它们多跑一个进程。
         let online = online(args.iter().map(AsRef::as_ref));
-        if online && !winc_backend::is_remote(root) && crate::wsl::locate_here(root).is_none() {
-            crate::proxy::apply(&mut command);
+        if online && !winc_backend::is_remote(root) {
+            if self.plugin {
+                crate::proxy::apply(&mut command);
+            } else {
+                crate::proxy::apply_for(&mut command, crate::proxy::Scope::Git);
+            }
         }
         prepare(&mut command);
         command.args(args).stderr(Stdio::piped());
@@ -1071,11 +1096,17 @@ impl Git {
         self
     }
 
+    /// 返回供插件使用的副本：不使用 askpass，联网时始终使用代理设置。
+    fn for_plugin(mut self) -> Self {
+        self.askpass = None;
+        self.plugin = true;
+        self
+    }
+
     /// 为 `command` 设置 [`Git::with_askpass`] 指定的 askpass 程序。
     ///
     /// `git` 优先使用凭据助手，没有结果时才运行该程序。`SSH_ASKPASS_REQUIRE` 使 `ssh` 不依赖
-    /// `DISPLAY` 和控制终端。WSL 发行版内的 `git` 经互操作运行该程序，`WSLENV` 另外列出
-    /// [`crate::wsl::ASKPASS_ENV`]；发行版禁用了互操作时程序无法运行，需要输入时 `git` 报错。
+    /// `DISPLAY` 和控制终端。
     fn ask_through(&self, root: &Path, command: &mut Command) {
         let Some(askpass) = &self.askpass else {
             return;
@@ -1087,10 +1118,7 @@ impl Git {
             .env("SSH_ASKPASS", &askpass.program)
             .env("SSH_ASKPASS_REQUIRE", "force")
             .env(ASKPASS_ENDPOINT, &askpass.endpoint);
-        if crate::wsl::locate_here(root).is_some() {
-            let list = format!("{}:{}", crate::wsl::GIT_ENV, crate::wsl::ASKPASS_ENV);
-            command.env("WSLENV", list);
-        } else if askpass.credential_helper && locate::runs_here(root) {
+        if askpass.credential_helper && locate::runs_here(root) {
             locate::add_credential_helper(command, &askpass.program);
         }
     }
@@ -1139,43 +1167,6 @@ impl Git {
         )
     }
 
-    /// 返回发布分支 `branch`（`None` 时是当前分支）时使用的远程：优先取分支和仓库配置的推送
-    /// 目标，其次是 `origin`，都没有时取第一个；跳过以 `-` 开头的远程名。
-    ///
-    /// # Errors
-    ///
-    /// 没有可用的远程或 `git` 运行失败时返回原因。
-    pub fn publish_target(&self, root: &Path, branch: Option<&str>) -> Result<String, String> {
-        let remotes = self.remotes(root, &Cancel::default())?;
-        let usable: Vec<&String> = remotes.iter().filter(|r| !r.starts_with('-')).collect();
-        if usable.is_empty() {
-            return Err(winc_i18n::t!("git-push-no-remote").to_owned());
-        }
-        if let [only] = usable.as_slice() {
-            return Ok((*only).clone());
-        }
-        let preferred = self.preferred_remote(root, branch);
-        publish_remote(&usable, &preferred)
-            .cloned()
-            .ok_or_else(|| winc_i18n::t!("git-push-no-remote").to_owned())
-    }
-
-    /// 分支 `branch`（`None` 时是当前分支）配置的推送目标，优先的在前，顺序和 `git push` 选择
-    /// 远程时相同；上游已不存在的分支仍然留着 `branch.<名字>.remote`。
-    fn preferred_remote(&self, root: &Path, branch: Option<&str>) -> Vec<String> {
-        let cancel = Cancel::default();
-        let branch = (branch.map(str::to_owned))
-            .unwrap_or_else(|| self.current_branch(root, &cancel).unwrap_or_default());
-        [
-            format!("branch.{branch}.pushRemote"),
-            "remote.pushDefault".to_owned(),
-            format!("branch.{branch}.remote"),
-        ]
-        .iter()
-        .filter_map(|key| self.config(root, key, &cancel))
-        .collect()
-    }
-
     fn command(&self, root: &Path) -> Command {
         let mut command = self.at(root);
         command
@@ -1215,34 +1206,22 @@ impl Git {
     /// 在返回的命令上另行设置。
     pub(super) fn at(&self, root: &Path) -> Command {
         // 远端主机上的仓库：以仓库为工作目录运行远端的 `git`，按名字在远端的 `PATH` 中查找
-        // （本机 `git` 的路径和本机 shell 的环境在远端没有意义），带上用户为那台主机设置的
-        // 变量。命令经 `process::run` 在该目录所在的主机上运行。
+        // （本机 `git` 的路径和本机 shell 的环境在远端没有意义），带上那台主机上登录 shell 的
+        // 环境和用户为它设置的变量。命令经 `process::run` 在该目录所在的主机上运行。
         if winc_backend::is_remote(root) {
             let mut command = Command::new("git");
+            let env = crate::remote_env::tool_env(root).into_iter();
             command
                 .current_dir(root)
-                .envs(crate::remote_env::tool_env(root, false));
+                .envs(env.filter(|(name, _)| !REPOSITORY_ENV.contains(&name.as_str())));
             return command;
         }
-        let mut command = match crate::wsl::locate_here(root) {
-            None => {
-                let mut command = self.shell.command(&self.program);
-                // 只对本机依赖 MSYS2 运行时的 `git` 关掉参数展开，原因见 `msys` 模块。
-                if self.msys {
-                    msys::set_options(&mut command);
-                }
-                command.arg("-C").arg(root);
-                command
-            }
-            Some(place) => {
-                let mut command = self.shell.command(Path::new("wsl.exe"));
-                crate::wsl::enter(&mut command, &place.distro);
-                command
-                    .args(["--exec", "git", "-C", &place.path])
-                    .env("WSLENV", crate::wsl::GIT_ENV);
-                command
-            }
-        };
+        let mut command = self.shell.command(&self.program);
+        // 只对本机依赖 MSYS2 运行时的 `git` 关掉参数展开，原因见 `msys` 模块。
+        if self.msys {
+            msys::set_options(&mut command);
+        }
+        command.arg("-C").arg(root);
         for name in REPOSITORY_ENV {
             command.env_remove(name);
         }
@@ -1251,28 +1230,33 @@ impl Git {
 
     /// 返回文件在 `git` 中的模式：可执行文件为 `100755`，其余为 `100644`。
     ///
-    /// Windows 无法读取发行版中文件的可执行位，因此在发行版内查询。查询失败时返回错误：按不可执行
-    /// 处理会使提交移除文件的可执行位。
-    fn file_mode(&self, path: &Path, cancel: &Cancel) -> Result<&'static str, String> {
-        if let Some(place) = crate::wsl::locate_here(path) {
-            let mut command = self.shell.command(Path::new("wsl.exe"));
-            crate::wsl::enter(&mut command, &place.distro);
-            command
-                .args(["--exec", "test", "-x", &place.path])
-                .stderr(Stdio::piped());
-            let output = process::run(&mut command, Vec::new(), SHOW_TIMEOUT, cancel)
-                .map_err(|e| describe(&e))?;
-            return mode_from_test(output.status.code()).ok_or_else(|| failure(&output.stderr));
-        }
-        #[cfg(unix)]
+    /// 文件系统没有可执行位时沿用暂存区中记录的模式。
+    fn file_mode(
+        &self,
+        root: &Path,
+        path: &Path,
+        relative: &OsStr,
+        cancel: &Cancel,
+    ) -> Result<&'static str, String> {
+        if let Ok(meta) = winc_backend::fs::metadata(path)
+            && let Some(unix) = meta.unix
         {
-            let executable =
-                |m: winc_backend::fs::Metadata| m.unix.is_some_and(|u| u.mode & 0o111 != 0);
-            if winc_backend::fs::metadata(path).is_ok_and(executable) {
-                return Ok("100755");
-            }
+            return Ok(if unix.mode & 0o111 != 0 {
+                "100755"
+            } else {
+                "100644"
+            });
         }
-        Ok("100644")
+        let mut command = self.command(root);
+        command
+            .args(["--literal-pathspecs", "ls-files", "--stage", "--"])
+            .arg(relative);
+        let entry = self.run(&mut command, SHOW_TIMEOUT, cancel)?;
+        Ok(if entry.starts_with(b"100755 ") {
+            "100755"
+        } else {
+            "100644"
+        })
     }
 
     fn run(
@@ -1412,15 +1396,6 @@ fn joined_arg(parts: &[&OsStr]) -> OsString {
     })
 }
 
-/// 把 `test -x` 的退出码转换为文件在 `git` 中的模式；其他退出码表示查询失败，返回 `None`。
-fn mode_from_test(code: Option<i32>) -> Option<&'static str> {
-    match code {
-        Some(0) => Some("100755"),
-        Some(1) => Some("100644"),
-        _ => None,
-    }
-}
-
 /// 会访问网络、需要代理的 `git` 子命令。
 const ONLINE: [&str; 6] = ["fetch", "pull", "push", "clone", "ls-remote", "remote"];
 
@@ -1439,25 +1414,6 @@ fn online<'a>(args: impl IntoIterator<Item = &'a OsStr>) -> bool {
         return ONLINE.iter().any(|command| arg == *command);
     }
     false
-}
-
-/// 选出发布分支（第一次推送）的远程：先按 `preferred`（当前分支和仓库配置的推送目标，优先的在前），
-/// 其次是 `origin`，都没有时取 `remotes` 中的第一个；没有远程时返回 `None`。
-///
-/// 与 `git push` 一致：没有配置推送目标时推到 `origin`。远程按名字排列，审阅他人的拉取请求时
-/// 添加的远程可能排在 `origin` 之前，不能直接取第一个。
-fn publish_remote<'a>(remotes: &[&'a String], preferred: &[String]) -> Option<&'a String> {
-    let named = |name: &str| {
-        remotes
-            .iter()
-            .find(|remote| remote.as_str() == name)
-            .copied()
-    };
-    preferred
-        .iter()
-        .find_map(|name| named(name))
-        .or_else(|| named("origin"))
-        .or_else(|| remotes.first().copied())
 }
 
 #[cfg(test)]

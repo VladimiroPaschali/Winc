@@ -136,11 +136,38 @@ fn a_caller_waits_until_its_tabs_close() {
     let folder = folder_with("caller", &[("COMMIT_EDITMSG", b"")]);
     let path = folder.join("COMMIT_EDITMSG");
     let mut app = App::for_test(Editor::default(), Config::default());
-    app.open_path(&path);
     let (answer, answered) = mpsc::channel();
-    app.wait_for_tabs(&[crate::cli::Target::path(path)], answer);
+    app.open_files_for_caller(&[crate::cli::Target::path(path)], Some(answer));
     assert_eq!(answered.try_recv(), Err(mpsc::TryRecvError::Empty));
     app.close_tab(0);
     assert_eq!(answered.try_recv(), Err(mpsc::TryRecvError::Disconnected));
     let _ = std::fs::remove_dir_all(&folder);
+}
+
+/// 同一文件同时在页面和文本编辑器中打开时，调用方只等自己打开的标签。
+#[test]
+fn caller_waits_for_the_requested_file_page() {
+    let dir = folder_with("caller-page", &[("tool.py", b"one\ntwo")]);
+    let mut target = crate::cli::Target::path(dir.join("tool.py"));
+    let mut app = App::for_test(Editor::default(), Config::default());
+    app.plugins = Some(Box::default());
+    app.code_fake_start("acme.a", "test");
+    app.code_fake_file_page("acme.a", "list", &["*.py"]);
+
+    let (answer, answered) = mpsc::channel();
+    app.open_files_for_caller(std::slice::from_ref(&target), Some(answer));
+    let page = app.editor.active().unwrap().id;
+    assert!(app.plugin_page_file(page).is_some());
+    target.pos = Some(winc_editor::goto::TargetPos::point(2, Some(3)));
+    app.open_files(&[target]);
+    app.editor.load(app.editor.active.unwrap());
+    app.run_when_loaded();
+    let text = app.editor.active().unwrap();
+    assert_eq!(text.selection.head, 6);
+    let text = text.id;
+    assert_eq!(answered.try_recv(), Err(mpsc::TryRecvError::Empty));
+    app.close_tab(app.editor.index_of(page).unwrap());
+    assert_eq!(answered.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+    assert!(app.editor.document(text).is_some());
+    let _ = std::fs::remove_dir_all(dir);
 }

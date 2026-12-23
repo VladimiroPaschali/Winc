@@ -10,7 +10,7 @@ use cpui_render::{Font, Frame, Rect};
 use crate::app::preview::pdf::text::SELECTION_ALPHA;
 use crate::app::preview::pdf::{GAP, PdfTool, ZOOM_RANGE};
 use crate::app::{App, Hover};
-use crate::theme::{Palette, RADIUS_POPUP};
+use winc_theme::{Palette, RADIUS_POPUP};
 
 /// 页面是否按深色主题重着色：深色主题下默认重着色，工具栏上可改为保留页面原本的颜色。
 fn recolored(app: &App) -> bool {

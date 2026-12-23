@@ -7,7 +7,9 @@
 use winc_i18n::t;
 
 use super::*;
-use crate::keymap::{self, Action};
+use crate::app::plugins::PluginTarget;
+use crate::app::plugins::code::{CodeProcessAction, CodeSource, CodeTarget};
+use winc_keymap::Action;
 
 /// 命令面板列出的命令列表。
 ///
@@ -15,7 +17,7 @@ use crate::keymap::{self, Action};
 pub fn palette() -> &'static [Action] {
     static LIST: std::sync::OnceLock<Vec<Action>> = std::sync::OnceLock::new();
     LIST.get_or_init(|| {
-        keymap::ACTIONS
+        winc_keymap::ACTIONS
             .iter()
             .copied()
             .filter(|a| a.in_palette())
@@ -127,7 +129,7 @@ impl App {
     /// 命令面板里查询（去掉开头的 `>`）在命令名 `text` 里命中的字符下标：画的时候标出来。
     pub(crate) fn palette_matched(&self, text: &str) -> Vec<usize> {
         let input = self.overlays.picker.input.text();
-        let input = if self.overlays.picker.snippets {
+        let input = if self.overlays.picker.snippets() {
             input
         } else {
             input.trim_start_matches('>')
@@ -140,18 +142,9 @@ impl App {
     /// 命令面板即预填 `>` 的快速打开；删除 `>` 后回到文件列表。
     pub(in crate::app) fn open_palette(&mut self) {
         self.finish_name_input();
-        self.overlays.picker.places = None;
-        self.overlays.picker.branch_rows = None;
-        self.overlays.picker.location_rows = None;
-        self.overlays.picker.folders = false;
-        self.overlays.picker.recent_files = false;
-        self.overlays.picker.languages = false;
-        self.overlays.picker.wsl_distros = false;
-        self.overlays.picker.snippets = false;
-        self.overlays.picker.python = None;
-        self.overlays.picker.notices = false;
-        self.overlays.picker.vim_list = None;
-        self.overlays.picker.remote = None;
+        self.overlays.picker.log_choices = None;
+        self.overlays.picker.tab_windows = None;
+        self.overlays.picker.mode = crate::app::workspace::picker::PickerMode::Text;
         self.overlays.picker.open = true;
         self.overlays.picker.doc = self.editor.active().map(|d| d.id);
         self.overlays.picker.input.set_text(">");
@@ -209,7 +202,17 @@ impl App {
         let dialogs = self.plugin_dialogs();
         let groups = self.plugin_input_groups();
         let installed = self.settings.listed.plugins;
-        if !commands.is_empty() || !dialogs.is_empty() || !groups.is_empty() || installed != 0 {
+        let pages = self
+            .contributions()
+            .map_or(0, |all| all.code_pages().count());
+        let processes = self.code_process_count();
+        if !commands.is_empty()
+            || !dialogs.is_empty()
+            || pages != 0
+            || processes != 0
+            || !groups.is_empty()
+            || installed != 0
+        {
             let query = needle(&query);
             let context = self.plugin_command_context();
             let mut added: Vec<_> = commands
@@ -252,7 +255,47 @@ impl App {
                     added.push((score, dialogs_base + index));
                 }
             }
-            let base = dialogs_base + dialogs.len();
+            let pages_base = dialogs_base + dialogs.len();
+            for index in 0..pages {
+                let Some((plugin, code, page)) = self.plugin_code_page(index) else {
+                    continue;
+                };
+                if page.preview.is_some() && !self.matches_preview(plugin, &page.id) {
+                    continue;
+                }
+                let title = t!(
+                    "settings-plugin-page-palette",
+                    name = code.name.as_ref(),
+                    title = page.title.as_str()
+                );
+                let english = format!("{}: Open {}", code.name, page.title);
+                if let Some(score) = palette_score(
+                    &query,
+                    &[
+                        title.as_str(),
+                        english.as_str(),
+                        page.title.as_str(),
+                        code.name.as_ref(),
+                        page.id.as_str(),
+                    ],
+                ) {
+                    added.push((score, pages_base + index));
+                }
+            }
+            let processes_base = pages_base + pages;
+            for index in 0..processes {
+                let Some((_, code, action)) = self.code_process_entry(index) else {
+                    continue;
+                };
+                let (title, english) = process_titles(code.name.as_ref(), action);
+                if let Some(score) = palette_score(
+                    &query,
+                    &[title.as_str(), english.as_str(), code.name.as_ref()],
+                ) {
+                    added.push((score, processes_base + index));
+                }
+            }
+            let base = processes_base + processes;
             for (index, group) in groups.iter().enumerate() {
                 let title = t!(
                     "settings-plugin-remembered-palette",
@@ -308,6 +351,23 @@ impl App {
             return Some((std::borrow::Cow::Owned(title), ""));
         }
         let offset = offset.checked_sub(dialogs.len())?;
+        if let Some((_, code, page)) = self.plugin_code_page(offset) {
+            let title = t!(
+                "settings-plugin-page-palette",
+                name = code.name.as_ref(),
+                title = page.title.as_str()
+            );
+            return Some((std::borrow::Cow::Owned(title), ""));
+        }
+        let pages = self
+            .contributions()
+            .map_or(0, |all| all.code_pages().count());
+        let offset = offset.checked_sub(pages)?;
+        if let Some((_, code, action)) = self.code_process_entry(offset) {
+            let (title, _) = process_titles(code.name.as_ref(), action);
+            return Some((std::borrow::Cow::Owned(title), ""));
+        }
+        let offset = offset.checked_sub(self.code_process_count())?;
         let groups = self.plugin_input_groups();
         let title = if let Some(group) = groups.get(offset) {
             t!(
@@ -352,6 +412,32 @@ impl App {
                 return;
             }
             let offset = offset - dialogs_len;
+            let target = self
+                .plugin_code_page(offset)
+                .map(|(plugin, _, page)| CodeTarget::Page {
+                    plugin: plugin.to_owned(),
+                    page: page.id.clone(),
+                });
+            if let Some(target) = target {
+                self.close_picker();
+                self.run_code_target(&target, CodeSource::Palette, PluginTarget::Active);
+                self.request_redraw();
+                return;
+            }
+            let pages = self
+                .contributions()
+                .map_or(0, |all| all.code_pages().count());
+            let offset = offset - pages;
+            let processes = self
+                .code_process_entry(offset)
+                .map(|(id, _, action)| (id.to_owned(), action));
+            if let Some((plugin, action)) = processes {
+                self.close_picker();
+                self.run_code_process_action(&plugin, action);
+                self.request_redraw();
+                return;
+            }
+            let offset = offset - self.code_process_count();
             let groups = self.plugin_input_groups();
             if let Some(plugin_id) = groups.get(offset).map(|group| group.plugin_id.clone()) {
                 self.close_picker();
@@ -371,9 +457,9 @@ impl App {
     }
 
     /// 返回命令面板第 `hit` 项对应的快捷键设置行（内置命令、插件命令、插件对话框）。
-    pub(crate) fn palette_shortcut_row(&self, hit: usize) -> Option<crate::keymap::RowId> {
+    pub(crate) fn palette_shortcut_row(&self, hit: usize) -> Option<winc_keymap::RowId> {
         if let Some(&action) = palette().get(hit) {
-            return Some(crate::keymap::RowId::Action(action));
+            return Some(winc_keymap::RowId::Action(action));
         }
         let target_id = hit.checked_sub(palette().len()).and_then(|offset| {
             let commands = self.plugin_commands();
@@ -390,7 +476,7 @@ impl App {
             .rows
             .iter()
             .position(|row| row.target.as_deref() == Some(target_id))?;
-        Some(crate::keymap::RowId::Plugin(index))
+        Some(winc_keymap::RowId::Plugin(index))
     }
 
     /// 关闭命令面板，打开「快捷键」设置页并直接开始编辑 `hit` 对应命令的快捷键。
@@ -408,5 +494,19 @@ impl App {
         self.history.commands.truncate(5);
         self.run_action(action);
         self.request_redraw();
+    }
+}
+
+/// 插件进程条目在命令面板中的标题和英文标题。
+fn process_titles(name: &str, action: CodeProcessAction) -> (String, String) {
+    match action {
+        CodeProcessAction::Restart => (
+            t!("settings-plugin-restart-palette", name = name),
+            format!("{name}: Restart Process"),
+        ),
+        CodeProcessAction::ShowLog => (
+            t!("settings-plugin-log-palette", name = name),
+            format!("{name}: Show Output"),
+        ),
     }
 }

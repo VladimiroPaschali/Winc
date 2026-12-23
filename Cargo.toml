@@ -25,14 +25,17 @@ winc-i18n = { path = "crates/winc-i18n" }
 winc-version = { path = "crates/winc-version" }
 winc-backend = { path = "crates/winc-backend" }
 winc-app = { path = "crates/winc-app" }
+winc-keymap = { path = "crates/winc-keymap" }
+winc-layout = { path = "crates/winc-layout" }
+winc-theme = { path = "crates/winc-theme" }
 winc-typeset = { path = "crates/winc-typeset" }
 winc-vim = { path = "crates/winc-vim" }
 winc-watch = { path = "crates/winc-watch" }
 
 # CPUI 的渲染层：文字整形、字形光栅化和 CPU 合成。
-cpui-render = "0.4.0"
+cpui-render = "0.4.3"
 # CPUI 的图标集：零依赖的线性图标几何数据。
-cpui-icons = "0.4.0"
+cpui-icons = "0.4.1"
 
 # 只把 LF、CR、CRLF 当换行。默认的 `unicode_lines` 还认 VT、FF、U+0085、U+2028、U+2029，
 # 行号会和编译器、git、grep 报的对不上（C 和 Python 源码里常见分页符 FF）。
@@ -42,7 +45,6 @@ unicode-segmentation = "1"
 icu_segmenter = { version = "2", default-features = false, features = ["compiled_data"] }
 unicode-width = "0.2"
 winit = "0.30"
-memmap2 = "0.9"
 memchr = "2"
 # Windows API，各 crate 共用一个版本（与 `softbuffer` 相同）。
 windows-sys = "0.59"
@@ -57,7 +59,7 @@ arboard = { version = "3", default-features = false }
 # 全局搜索遍历目录：遵守 .gitignore、.ignore 和全局忽略规则（`ripgrep` 使用的规则集）。
 ignore = "0.4"
 # 格式化超时时连同子进程一起杀掉整个进程组（`kill(-pgid)`）。
-# 本来就在依赖树里（winit、memmap2 都用它）。
+# 本来就在依赖树里（winit 用它）。
 libc = "0.2"
 # 终端的 VT 序列切分（VT 解析状态机），只有辅助进程 winc-pty 用到。
 vte = { version = "0.15", default-features = false, features = ["std"] }

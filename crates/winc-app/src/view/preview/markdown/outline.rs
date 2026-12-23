@@ -147,8 +147,8 @@ pub(super) fn draw_toc(app: &mut App, frame: &mut Frame<'_>, area: Rect, body: R
     let inner = TOC_PAD + 8.0;
     // 停留满 `TOC_HOVER_DELAY` 后展开；鼠标移过指示条时不展开。
     let rested = (app.preview.markdown.toc_rest)
-        .is_some_and(|since| since.elapsed() >= crate::theme::TOC_HOVER_DELAY);
-    let on_bar = app.scrollbar_active(crate::layout::Scrollbar::MarkdownToc);
+        .is_some_and(|since| since.elapsed() >= winc_theme::TOC_HOVER_DELAY);
+    let on_bar = app.scrollbar_active(winc_layout::Scrollbar::MarkdownToc);
     let hovered = rested && (on_bar || matches!(app.pointer.hover, Hover::MarkdownToc(_)));
     let pinned = app.state.markdown_toc_pinned;
     // 收起过渡中的列表仍然绘制，展开程度从 1 降到 0。
@@ -274,7 +274,7 @@ pub(super) fn draw_toc(app: &mut App, frame: &mut Frame<'_>, area: Rect, body: R
         frame.with_opacity(progress, |frame| {
             // 钉住后列表与预览融为一体：卡片的底色、边框和阴影随钉住的程度淡出。
             frame.with_opacity(1.0 - pinning, |frame| {
-                crate::view::draw_card(frame, p, reveal, crate::theme::RADIUS_POPUP, p.popup_bg);
+                crate::view::draw_card(frame, p, reveal, winc_theme::RADIUS_POPUP, p.popup_bg);
             });
             for (n, i) in (start..start + rows).enumerate() {
                 let (level, title, ..) = &headings[i];
@@ -285,7 +285,7 @@ pub(super) fn draw_toc(app: &mut App, frame: &mut Frame<'_>, area: Rect, body: R
                     TOC_ROW,
                 );
                 if app.pointer.hover == Hover::MarkdownToc(TocTarget::Heading(i)) {
-                    frame.rect_clipped(band, crate::theme::RADIUS_ROW, p.hover, reveal);
+                    frame.rect_clipped(band, winc_theme::RADIUS_ROW, p.hover, reveal);
                 }
                 let row_mid = band.y + band.h / 2.0;
                 let from = if i < shown { bar_y(i) } else { row_mid };
@@ -316,7 +316,7 @@ pub(super) fn draw_toc(app: &mut App, frame: &mut Frame<'_>, area: Rect, body: R
             );
             let pin_hovered = app.pointer.hover == Hover::MarkdownToc(TocTarget::Pin);
             if pin_hovered {
-                frame.rect_clipped(pin, crate::theme::RADIUS_ROW, p.hover, reveal);
+                frame.rect_clipped(pin, winc_theme::RADIUS_ROW, p.hover, reveal);
             }
             let color = match (pinned, pin_hovered) {
                 (true, _) => p.accent,

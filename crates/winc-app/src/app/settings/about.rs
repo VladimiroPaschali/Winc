@@ -60,7 +60,7 @@ impl App {
     /// 渲染并留存。
     pub(crate) fn product_logo(&mut self, size: u32) -> &[u8] {
         if self.settings.logo.as_ref().is_none_or(|&(s, _)| s != size) {
-            let rgba = super::app_icon::render(self.app_icon(), size);
+            let rgba = crate::app::setup::render_svg(crate::app::setup::ICON, size);
             self.settings.logo = Some((size, rgba));
         }
         self.settings.logo.as_ref().map_or(&[], |(_, rgba)| rgba)
@@ -73,7 +73,7 @@ impl App {
         if !self.settings.open {
             return;
         }
-        let about = self.settings.selected.page() == crate::layout::SettingsPage::About
+        let about = self.settings.selected.page() == winc_layout::SettingsPage::About
             && !self.settings_searching();
         if !about {
             self.settings.logo_played = false;
@@ -110,7 +110,7 @@ impl App {
         }
         let url = match setting {
             Setting::PluginRequired(..) => self.plugin_required_url(setting),
-            _ => crate::layout::about_link(setting),
+            _ => winc_layout::about_link(setting),
         };
         let Some(url) = url else {
             return;

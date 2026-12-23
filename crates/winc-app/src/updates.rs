@@ -22,6 +22,8 @@ use crate::winc::UpdateState;
 use appimage as platform;
 #[cfg(windows)]
 use installer as platform;
+#[cfg(windows)]
+pub(crate) use installer::system_powershell;
 pub use platform::FEED_FILE;
 
 /// 启动后第一次检查前的等待时间。
@@ -162,7 +164,11 @@ pub fn start(
     if UPDATER.set(updater).is_err() {
         return true;
     }
-    report(UpdateState::Idle);
+    if let Some(error) = platform::take_last_error() {
+        report(UpdateState::InstallFailed(error));
+    } else {
+        report(UpdateState::Idle);
+    }
     std::thread::spawn(move || {
         std::thread::sleep(FIRST_CHECK);
         loop {
@@ -260,6 +266,8 @@ pub fn install() {
         return;
     };
     let Some(item) = work(|w| w.item.clone()) else {
+        // 上次退出安装失败后刚重启时，当前进程尚未检查过 appcast；点「重试」时先重新检查。
+        check();
         return;
     };
     // 已经准备好的更新不重新下载：退出时运行的是那份核对过的文件。
@@ -309,8 +317,7 @@ pub fn after_exit() -> bool {
         return false;
     };
     let relaunch = RELAUNCH.load(Ordering::Relaxed);
-    platform::after_exit(&program, relaunch);
-    relaunch
+    platform::after_exit(&program, relaunch)
 }
 
 /// 调用应用注册的回调，通知更新状态的变化。

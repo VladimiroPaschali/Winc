@@ -7,7 +7,6 @@ use std::borrow::Cow;
 
 use winc_config::{AutoPair, AutoPairs};
 use winc_core::edit::{self, EditKind, EditOptions, Transaction};
-use winc_core::text::Aligned;
 use winc_core::transform::{self, Case, JsonLayout};
 use winc_core::{Lines, Restored, Selection, movement};
 use winc_syntax::{Highlighter, Language};
@@ -145,6 +144,8 @@ pub enum Command {
         /// 是否向下复制。
         down: bool,
     },
+    /// 把选中的文字重复一份，紧接在选区之后并选中。没有选区时向下复制整行。
+    Duplicate,
     /// 把选中的文字拖放到位置 `at`（字符偏移）：`copy` 为真时复制，否则移动。
     DropText {
         /// 放下的位置（字符偏移）。
@@ -168,6 +169,10 @@ pub enum Command {
         /// 是否按降序排列。
         descending: bool,
     },
+    /// 删除重复行，每组相同的行保留第一行。选区在一行之内时处理整个文件。
+    RemoveDuplicateLines,
+    /// 删除空行和只含空白的行。选区在一行之内时处理整个文件。
+    RemoveBlankLines,
     /// 合并行（`⌃J`）。
     JoinLines,
     /// 删除整个文件中每行行尾的空白。
@@ -259,7 +264,9 @@ impl Document {
             self.record_cursors();
         }
 
-        if self.has_cursors() && !matches!(command, Command::Undo | Command::Redo) {
+        // `Command::Duplicate` 的事务已包含全部选区。
+        let whole = matches!(command, Command::Undo | Command::Redo | Command::Duplicate);
+        if self.has_cursors() && !whole {
             self.execute_each(command, page_lines, tab_width, auto_pairs);
         } else {
             self.execute_one(command, page_lines, tab_width, auto_pairs);
@@ -390,37 +397,26 @@ impl Document {
             return;
         }
         let delta = self.line_delta(delta);
-        // CSV 按列对齐显示时，按绘制出的列位置上下移动，保持在同一列。
-        let rule = self.cell_rule(tab_width);
-        let (pos, goal) = match self.columns(tab_width) {
-            Some(columns) => movement::vertical(
-                &self.text,
-                self.selection.head,
-                delta,
-                self.goal_cell,
-                Aligned {
-                    columns: &columns,
-                    rule: rule.with_advance(winc_core::text::Advance::GRID),
-                },
-            ),
-            // 内联提示和色块的宽度因行而异，按各行自己的显示列换算。
-            None if !self.inlays.is_empty()
-                || self.shows_whole_line(self.text.line_of(before))
-                || self
-                    .shows_whole_line(self.text.line_of(before).saturating_add_signed(delta)) =>
-            {
-                self.indexed_vertical(delta, tab_width)
-            }
-            None => movement::vertical(
+        let line = self.text.line_of(before);
+        // CSV 按列对齐显示时，按绘制出的列位置上下移动，保持在同一列。内联提示和色块的宽度因行
+        // 而异。这些情况按各行自己的显示列换算。
+        let (pos, goal) = if self.columns(tab_width).is_some()
+            || !self.inlays.is_empty()
+            || self.shows_whole_line(line)
+            || self.shows_whole_line(line.saturating_add_signed(delta))
+        {
+            self.indexed_vertical(delta, tab_width)
+        } else {
+            movement::vertical(
                 &self.text,
                 self.selection.head,
                 delta,
                 self.goal_cell,
                 winc_core::text::Units {
-                    rule,
+                    rule: self.cell_rule(tab_width),
                     gaps: winc_core::text::Gaps::NONE,
                 },
-            ),
+            )
         };
         self.goal_cell = Some(goal);
         self.selection = self.selection.moved_to(pos, extend);
@@ -601,6 +597,7 @@ impl Document {
             Command::DeleteLine => edit::delete_lines(text, sel),
             &Command::MoveLines { down } => edit::move_lines(text, sel, down),
             &Command::CopyLines { down } => Some(edit::copy_lines(text, sel, down, &options)),
+            Command::Duplicate => Some(self.duplicate()),
             &Command::DropText { at, copy } => edit::drop_text(text, sel, at, copy),
             &Command::ChangeCase(case) => transform::change_case(text, sel, case),
             Command::TransposeChars => transform::transpose(text, sel),
@@ -611,6 +608,8 @@ impl Document {
             }
             &Command::OpenLine { below } => Some(edit::open_line(text, sel, below, &options)),
             &Command::SortLines { descending } => transform::sort_lines(text, sel, descending),
+            Command::RemoveDuplicateLines => transform::remove_duplicate_lines(text, sel),
+            Command::RemoveBlankLines => transform::remove_blank_lines(text, sel),
             Command::JoinLines => transform::join_lines(text, sel),
             Command::TrimTrailingWhitespace => transform::trim_trailing_whitespace(text, sel),
             // 只转换选区时，空的选区不转换（否则会转换整个文件）。

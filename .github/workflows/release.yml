@@ -29,6 +29,11 @@ on:
         type: choice
         options: [auto, signpath, pfx, none]
         default: auto
+      targets:
+        description: "Platforms to build on branch dry-run; tag releases always build all"
+        type: choice
+        options: [all, macos, linux, windows]
+        default: all
 
 permissions:
   contents: read
@@ -157,6 +162,7 @@ jobs:
   server-assets:
     name: Stage remote servers
     needs: [prepare, remote-servers, windows-servers]
+    if: needs.prepare.outputs.release-tag != '' || inputs.targets == '' || inputs.targets == 'all'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -187,6 +193,9 @@ jobs:
   macos-arm64:
     name: macOS arm64
     needs: [prepare, remote-servers, windows-servers]
+    if: >-
+      needs.prepare.outputs.release-tag != '' || inputs.targets == ''
+      || inputs.targets == 'all' || inputs.targets == 'macos'
     uses: ./.github/workflows/release-macos.yml
     with:
       source-sha: ${{ needs.prepare.outputs.source-sha }}
@@ -195,11 +204,15 @@ jobs:
         ${{ (inputs.macos_runner == 'avrea'
         || (inputs.macos_runner != 'github' && vars.RELEASE_MACOS_RUNNER == 'avrea'))
         && 'avrea-macos-26-8-vcpu' || 'macos-26' }}
+      environment: ${{ needs.prepare.outputs.channel == 'nightly' && 'nightly' || 'release' }}
     secrets: inherit
 
   macos-x64:
     name: macOS x64
     needs: [prepare, remote-servers, windows-servers]
+    if: >-
+      needs.prepare.outputs.release-tag != '' || inputs.targets == ''
+      || inputs.targets == 'all' || inputs.targets == 'macos'
     uses: ./.github/workflows/release-macos.yml
     with:
       source-sha: ${{ needs.prepare.outputs.source-sha }}
@@ -208,29 +221,41 @@ jobs:
         ${{ (inputs.macos_runner == 'avrea'
         || (inputs.macos_runner != 'github' && vars.RELEASE_MACOS_RUNNER == 'avrea'))
         && 'avrea-macos-26-8-vcpu' || 'macos-26' }}
+      environment: ${{ needs.prepare.outputs.channel == 'nightly' && 'nightly' || 'release' }}
     secrets: inherit
 
   linux-x64:
     name: Linux x64
     needs: [prepare, remote-servers, windows-servers]
+    if: >-
+      needs.prepare.outputs.release-tag != '' || inputs.targets == ''
+      || inputs.targets == 'all' || inputs.targets == 'linux'
     uses: ./.github/workflows/release-linux.yml
     with:
       source-sha: ${{ needs.prepare.outputs.source-sha }}
       arch: x64
+      environment: ${{ needs.prepare.outputs.channel == 'nightly' && 'nightly' || 'release' }}
     secrets: inherit
 
   linux-arm64:
     name: Linux arm64
     needs: [prepare, remote-servers, windows-servers]
+    if: >-
+      needs.prepare.outputs.release-tag != '' || inputs.targets == ''
+      || inputs.targets == 'all' || inputs.targets == 'linux'
     uses: ./.github/workflows/release-linux.yml
     with:
       source-sha: ${{ needs.prepare.outputs.source-sha }}
       arch: arm64
+      environment: ${{ needs.prepare.outputs.channel == 'nightly' && 'nightly' || 'release' }}
     secrets: inherit
 
   windows-x64:
     name: Windows x64
     needs: [prepare, remote-servers, windows-servers]
+    if: >-
+      needs.prepare.outputs.release-tag != '' || inputs.targets == ''
+      || inputs.targets == 'all' || inputs.targets == 'windows'
     permissions:
       actions: read
       contents: read
@@ -240,12 +265,19 @@ jobs:
     with:
       source-sha: ${{ needs.prepare.outputs.source-sha }}
       arch: x64
-      signing: ${{ inputs.windows_signing || 'auto' }}
+      signing: >-
+        ${{ (inputs.windows_signing != '' && inputs.windows_signing != 'auto')
+        && inputs.windows_signing
+        || (needs.prepare.outputs.channel == 'nightly' && 'none' || 'auto') }}
+      environment: ${{ needs.prepare.outputs.channel == 'nightly' && 'nightly' || 'release' }}
     secrets: inherit
 
   windows-arm64:
     name: Windows arm64
     needs: [prepare, remote-servers, windows-servers]
+    if: >-
+      needs.prepare.outputs.release-tag != '' || inputs.targets == ''
+      || inputs.targets == 'all' || inputs.targets == 'windows'
     permissions:
       actions: read
       contents: read
@@ -255,7 +287,11 @@ jobs:
     with:
       source-sha: ${{ needs.prepare.outputs.source-sha }}
       arch: arm64
-      signing: ${{ inputs.windows_signing || 'auto' }}
+      signing: >-
+        ${{ (inputs.windows_signing != '' && inputs.windows_signing != 'auto')
+        && inputs.windows_signing
+        || (needs.prepare.outputs.channel == 'nightly' && 'none' || 'auto') }}
+      environment: ${{ needs.prepare.outputs.channel == 'nightly' && 'nightly' || 'release' }}
     secrets: inherit
 
   publish:
@@ -284,12 +320,31 @@ jobs:
           pattern: release-assets-*
           path: release-assets
           merge-multiple: true
-      # One writer creates the draft and SHA256SUMS only after all six targets pass
-      # verification. Publishing the draft, and deploying it to winc.si, remain human steps.
+      # One writer creates the draft (or publishes a nightly prerelease) and SHA256SUMS only after
+      # all six targets pass verification. Publishing stable/beta drafts remains a human step.
       - name: Upload release assets
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ needs.prepare.outputs.release-tag }}
           SOURCE_SHA: ${{ needs.prepare.outputs.source-sha }}
-        run: node release/common/publish.mjs --tag "$RELEASE_TAG" --sha "$SOURCE_SHA" --dir release-assets
+          CHANNEL: ${{ needs.prepare.outputs.channel }}
+        run: |
+          args=(--tag "$RELEASE_TAG" --sha "$SOURCE_SHA" --dir release-assets)
+          if [[ "$CHANNEL" == nightly ]]; then
+            args+=(--publish --keep-nightly 14)
+          fi
+          node release/common/publish.mjs "${args[@]}"
+      - name: Notify Winc.si for nightly release
+        if: needs.prepare.outputs.channel == 'nightly'
+        env:
+          GH_TOKEN: ${{ secrets.WINC_SITE_DISPATCH_TOKEN }}
+          TAG: ${{ needs.prepare.outputs.release-tag }}
+        run: |
+          if [[ -z "${GH_TOKEN:-}" ]]; then
+            echo "::notice::WINC_SITE_DISPATCH_TOKEN is not set; skipping automatic Winc.si dispatch."
+            exit 0
+          fi
+          gh api --method POST repos/DEEIX-AI/Winc.si/dispatches \
+            -f event_type=winc-release \
+            -f "client_payload[tag]=$TAG"

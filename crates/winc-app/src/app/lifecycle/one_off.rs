@@ -213,21 +213,8 @@ impl App {
         saved
     }
 
-    /// 记下另一个 `winc --wait` 在等的 `targets` 的标签：全部关闭后丢弃 `answer`，该进程随之
-    /// 退出。没有打开任何一个时当即丢弃。
-    pub(crate) fn wait_for_tabs(
-        &mut self,
-        targets: &[crate::cli::Target],
-        answer: mpsc::Sender<bool>,
-    ) {
-        let ids: Vec<DocumentId> = (targets.iter())
-            .filter_map(|target| {
-                let path = self.editor.document_path(&target.path);
-                let mut documents = self.editor.documents.iter();
-                let found = documents.find(|doc| doc.path.as_ref() == Some(&path));
-                found.map(|doc| doc.id)
-            })
-            .collect();
+    /// 等最后一个标签关闭后丢弃答复通道，没有打开任何标签时立即丢弃。
+    pub(super) fn wait_for_tabs(&mut self, ids: Vec<DocumentId>, answer: mpsc::Sender<bool>) {
         if !ids.is_empty() {
             self.one_off.callers.push((ids, answer));
         }

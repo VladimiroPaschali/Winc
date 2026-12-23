@@ -233,7 +233,7 @@ fn draw_group_row(
     {
         let strip = actions_home(band, actions.len(), tail);
         draw_row_actions(app, frame, (strip, actions), list, hits);
-    } else if group != CommitGroup::Conflicts {
+    } else if group != CommitGroup::Conflicts && app.git_line_counts_shown() {
         let entries = members.iter().filter_map(|&idx| status.entries.get(idx));
         let stats = group_line_stats(status, entries, r.staging, group == CommitGroup::Staged);
         if let Some(stat) = LineStatLayout::place(
@@ -436,17 +436,13 @@ fn draw_file_row(
         .flatten()
         .filter(|p| !p.as_os_str().is_empty())
         .map(|p| p.to_string_lossy());
-    // 名字用正文色（删除的文件用次要色），状态是右端一个上色的字母（M、U、D 等）；
-    // 整行名字上色后颜色过多，不易分辨。
-    let change = match (r.staging, group) {
-        (true, Some(CommitGroup::Staged)) => entry.staged.unwrap_or_else(|| entry.shown()),
-        (true, Some(CommitGroup::Changes)) => entry.unstaged.unwrap_or_else(|| entry.shown()),
-        _ => entry.shown(),
-    };
+    let side = r.staging.then_some(group == Some(CommitGroup::Staged));
+    let change = file_change(entry, side);
+    let color = git_color(p, change);
     let letter = change.letter().to_string();
     let letter_w = frame.measure(Font::ui(app.fonts.ui_small), &letter);
     let letter_x = band.right() - END_CENTER - letter_w / 2.0;
-    let stat = (actions.is_none() && !wanted)
+    let stat = (actions.is_none() && !wanted && app.git_line_counts_shown())
         .then(|| {
             let stats =
                 file_line_stats(status, entry, r.staging, group == Some(CommitGroup::Staged));
@@ -504,11 +500,9 @@ fn draw_file_row(
         if let Some(stat) = &stat {
             stat.draw(app, frame, band, opacity, list);
         }
-        let ink = git_color(p, change);
-        let ink = ink.alpha(ink.a * opacity);
+        let ink = color.alpha(color.a * opacity);
         ui_text_small(frame, app, letter_x, band, &letter, ink, list);
     }
-    let color = file_color(change, p);
     let name_end = if wanted || retracting {
         text_x + view.width
     } else {

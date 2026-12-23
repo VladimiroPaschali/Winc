@@ -112,9 +112,9 @@ pub struct Matcher {
     pieces: Option<Pieces>,
     /// 在多行文本块上预先查找候选位置的正则（见 [`Self::block_find`]）。
     ///
-    /// `^`、`$` 按行首、行尾匹配，换行识别 `\n`、`\r\n`、`\r`。查询含 `\A`、`\z`（无法放宽），
-    /// 或使用 `Kind::Literal`、跨行查找时为 `None`。查询用到环视、反向引用时，这里是
-    /// `relaxed` 放宽后的版本；调用方给出必含的文字时（见 [`Self::requiring`]），这里只找这段文字。
+    /// `^`、`$` 按行首、行尾匹配，换行识别 `\n`、`\r\n`、`\r`。使用 `Kind::Literal` 或跨行查找时
+    /// 为 `None`。查询用到环视、反向引用时，这里是 `relaxed` 放宽后的版本。
+    /// 调用方给出必含的文字时（见 [`Self::requiring`]），这里只找这段文字。
     block: Option<Regex>,
     /// 是否有匹配因回溯超出 `fancy-regex` 的上限而放弃：放弃的那一处之后，同一行（跨行查找时为
     /// 整篇文本）不再查找，结果不完整。
@@ -327,10 +327,7 @@ impl Matcher {
             let regex = Pattern::new(pattern, !options.case_sensitive, multiline)?;
             let plain = match regex {
                 _ if !required.is_empty() => Some(Cow::Owned(regex::escape(required))),
-                Pattern::Plain(_) if !pattern.contains("\\A") && !pattern.contains("\\z") => {
-                    Some(Cow::Borrowed(pattern))
-                }
-                Pattern::Plain(_) => None,
+                Pattern::Plain(_) => Some(Cow::Borrowed(pattern)),
                 Pattern::Fancy(_) => relaxed(pattern).map(Cow::Owned),
             };
             if !multiline && let Some(plain) = plain {
@@ -578,14 +575,15 @@ pub fn relaxed(pattern: &str) -> Option<String> {
     Some(out)
 }
 
-/// 是否需要跨行查找：查询含换行符，或正则模式下含 `\n`、`\r`、`\W`（`\W` 也能匹配换行符）。
+/// 是否需要跨行查找：查询含换行符，或正则模式下含 `\n`、`\r`、`\W`（`\W` 也能匹配换行符），
+/// 或含只在整篇文本的开头、结尾匹配的 `\A`、`\z`、`\Z`。
 pub fn is_multiline(query: &str, regex: bool) -> bool {
     if query.contains('\n') {
         return true;
     }
     let mut chars = query.chars();
     while let Some(c) = chars.next() {
-        if regex && c == '\\' && matches!(chars.next(), Some('n' | 'r' | 'W')) {
+        if regex && c == '\\' && matches!(chars.next(), Some('n' | 'r' | 'W' | 'A' | 'z' | 'Z')) {
             return true;
         }
     }

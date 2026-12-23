@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { releaseAssets, releasePlatforms, requireFile } from "./collect-assets.mjs";
+import { channelOf } from "./config.mjs";
 import { serverAsset, serverSystems } from "./servers.mjs";
 import { workspaceVersion } from "./version.mjs";
 
@@ -70,26 +71,58 @@ function existingDraft(releases, tag) {
   return matches[0];
 }
 
-function releaseNotes(version) {
+export function releaseNotes(version, { tag = `v${version}`, repository = "DEEIX-AI/Winc" } = {}) {
   const stem = `Winc-${version}`;
+  const base = `https://github.com/${repository}/releases/download/${encodeURIComponent(tag)}`;
+  const link = (label, file) => `[${label}](${base}/${encodeURIComponent(file)})`;
   const archX64 = releaseAssets("linux-x64", version).find((asset) => asset.directory === "arch");
   const archArm64 = releaseAssets("linux-arm64", version).find((asset) => asset.directory === "arch");
-  return `### ⏬ Download
+  const linuxX64 = [
+    link("AppImage", `${stem}-linux-x64.AppImage`),
+    link(".deb", `${stem}-linux-x64.deb`),
+    link(".rpm", `${stem}-linux-x64.rpm`),
+    ...(archX64 ? [link("Arch", archX64.name)] : []),
+  ].join(" · ");
+  const linuxArm64 = [
+    link("AppImage", `${stem}-linux-arm64.AppImage`),
+    link(".deb", `${stem}-linux-arm64.deb`),
+    link(".rpm", `${stem}-linux-arm64.rpm`),
+    ...(archArm64 ? [link("Arch", archArm64.name)] : []),
+  ].join(" · ");
+  const header = channelOf(version) === "stable"
+    ? `<!-- Write English release notes above <details> and Simplified Chinese inside <details>. -->
 
-| Platform | Download |
+<details>
+<summary>中文更新日志</summary>
+
+</details>
+
+`
+    : "";
+  return `${header}### ⏬ Download
+
+#### macOS
+
+| Architecture | Installer |
 | --- | --- |
-| macOS · Apple silicon | \`${stem}-macos-arm64.dmg\` |
-| macOS · Intel | \`${stem}-macos-x64.dmg\` |
-| Linux · x86_64 | \`${stem}-linux-x64.AppImage\`, \`.deb\` or \`.rpm\` |
-| Linux · ARM64 | \`${stem}-linux-arm64.AppImage\`, \`.deb\` or \`.rpm\` |
-${archX64 ? `| Arch Linux · x86_64 | \`${archX64.name}\` |\n` : ""}${archArm64 ? `| Arch Linux ARM · ARM64 | \`${archArm64.name}\` |\n` : ""}| Windows · x86_64 | \`${stem}-windows-x64-setup.exe\` |
-| Windows · x86_64 · MSI | \`${stem}-windows-x64.msi\` |
-| Windows · x86_64 · Portable | \`${stem}-windows-x64-portable.zip\` |
-| Windows · ARM64 | \`${stem}-windows-arm64-setup.exe\` |
-| Windows · ARM64 · MSI | \`${stem}-windows-arm64.msi\` |
-| Windows · ARM64 · Portable | \`${stem}-windows-arm64-portable.zip\` |
+| Apple silicon (arm64) | ${link(`${stem}-macos-arm64.dmg`, `${stem}-macos-arm64.dmg`)} |
+| Intel (x86_64) | ${link(`${stem}-macos-x64.dmg`, `${stem}-macos-x64.dmg`)} |
 
-Checksums are in \`SHA256SUMS\`. The signed \`appcast-*.xml\` files are the in-app update feeds deployed to winc.si, and the \`winc-server-*\` files are the remote servers Winc downloads from there for SSH hosts.
+#### Windows
+
+| Architecture | Installer (Recommended) | MSI | Portable |
+| --- | --- | --- | --- |
+| x86_64 | ${link("Setup (.exe)", `${stem}-windows-x64-setup.exe`)} | ${link("MSI (.msi)", `${stem}-windows-x64.msi`)} | ${link("Portable (.zip)", `${stem}-windows-x64-portable.zip`)} |
+| ARM64 | ${link("Setup (.exe)", `${stem}-windows-arm64-setup.exe`)} | ${link("MSI (.msi)", `${stem}-windows-arm64.msi`)} | ${link("Portable (.zip)", `${stem}-windows-arm64-portable.zip`)} |
+
+#### Linux
+
+| Architecture | Packages |
+| --- | --- |
+| x86_64 | ${linuxX64} |
+| ARM64 | ${linuxArm64} |
+
+Checksums are in ${link("SHA256SUMS", "SHA256SUMS")}. The signed \`appcast-*.xml\` files are the in-app update feeds, and \`winc-server-*\` are the remote servers downloaded automatically for SSH hosts.
 `;
 }
 
@@ -102,9 +135,15 @@ async function main() {
   const tag = value("--tag");
   const sha = value("--sha");
   if (!/^[0-9a-f]{40}$/.test(sha)) throw new Error("--sha must be an immutable Git commit");
+  const publish = args.includes("--publish");
+  const keepNightly = args.includes("--keep-nightly") ? Number(value("--keep-nightly")) : 0;
   const repository = process.env.GH_REPO;
   const directory = value("--dir");
   const version = workspaceVersion(process.cwd());
+  const channel = channelOf(version);
+  if ((publish || keepNightly > 0) && channel !== "nightly") {
+    throw new Error("--publish and --keep-nightly are allowed only for nightly releases");
+  }
   const files = await assembleRelease({ version, tag, directory });
   // A dry run exercises manifest/checksum generation without a GitHub write.
   if (args.includes("--dry-run")) {
@@ -116,7 +155,8 @@ async function main() {
   const commit = JSON.parse(gh(["api", `repos/${repository}/commits/${encodeURIComponent(`refs/tags/${tag}`)}`]));
   if (commit.sha !== sha) throw new Error(`${tag} moved since the build started (${sha} -> ${commit.sha})`);
   const pages = JSON.parse(gh(["api", `repos/${repository}/releases?per_page=100`, "--paginate", "--slurp"]));
-  let release = existingDraft(pages.flat(), tag);
+  const allReleases = pages.flat();
+  let release = existingDraft(allReleases, tag);
   const unexpected = (release?.assets ?? []).filter(({ name }) => !files.includes(name));
   if (unexpected.length) {
     throw new Error(`draft contains assets outside this build; remove or reconcile them before retrying: ${unexpected.map(({ name }) => name).join(", ")}`);
@@ -124,15 +164,34 @@ async function main() {
   if (!release) {
     // The tag already exists and was verified above. An explicit target_commitish
     // can require workflow-write permission, which GITHUB_TOKEN cannot grant.
-    release = JSON.parse(gh(["api", "--method", "POST", `repos/${repository}/releases`, "--input", "-"], JSON.stringify({
+    const body = {
       tag_name: tag, name: tag, draft: true,
-      prerelease: version.includes("-"), body: releaseNotes(version),
-    })));
+      prerelease: version.includes("-"), body: releaseNotes(version, { tag, repository }),
+    };
+    release = JSON.parse(gh(["api", "--method", "POST", `repos/${repository}/releases`, "--input", "-"], JSON.stringify(body)));
   }
   gh(["release", "upload", tag, ...files.map((name) => join(directory, name)), "--repo", repository, "--clobber"]);
-  console.log(`Draft release ready: ${release.html_url}`);
+  if (publish) {
+    release = JSON.parse(gh(["api", "--method", "PATCH", `repos/${repository}/releases/${release.id}`, "--input", "-"], JSON.stringify({
+      draft: false, prerelease: true, make_latest: "false",
+    })));
+  }
+  if (keepNightly > 0) {
+    const nightlies = allReleases
+      .filter((r) => r.id !== release.id && !r.draft && r.prerelease && /^v\d+\.\d+\.\d+-nightly\.\d+$/.test(r.tag_name))
+      .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
+    for (const stale of nightlies.slice(Math.max(0, keepNightly - 1))) {
+      gh(["api", "--method", "DELETE", `repos/${repository}/releases/${stale.id}`]);
+      try {
+        gh(["api", "--method", "DELETE", `repos/${repository}/git/refs/tags/${encodeURIComponent(stale.tag_name)}`]);
+      } catch {
+        // Ignore missing tag if it was already removed.
+      }
+    }
+  }
+  console.log(`${publish ? "Nightly prerelease published" : "Draft release ready"}: ${release.html_url}`);
   if (process.env.GITHUB_STEP_SUMMARY) {
-    appendFileSync(process.env.GITHUB_STEP_SUMMARY, `Draft release: ${release.html_url}\n\nBuilt from ${sha}; uploaded ${files.length} files.\n`);
+    appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${publish ? "Nightly prerelease" : "Draft release"}: ${release.html_url}\n\nBuilt from ${sha}; uploaded ${files.length} files.\n`);
   }
 }
 

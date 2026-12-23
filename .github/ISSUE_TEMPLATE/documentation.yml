@@ -10,7 +10,7 @@ body:
       description: >-
         Link to the page or file (README, winc.si, release notes), or name the screen where the
         text appears.
-      placeholder: "README.md#building-from-source, Settings → Editor, Release Notes 0.1.970"
+      placeholder: "README.md#building-from-source, Settings → Editor, Release Notes 0.3.1030"
     validations:
       required: true
   - type: input
@@ -20,9 +20,9 @@ body:
       description: >-
         The version you use, shown in Settings → About or by running `winc --version`, so the text
         can be checked against that version.
-      placeholder: "0.1.970"
+      placeholder: "0.3.1030"
     validations:
-      required: true
+      required: false
   - type: textarea
     id: issue
     attributes:

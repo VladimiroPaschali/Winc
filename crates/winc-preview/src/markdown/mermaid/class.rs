@@ -102,6 +102,7 @@ pub(super) fn parse(lines: &[&str]) -> Option<Class> {
             b.class.groups.push(Group {
                 title: label(title),
                 members: Vec::new(),
+                dir: None,
             });
             b.open.push(b.class.groups.len() - 1);
         } else if line == "}" {

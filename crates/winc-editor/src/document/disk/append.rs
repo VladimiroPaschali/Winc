@@ -32,6 +32,7 @@ pub(super) enum Appended {
         rope: Rope,
         len: u64,
         mtime: Option<Stamp>,
+        source: loaded::Source,
     },
     /// 行索引已经扩展好的大文件，换掉原来那份。
     Large {
@@ -93,6 +94,7 @@ fn read_rope(path: &Path, mut rope: Rope, disk_len: u64, bom: u64) -> Option<App
     // 文件信息与随后各段的读取来自同一次打开。
     let opened = winc_backend::fs::open(path, 0).ok()?;
     let metadata = opened.metadata;
+    let source = loaded::Source::opened(&opened);
     let file = opened.into_handle();
     let (old, new) = (disk_len, metadata.len);
     if new <= old || new - old > MAX_APPEND || new > LARGE_FILE {
@@ -147,13 +149,16 @@ fn read_rope(path: &Path, mut rope: Rope, disk_len: u64, bom: u64) -> Option<App
         rope,
         len: old + complete as u64,
         mtime: metadata.modified,
+        source,
     })
 }
 
 impl Document {
     /// 能只读追加部分时返回所需的内容副本：编码是 UTF-8，大文件还要能复制文件句柄。
     pub(super) fn append_source(&self) -> Option<Append> {
-        if !matches!(self.encoding, Encoding::Utf8 | Encoding::Utf8Bom) {
+        if self.unsupported.is_some()
+            || !matches!(self.encoding, Encoding::Utf8 | Encoding::Utf8Bom)
+        {
             return None;
         }
         match &self.text {
@@ -178,9 +183,16 @@ impl Document {
         // 最后一行可能变长，其列索引不再可用。
         self.whole.forget();
         match appended {
-            Appended::Rope { rope, len, mtime } => {
+            Appended::Rope {
+                rope,
+                len,
+                mtime,
+                source,
+            } => {
                 self.text = Content::Rope(rope);
                 (self.disk_len, self.disk_mtime) = (len, mtime);
+                // 文件可能被重命名替换，来源须与读到追加内容的那次打开一致。
+                self.source = Some(source);
                 self.appended_rope(line);
             }
             // 大文件：原文留在磁盘上，换上行索引向后扩展过的那份。

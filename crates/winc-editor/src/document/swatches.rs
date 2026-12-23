@@ -2,8 +2,8 @@
 //! `rgb()`、`rgba()`、`hsl()`、`hsla()`。
 //!
 //! 色块与内联提示一样占用虚拟宽度（见 `lsp::inlays`）。只扫描绘制的行，结果记在 [`SwatchScan`]
-//! 中；编辑后只重新扫描改动行及其下方的可见行。字面量前后不能紧接字母、数字或下划线。十六进制
-//! 颜色须位于字符串中或着色为数字，颜色函数不在注释中即可。
+//! 中；编辑后只重新扫描改动行及其下方的可见行。十六进制颜色须位于字符串中或着色为数字，前后须
+//! 为空白、引号、括号或常见分隔符；颜色函数前后不能紧接字母、数字或下划线且不在注释中。
 
 use std::ops::Range;
 
@@ -376,9 +376,49 @@ fn word(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_'
 }
 
+/// 十六进制颜色之前允许紧接的字符。
+fn hex_prefix(b: u8) -> bool {
+    b.is_ascii_whitespace()
+        || matches!(
+            b,
+            b'"' | b'\'' | b'`' | b'(' | b'[' | b'{' | b',' | b':' | b'=' | b';'
+        )
+}
+
+/// 十六进制颜色（或 CSS `!important`）之后的剩余字节是否以合法结束边界开头。
+fn hex_end(rest: &[u8]) -> bool {
+    match rest.first() {
+        None => true,
+        Some(&b)
+            if b.is_ascii_whitespace()
+                || matches!(
+                    b,
+                    b'"' | b'\'' | b'`' | b')' | b']' | b'}' | b',' | b';' | b':'
+                ) =>
+        {
+            true
+        }
+        // 字符串内的转义引号与空白转义（如 `\"#00ff00\"`、`"#ff0000\n"`）。
+        Some(b'\\') => matches!(rest.get(1), Some(b'"' | b'\'' | b'n' | b'r' | b't')),
+        // CSS 紧跟块注释（如 `color: #fff/*comment*/;`）。
+        Some(b'/') => rest.get(1) == Some(&b'*'),
+        Some(_) => false,
+    }
+}
+
+/// 十六进制颜色之后的剩余字节是否以合法边界开头（包含 CSS 的 `!important`）。
+fn hex_suffix(rest: &[u8]) -> bool {
+    if hex_end(rest) {
+        return true;
+    }
+    rest.get(..10)
+        .is_some_and(|head| head.eq_ignore_ascii_case(b"!important"))
+        && hex_end(&rest[10..])
+}
+
 /// 解析从第 `i` 个字节（`#`）开始的十六进制颜色，返回（字面量的字节数，颜色）。
 fn hex_color(bytes: &[u8], i: usize) -> Option<(usize, [u8; 4])> {
-    if i > 0 && (word(bytes[i - 1]) || bytes[i - 1] == b'&') {
+    if i > 0 && !hex_prefix(bytes[i - 1]) {
         return None;
     }
     let rest = &bytes[i + 1..];
@@ -387,7 +427,7 @@ fn hex_color(bytes: &[u8], i: usize) -> Option<(usize, [u8; 4])> {
         .take(9)
         .take_while(|b| b.is_ascii_hexdigit())
         .count();
-    if rest.get(digits).is_some_and(|&b| word(b)) {
+    if !hex_suffix(&rest[digits..]) {
         return None;
     }
     let d = |k: usize| match rest[k] {

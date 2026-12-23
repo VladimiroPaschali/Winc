@@ -8,7 +8,7 @@ use winit::keyboard::{Key, NamedKey};
 
 use super::*;
 use crate::app::plugins::{CommunityError, PluginCatalog, PluginGitOutcome};
-use crate::layout::{CommunityAction, CommunityView, PluginTab, Setting};
+use winc_layout::{CommunityAction, CommunityView, PluginTab, Setting};
 
 pub(super) use crate::app::plugins::COMMUNITY_SAMPLE;
 
@@ -27,7 +27,7 @@ fn registry_source(repository: &str) -> winc_config::PluginSource {
 #[test]
 fn standalone_community_install_keeps_errors_visible_and_accepts_retry_and_cancel() {
     let dir = search_folder("settings-community-install");
-    let mut app = super::git::plugin_app(&dir, &dir.join("plugins"));
+    let mut app = plugin_app(&dir, &dir.join("plugins"));
     app.window.settings_only = true;
     let fail_download = |app: &mut App| {
         let dialog = app.overlays.form_dialog.as_ref().unwrap();
@@ -384,7 +384,7 @@ fn stale_index_and_restart_cannot_reactivate_a_revoked_commit() {
     let root = dir.join("plugins");
     let id = "acme.zig";
     super::git::write_manifest(&root.join(id), id, "Zig", "0.9.0");
-    let mut app = super::git::plugin_app(&dir, &root);
+    let mut app = plugin_app(&dir, &root);
     let mut source = registry_source("acme/winc-zig");
     source.commit = "c".repeat(40);
     app.state.record_plugin_source(id, source);
@@ -404,10 +404,10 @@ fn stale_index_and_restart_cannot_reactivate_a_revoked_commit() {
     app.load_community_body_for_test(&old);
     assert!(!app.plugin_on(0));
 
-    let mut restarted = super::git::plugin_app(&dir, &root);
+    let mut restarted = plugin_app(&dir, &root);
     restarted.state = winc_config::State::parse(&app.state.to_json());
     restarted.config.plugins_active.insert(id.into(), true);
-    super::git::reload_plugins(&mut restarted, &root);
+    reload_plugins(&mut restarted, &root);
     assert!(!restarted.plugin_on(0));
     delete_for_test(&dir).unwrap();
 }

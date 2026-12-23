@@ -193,6 +193,8 @@ Host -oProxyCommand=x a;b
 #[ignore = "需要一台可以免输入登录的主机"]
 fn over_ssh() {
     let target = Target::new(&std::env::var("WINC_TEST_SSH_TARGET").unwrap()).unwrap();
+    let progress: programs::Progress = Arc::new(|_| {});
+    let failed = Arc::default();
     let visit = |folder| {
         open(
             &target,
@@ -202,6 +204,8 @@ fn over_ssh() {
             None,
             &remote::Abort::default(),
             &|_| {},
+            &progress,
+            &failed,
         )
     };
     let home = visit("~").unwrap().into_folder();

@@ -11,7 +11,7 @@ use super::inputs::{format_remembered_value, violation_message};
 use super::secrets::{DOTS, SecretState};
 use super::*;
 use crate::app::workspace::files::{Pick, PickField};
-use crate::layout::{PluginInputsListed, PluginKeyLine, PluginKeysListed, PluginValueRow};
+use winc_layout::{PluginInputsListed, PluginKeyLine, PluginKeysListed, PluginValueRow};
 
 impl App {
     pub(super) fn refresh_plugin_values(&mut self) {
@@ -119,9 +119,7 @@ impl App {
                 let lines = (rows.into_iter())
                     .map(|(row, line)| PluginKeyLine {
                         keys: (line.keys.iter())
-                            .map(|&keys| {
-                                crate::keymap::keys_label(keys, crate::keymap::Os::CURRENT)
-                            })
+                            .map(|&keys| winc_keymap::keys_label(keys, winc_keymap::Os::CURRENT))
                             .collect(),
                         fixed: line.target.is_none(),
                         title: short(line.title),
@@ -199,9 +197,12 @@ impl App {
             .then(|| self.plugin_secret_state(id, &setting.key))
     }
 
-    /// 返回设置行 `row` 的恢复链接文字：机密设置和 GitHub 令牌为「清除」。
+    /// 返回设置行 `row` 的恢复链接文字：机密设置、GitHub 令牌和模型服务的密钥为
+    /// 「清除」。
     pub(crate) fn reset_label(&self, row: Setting) -> &'static str {
-        if row == Setting::GithubToken || self.plugin_value_secret(row).is_some() {
+        if matches!(row, Setting::GithubToken | Setting::AiApiKey)
+            || self.plugin_value_secret(row).is_some()
+        {
             t!("settings-plugin-secret-clear")
         } else {
             t!("settings-reset")

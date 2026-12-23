@@ -9,7 +9,7 @@ use winc_config::plugin::{Input, InputType};
 use super::inputs::{PluginFieldKind, PluginInputDialog, PluginInputField, PluginInputMode};
 use super::sources::{Candidate, PluginChoice, PluginFound};
 use super::*;
-use crate::layout::PluginInputRowSpec;
+use winc_layout::PluginInputRowSpec;
 
 /// 返回选择对话框中第 `index` 个插件的一行，`checked` 为可以安装时是否预先勾选。
 fn choice_field(index: usize, item: &Candidate, checked: bool) -> PluginInputField {
@@ -26,6 +26,10 @@ fn choice_field(index: usize, item: &Candidate, checked: bool) -> PluginInputFie
                         .unwrap_or_else(|| t!("settings-plugin-error"))
                 ),
                 None => t!("settings-plugin-choose-detail", id = id, version = version),
+            };
+            let description = match plugin.download_line() {
+                Some(line) => format!("{description} · {line}"),
+                None => description.to_owned(),
             };
             (plugin.name.clone(), description, None)
         }

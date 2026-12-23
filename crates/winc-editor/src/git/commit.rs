@@ -2,7 +2,8 @@
 //!
 //! [`Git::unstage`]、[`Git::stage_content`] 改写暂存区，[`Git::commit`] 提交暂存区的内容，
 //! [`Git::rollback`] 把文件恢复为 `HEAD` 中的版本，[`Git::discard_unstaged`] 把工作区恢复为暂存区
-//! 中的版本。路径过多时各命令分批运行（[`path_batches`]）。
+//! 中的版本，[`Git::update_submodules`] 把子模块工作区更新为暂存区记录的提交。路径过多时各命令
+//! 分批运行（[`path_batches`]）。
 
 use super::*;
 
@@ -16,10 +17,37 @@ impl Git {
     ///
     /// `git` 报错时返回它的说明。
     pub fn discard_unstaged(&self, root: &Path, paths: &[PathBuf]) -> Result<(), String> {
+        self.restore_worktree(root, None, paths)
+    }
+
+    /// 把 `paths` 恢复为版本 `rev` 中的内容到工作区（`git restore --source=<rev> --worktree --`），
+    /// 不修改暂存区，以便用户检查改动后再决定是否提交。
+    ///
+    /// # Errors
+    ///
+    /// `git` 报错时返回它的说明。
+    pub fn restore_from(&self, root: &Path, rev: &str, paths: &[PathBuf]) -> Result<(), String> {
+        self.restore_worktree(root, Some(rev), paths)
+    }
+
+    fn restore_worktree(
+        &self,
+        root: &Path,
+        source: Option<&str>,
+        paths: &[PathBuf],
+    ) -> Result<(), String> {
         self.require_trust(root)?;
+        if paths.is_empty() {
+            return Ok(());
+        }
+        let source = source.map(|rev| format!("--source={rev}"));
         for batch in path_batches(root, paths) {
             let mut command = self.command(root);
-            command.args(["restore", "--worktree", "--"]).args(batch);
+            command.arg("restore");
+            if let Some(source) = &source {
+                command.arg(source);
+            }
+            command.args(["--worktree", "--"]).args(batch);
             self.run(&mut command, STATUS_TIMEOUT, &Cancel::default())?;
         }
         Ok(())
@@ -56,6 +84,31 @@ impl Git {
                 command.args(restore).args(batch);
                 self.run(&mut command, STATUS_TIMEOUT, &cancel)?;
             }
+        }
+        Ok(())
+    }
+
+    /// 把子模块 `paths` 的工作区更新为父仓库暂存区记录的 gitlink 提交
+    /// （`git submodule update --checkout -- <路径>`）。
+    ///
+    /// 只改动子模块的工作区，不修改父仓库的暂存区；固定使用检出方式，不受
+    /// `submodule.<name>.update` 配置影响。子模块中有会被覆盖的本地修改时 `git` 失败。
+    ///
+    /// # Errors
+    ///
+    /// 仓库不受信任、`git` 报错时返回它的说明。
+    pub fn update_submodules(&self, root: &Path, paths: &[PathBuf]) -> Result<(), String> {
+        self.require_trust(root)?;
+        if paths.is_empty() {
+            return Ok(());
+        }
+        let cancel = Cancel::default();
+        for batch in path_batches(root, paths) {
+            let mut command = self.command(root);
+            command
+                .args(["submodule", "update", "--checkout", "--"])
+                .args(batch);
+            self.run(&mut command, OPERATION_TIMEOUT, &cancel)?;
         }
         Ok(())
     }
@@ -176,29 +229,37 @@ impl Git {
     pub fn recent_history(
         &self,
         root: &Path,
+        status: &Status,
         commits: usize,
         own: usize,
+        cancel: &Cancel,
     ) -> Result<RecentHistory, String> {
         use std::collections::HashSet;
 
-        let cancel = Cancel::default();
-        let mut command = self.command(root);
-        command.args(["config", "user.email"]);
-        let me = self
-            .run(&mut command, STATUS_TIMEOUT, &cancel)
-            .unwrap_or_default();
-        let me = String::from_utf8_lossy(&me).trim().to_lowercase();
+        let me = &status.user_email;
         let mut history = RecentHistory {
             me: me.clone(),
             ..RecentHistory::default()
+        };
+        let Some(oid) = &status.oid else {
+            return Ok(history);
         };
 
         // 只扫描最近 `commits` 条非合并提交的哈希与作者（不拉取可能长达数 MB 的 `%B`），
         // 避免在百万提交大仓库里因 `--author` 找不到匹配而向历史深处扫描全库。
         let mut command = self.command(root);
         let count = format!("--max-count={commits}");
-        command.args(["log", "--no-merges", "--format=%H%x00%aN <%aE>", &count]);
-        let stdout = self.run(&mut command, STATUS_TIMEOUT, &cancel)?;
+        // 锚定读取状态时的提交，避免切换分支时把新分支历史写入旧提交的缓存。
+        command.args([
+            "log",
+            "--no-merges",
+            "--format=%H%x00%aN <%aE>",
+            &count,
+            "--end-of-options",
+            oid,
+            "--",
+        ]);
+        let stdout = self.run(&mut command, STATUS_TIMEOUT, cancel)?;
         let me_suffix = (!me.is_empty()).then(|| format!("<{me}>"));
         let mut seen_authors: HashSet<String> = HashSet::new();
         let mut own_oids: Vec<String> = Vec::new();
@@ -229,7 +290,7 @@ impl Git {
             let mut command = self.command(root);
             command.args(["show", "-s", "--format=%B%x1e", "--end-of-options"]);
             command.args(&own_oids);
-            if let Ok(stdout) = self.run(&mut command, STATUS_TIMEOUT, &cancel) {
+            if let Ok(stdout) = self.run(&mut command, STATUS_TIMEOUT, cancel) {
                 let mut seen_own: HashSet<String> = HashSet::new();
                 for record in String::from_utf8_lossy(&stdout).split('\x1e') {
                     let message = record.trim_start_matches('\n').trim_end();
@@ -302,7 +363,7 @@ impl Git {
             Ok(output) => return Err(failure(&output.stderr)),
             Err(e) => return Err(describe(&e)),
         };
-        let mode = self.file_mode(path, &cancel)?;
+        let mode = self.file_mode(root, path, &relative, &cancel)?;
         let mut command = self.command(root);
         command
             .args(["update-index", "--add", "--cacheinfo"])
@@ -481,4 +542,54 @@ pub(super) fn added_in_diff(diff: &str) -> impl Iterator<Item = &str> {
         }
         None
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn restore_from_restores_single_file_to_worktree_without_staging() {
+        let Ok(git) = Git::find(&crate::shell::Shell::default()) else {
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("winc-restore-from-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = dir.as_path();
+        let run = |args: &[&str]| {
+            let out = std::process::Command::new(&git.program)
+                .current_dir(root)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{args:?}: {:?}", out.stderr);
+            String::from_utf8_lossy(&out.stdout).trim().to_owned()
+        };
+        run(&["init"]);
+        run(&["config", "user.name", "Test"]);
+        run(&["config", "user.email", "test@example.com"]);
+        run(&["config", "commit.gpgsign", "false"]);
+        std::fs::write(root.join("a.txt"), "v1\n").unwrap();
+        std::fs::write(root.join("b.txt"), "keep\n").unwrap();
+        run(&["add", "."]);
+        run(&["commit", "-m", "first"]);
+        let first = run(&["rev-parse", "HEAD"]);
+
+        std::fs::write(root.join("a.txt"), "v2\n").unwrap();
+        std::fs::write(root.join("b.txt"), "updated\n").unwrap();
+        run(&["add", "."]);
+        run(&["commit", "-m", "second"]);
+
+        git.restore_from(root, &first, &[root.join("a.txt")])
+            .unwrap();
+        assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "v1\n");
+        assert_eq!(
+            std::fs::read_to_string(root.join("b.txt")).unwrap(),
+            "updated\n"
+        );
+        // 仅恢复到工作区，不自动暂存。
+        assert!(run(&["diff", "--cached", "--name-only"]).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
