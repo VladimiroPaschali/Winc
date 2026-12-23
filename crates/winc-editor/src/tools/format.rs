@@ -844,7 +844,7 @@ impl Formatter {
             return None;
         };
         ToolPlace::of(&plan.file)
-            .locate_path(&plan.file, path)
+            .locate_path(path)
             .map(|path| path.is_some())
     }
 
@@ -852,9 +852,7 @@ impl Formatter {
     fn locate_for(&self, plan: &Plan) -> Option<Option<PathBuf>> {
         let place = ToolPlace::of(&plan.file);
         match &plan.program {
-            Program::Project { path, .. } | Program::Path(path) => {
-                place.locate_path(&plan.file, path)
-            }
+            Program::Project { path, .. } | Program::Path(path) => place.locate_path(path),
             Program::Search(name) if plan.exact_program => match place {
                 ToolPlace::Local => Some(self.0.shell.find_exact(name)),
                 ToolPlace::Remote(target) => crate::remote_env::find_programs_mode(
@@ -863,7 +861,6 @@ impl Formatter {
                     true,
                 )?
                 .pop(),
-                ToolPlace::Wsl(_) => self.find_for(&place, name),
             },
             Program::Search(name) => self.find_for(&place, name),
         }
@@ -917,7 +914,7 @@ impl Formatter {
             })
     }
 
-    /// 展开命令参数并构造本机/WSL/远端可执行命令。
+    /// 展开命令参数并构造本机/远端可执行命令。
     fn build_command(
         &self,
         plan: &Plan,
@@ -925,7 +922,6 @@ impl Formatter {
         file: &Path,
         temp: Option<&Path>,
         range_args: &[String],
-        place: Option<&crate::wsl::Location>,
     ) -> (std::process::Command, Vec<OsString>) {
         let remote = winc_backend::is_remote(&plan.file);
         let dir = plan.file.parent().unwrap_or(Path::new("/"));
@@ -945,25 +941,15 @@ impl Formatter {
             .find(|d| winc_backend::fs::is_dir(d))
             .unwrap_or(Path::new("/"));
 
-        let mut command = match place.zip(crate::wsl::locate_here(cwd)) {
-            Some((place, cwd)) => {
-                let mut command = self.0.shell.command(Path::new("wsl.exe"));
-                let path = crate::wsl::login_path(&place.distro);
-                crate::wsl::enter_login(&mut command, &place.distro, &cwd.path, path.as_deref());
-                command.env("WSLENV", crate::wsl::FORMAT_ENV).arg(program);
-                command
-            }
-            None if remote => {
-                let mut command = std::process::Command::new(program);
-                command.current_dir(cwd);
-                command.envs(crate::remote_env::tool_env(cwd, true));
-                command
-            }
-            None => {
-                let mut command = self.0.shell.command(program);
-                command.current_dir(cwd);
-                command
-            }
+        let mut command = if remote {
+            let mut command = std::process::Command::new(program);
+            command.current_dir(cwd);
+            command.envs(crate::remote_env::tool_env(cwd));
+            command
+        } else {
+            let mut command = self.0.shell.command(program);
+            command.current_dir(cwd);
+            command
         };
         command
             .args(&args)
@@ -990,13 +976,12 @@ impl Formatter {
         };
         let program = self.locate_program(plan, &tool)?;
 
-        // 发行版内的工具只接受发行版内的路径，远端主机上的工具只接受那台主机上的路径。
+        // 远端主机上的工具只接受那台主机上的路径。
         let remote = winc_backend::is_remote(&plan.file);
-        let place = crate::wsl::locate_here(&plan.file);
-        let file = match &place {
-            Some(place) => PathBuf::from(&place.path),
-            None if remote => PathBuf::from(winc_backend::native_lossy(&plan.file).into_owned()),
-            None => plan.file.clone(),
+        let file = if remote {
+            PathBuf::from(winc_backend::native_lossy(&plan.file).into_owned())
+        } else {
+            plan.file.clone()
         };
         // 工具收到的内容统一为 LF，使只用 CR 换行的旧文件不会被当作一整行；输出再转换回文件
         // 原有的换行符。`old` 留着和输出比较；送去格式化的输入直接移交给写标准输入的线程。
@@ -1013,7 +998,7 @@ impl Formatter {
         // 用临时文件的命令把内容交给文件而不是标准输入，结果也从文件读回；只有本机的文件能这样
         // 处理。
         let temp = if uses_temp_file(&plan.args) {
-            if remote || place.is_some() {
+            if remote {
                 let message = t!("format-temp-file-local-only", tool = tool.as_str());
                 return Err(FormatError::Failed(message));
             }
@@ -1024,7 +1009,7 @@ impl Formatter {
         };
         // 读磁盘文件的命令可能直接改写那个文件，并只在标准输出里打印提示。运行前记下文件内容，
         // 运行后比较。
-        let on_disk = (passes_file(&plan.args) && !remote && place.is_none())
+        let on_disk = (passes_file(&plan.args) && !remote)
             .then(|| winc_backend::fs::read(&plan.file).ok())
             .flatten();
         let (mut command, args) = self.build_command(
@@ -1033,7 +1018,6 @@ impl Formatter {
             &file,
             temp.as_ref().map(temp::TempFile::path),
             &range_args,
-            place.as_ref(),
         );
 
         let input = if temp.is_some() {
@@ -1051,7 +1035,11 @@ impl Formatter {
             )));
         }
 
-        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stderr = if !winc_backend::is_remote(&plan.file) {
+            winc_backend::local::decode_console_output(&output.stderr)
+        } else {
+            String::from_utf8_lossy(&output.stderr)
+        };
         let name = display_name(&plan.file);
         let transcript = || build_transcript(&tool, &args, &name, output.status, &stderr);
         // ESLint 不直接输出修复后的内容，见 `eslint_output`。仍有无法自动修复的问题时退出码是 1，

@@ -1,7 +1,7 @@
 //! 多仓库时改动列表中各仓库的标题行，以及其他仓库的分组行、文件行。
 
 use super::*;
-use crate::app::{OtherGroup, OtherRow};
+use crate::app::{OtherGroup, OtherRow, OtherRows};
 use crate::view::git::track;
 
 /// 绘制多仓库时当前仓库改动列表以外的各行，记下可点击的位置。
@@ -122,7 +122,7 @@ pub(super) fn draw_other_rows(
 /// 那一版排：子行位置不动、只露出已露出的一段，其后各行随之移动。
 pub(super) struct OtherLayout {
     /// 要画的各行：动画期间是行数较多的那一版。
-    pub rows: Vec<OtherRow>,
+    pub rows: OtherRows,
     list: Rect,
     scroll: f32,
     /// 当前仓库标题行及其上方的行数。
@@ -487,6 +487,7 @@ fn draw_other_group(
 ) {
     let p = &*app.palette;
     let staging = app.git.commit.staging();
+    let show_stats = app.git_line_counts_shown();
     let summary = app.other_status(repo, |root, status| {
         let mut count = 0usize;
         let (mut added, mut removed) = (0usize, 0usize);
@@ -496,8 +497,9 @@ fn draw_other_group(
             .filter(|e| app.git.commit.other_group_holds(root, group, e))
         {
             count += 1;
-            if let Some((a, r)) =
-                file_line_stats(status, entry, staging, group == OtherGroup::Staged)
+            if show_stats
+                && let Some((a, r)) =
+                    file_line_stats(status, entry, staging, group == OtherGroup::Staged)
             {
                 added += a;
                 removed += r;
@@ -580,15 +582,14 @@ fn draw_other_file(
         let name = entry.path.file_name()?.to_string_lossy().into_owned();
         let dir = entry.path.parent().and_then(|d| d.strip_prefix(root).ok());
         let dir = dir.map(|d| d.to_string_lossy().into_owned());
-        let change = match side {
-            Some(true) => entry.staged.unwrap_or(entry.shown()),
-            Some(false) => entry.unstaged.unwrap_or(entry.shown()),
-            None => entry.shown(),
+        let change = file_change(entry, side);
+        let stats = if app.git_line_counts_shown() {
+            file_line_stats(status, entry, side.is_some(), side == Some(true))
+        } else {
+            None
         };
-        let stats = file_line_stats(status, entry, side.is_some(), side == Some(true));
         let fixed = entry.conflicted();
-        let selected = (app.git.commit.other_selected.as_ref())
-            .is_some_and(|(r, path)| r == root && *path == entry.path);
+        let selected = app.other_file_selected(root, entry, side);
         let diag = (!entry.is_dir && change != Change::Deleted)
             .then(|| app.file_diagnostics(&entry.path).severity())
             .flatten();
@@ -649,8 +650,7 @@ fn draw_other_file(
     let letter = change.letter().to_string();
     let letter_w = frame.measure(Font::ui(app.fonts.ui_small), &letter);
     let letter_x = band.right() - END_CENTER - letter_w / 2.0;
-    let stat = strip
-        .is_none()
+    let stat = (strip.is_none() && stats.is_some())
         .then(|| {
             let min_room = frame
                 .measure(Font::ui(app.fonts.ui), &name)
@@ -661,15 +661,8 @@ fn draw_other_file(
     if let Some(stat) = &stat {
         stat.draw(app, frame, band, 1.0, list);
     }
-    ui_text_small(
-        frame,
-        app,
-        letter_x,
-        band,
-        &letter,
-        git_color(p, change),
-        list,
-    );
+    let color = git_color(p, change);
+    ui_text_small(frame, app, letter_x, band, &letter, color, list);
     let text_end = match (strip, &stat) {
         (Some(s), _) => s.first.x - 4.0,
         (None, Some(stat)) => stat.text_end(),
@@ -684,7 +677,7 @@ fn draw_other_file(
         frame,
         (text_x, band),
         &parts,
-        (file_color(change, p), |_| 1.0),
+        (color, |_| 1.0),
         "",
         clip,
     );

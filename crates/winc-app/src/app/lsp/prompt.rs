@@ -199,6 +199,7 @@ impl App {
             self.request_redraw();
             return;
         }
+        self.close_problems_tab();
         self.lsp.projects = Default::default();
         self.lsp.manifests.fixes = Default::default();
         self.stop_all_lsp();

@@ -27,6 +27,17 @@ fn utf16_without_a_bom_is_recognized_by_its_nuls() {
     assert!(crate::looks_binary(b"MZ\x90\x00\x03\x00\x00\x00"));
 }
 
+/// 编码时保留相同显示行各自不同的 Unicode 转义写法。
+#[test]
+fn unicode_escape_saving_preserves_duplicate_line_spellings() {
+    let original = "greeting=\\u4F60\ngreeting=\\u4f60\n";
+    let (shown, encoding, origin) = unicode_escapes_view(original, Encoding::Utf8, None).unwrap();
+    assert_eq!(
+        encode_with(&shown, encoding, Some(&origin)).unwrap(),
+        original.as_bytes()
+    );
+}
+
 #[test]
 fn legacy_encodings_are_guessed_and_written_back() {
     let samples = [

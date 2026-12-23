@@ -8,7 +8,7 @@ use winc_preview::svg;
 
 use super::*;
 use crate::app::preview::images::system_glyphs;
-use crate::layout::{PluginDoc, SettingRow, plugin_doc_buttons};
+use winc_layout::{PluginDoc, SettingRow, plugin_doc_buttons};
 
 /// 可以查看的说明文件和更新日志的大小上限（字节），1 MiB。
 pub(crate) const MAX_DOC_BYTES: u64 = 1024 * 1024;
@@ -531,7 +531,6 @@ mod tests {
             pick(&all, Locale::ZhCn).as_deref(),
             Some("OVERVIEW.zh-CN.md")
         );
-        assert_eq!(pick(&all, Locale::ZhHant).as_deref(), Some("OVERVIEW.md"));
         assert_eq!(pick(&all, Locale::EnUs).as_deref(), Some("OVERVIEW.en.md"));
         let some = ["OVERVIEW.md", "OVERVIEW.zh-CN.md"];
         assert_eq!(pick(&some, Locale::EnUs).as_deref(), Some("OVERVIEW.md"));

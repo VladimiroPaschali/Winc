@@ -13,6 +13,7 @@ use winc_editor::backup::{self, Backups, Snapshot};
 use winc_editor::{Bookmarks, Document};
 
 use super::*;
+use crate::app::plugins::file_pages::FilePage;
 
 /// 文档修改后到写入备份之间的等待时间（内容不超过 [`BACKUP_SMALL`] 时）。
 ///
@@ -112,6 +113,8 @@ pub(crate) struct Restored {
     lock: Option<(PathBuf, Option<backup::Lock>)>,
     /// 各终端栏的份额和恢复出的编辑器标签，顺序与现场中的原始栏一致。
     terminal_groups: Vec<(f32, Option<DocumentId>)>,
+    /// 现场中的文件页面标签：先作为文本标签恢复的文档，以及要换成的插件页面。
+    pages: Vec<(DocumentId, FilePage)>,
 }
 
 /// 在丢弃找不到的文件、裁掉空窗格之前，把终端标签插回现场中的混合标签位置。
@@ -282,18 +285,6 @@ pub(crate) fn prepare_restore(
     Prepared { lock, saved, files }
 }
 
-/// 按上次的现场恢复标签，并把备份中未保存的内容放回文档；就在调用的线程上读磁盘。
-///
-/// 界面线程上换目录时把读交给后台（[`prepare_restore`]），读好后调用 [`restore_prepared`]。
-pub(crate) fn restore_tabs(
-    editor: &mut Editor,
-    session: Option<&Session>,
-    root: Option<&Path>,
-) -> Restored {
-    let prepared = prepare_restore(editor.root(), session, root);
-    restore_prepared(editor, session, prepared)
-}
-
 /// 按上次的现场和读好的 `prepared` 恢复标签，并把备份中未保存的内容放回文档。
 ///
 /// 标签按原来的顺序重新打开，激活当时的标签；现场中没有记录的备份（进程中止前来不及记录现场）
@@ -305,6 +296,7 @@ pub(crate) fn restore_prepared(
     editor: &mut Editor,
     session: Option<&Session>,
     prepared: Prepared,
+    plugins: bool,
 ) -> Restored {
     let Prepared {
         lock,
@@ -318,13 +310,17 @@ pub(crate) fn restore_prepared(
     let earlier: Vec<DocumentId> = editor.tabs().iter().map(|doc| doc.id).collect();
     let earlier_active = editor.active().map(|doc| doc.id);
     let mut active = None;
-    // 先恢复书签和折叠的块，之后打开各文件时由文件自行取用。
+    // 先恢复书签、断点和折叠的块，之后打开各文件时由文件自行取用。
     if let Some(session) = session {
         editor.bookmarks = session
             .bookmarks
             .iter()
             .map(|(path, lines)| (path.clone(), Bookmarks::from_lines(lines.clone())))
             .collect();
+        for (path, lines) in &session.breakpoints {
+            let marks = editor.bookmarks.entry(path.clone()).or_default();
+            marks.set_breakpoints(lines.clone());
+        }
         editor.folds = session.folds.iter().cloned().collect();
     }
 
@@ -368,6 +364,22 @@ pub(crate) fn restore_prepared(
     }
     for backup in saved {
         put_back(editor, backup);
+    }
+    // 同一个文档在现场中出现不止一次时（文件同时开着文本标签）留作文本标签。
+    if let Some(session) = session.filter(|s| plugins && !s.page_tabs.is_empty()) {
+        let mut counts = HashMap::<DocumentId, usize>::new();
+        for &id in opened.iter().flatten() {
+            *counts.entry(id).or_default() += 1;
+        }
+        for page in &session.page_tabs {
+            if let Some(&Some(id)) = opened.get(page.tab)
+                && counts.get(&id) == Some(&1)
+            {
+                restored
+                    .pages
+                    .push((id, (page.plugin.clone(), page.page.clone())));
+            }
+        }
     }
     editor.set_all_locked(session.is_some_and(|session| session.readonly_all));
     for path in session.iter().flat_map(|session| &session.readonly) {
@@ -438,20 +450,31 @@ pub(crate) fn restore_prepared(
     restored
 }
 
-/// 启动时恢复上次的现场：同 [`restore_tabs`]，并立即读取当前标签，使第一帧即显示其内容。
+/// 启动时恢复上次的现场，并立即读取当前标签，使第一帧即显示其内容。
 ///
 /// 当前标签是大文件时不读，留给窗口在后台读取（见 [`App::load_at_launch`]）。
-pub(crate) fn restore_at_launch(
+pub(crate) fn restore_launch(
     editor: &mut Editor,
     session: Option<&Session>,
     root: Option<&Path>,
+    plugins: bool,
 ) -> Restored {
-    let restored = restore_tabs(editor, session, root);
+    let prepared = prepare_restore(editor.root(), session, root);
+    let restored = restore_prepared(editor, session, prepared, plugins);
     let path = editor.active().and_then(|d| d.path.as_deref());
     if !path.is_some_and(winc_editor::opens_as_large) {
         editor.load_active();
     }
     restored
+}
+
+#[cfg(test)]
+pub(crate) fn restore_at_launch(
+    editor: &mut Editor,
+    session: Option<&Session>,
+    root: Option<&Path>,
+) -> Restored {
+    restore_launch(editor, session, root, true)
 }
 
 /// 恢复之前在后台一并读好的备份正文和对应文件的上限（字节，按文件大小合计 64 MiB）。
@@ -543,6 +566,8 @@ impl App {
         if let Some(lock) = restored.lock {
             self.adopt_lock(lock);
         }
+        let pages = (restored.pages.into_iter()).map(|(id, page)| (id, Some(page)));
+        self.wait_for_pages(pages);
         for (id, file) in restored.backups {
             let Some(doc) = self.editor.document(id) else {
                 continue;
@@ -718,6 +743,13 @@ impl App {
             .unwrap_or(0)
     }
 
+    /// 首次安排备份或重试时按待写内容的大小确定间隔，等待期间不再遍历文档计算大小。
+    fn schedule_backup(&mut self, now: Instant) -> Instant {
+        let due = now + backup_delay(self.largest_pending_backup());
+        self.backup.due = Some(due);
+        due
+    }
+
     /// 事件循环空闲时调用：文档修改后等待一段时间（[`backup_delay`]，内容越大等待越久），再在后台
     /// 写备份。
     ///
@@ -736,14 +768,19 @@ impl App {
         if self.backup.job.is_some() {
             return None;
         }
-        let delay = backup_delay(self.largest_pending_backup());
-        let due = *self.backup.due.get_or_insert(now + delay);
+        let Some(due) = self.backup.due else {
+            return Some(self.schedule_backup(now));
+        };
         if now < due {
             return Some(due);
         }
         self.backup.due = None;
 
         let (writes, removes, _) = self.backup_plan(false);
+        // 备份锁被其他实例占用时按原间隔重试，无需派发空任务再唤醒界面。
+        if writes.is_empty() && removes.is_empty() {
+            return Some(self.schedule_backup(now));
+        }
         for (id, revision, snapshot) in &writes {
             let header = Some(snapshot.header().to_owned());
             self.mark_written(*id, snapshot.file.clone(), *revision, header);
@@ -867,7 +904,7 @@ impl App {
 
     /// 把已写好的备份交给磁盘保管，同时放开备份目录的锁。
     ///
-    /// 本进程不再记着这些备份，之后关闭标签时不会删除，以后打开该目录时由 `restore_tabs` 读回；
+    /// 本进程不再记着这些备份，之后关闭标签时不会删除，以后打开该目录时由 `restore_prepared` 读回；
     /// 锁放开以后，在本进程中重新打开该目录时也能再取到锁。在已记下现场、准备关闭所有标签时
     /// 调用（切换目录或在 macOS 上关闭窗口）。
     pub(super) fn leave_backups_on_disk(&mut self) {
@@ -891,7 +928,8 @@ impl App {
     /// 返回 `doc` 在现场中的记录方式；不需要记录时返回 `None`。
     ///
     /// 有路径的文档记录路径（文件已不在磁盘上但仍有未保存内容的也记录）；从未保存过的新文档
-    /// 只有存在备份时才记录为未命名标签。
+    /// 只有存在备份时才记录为未命名标签。文件页面标签记录所示文件的路径，页面另记在
+    /// [`Session::page_tabs`] 中。
     pub(in crate::app) fn session_tab(&self, doc: &winc_editor::Document) -> Option<Tab> {
         if doc.terminal {
             return None;
@@ -900,13 +938,13 @@ impl App {
         if !backed_up && !self.editor.has_tab(doc.id) {
             return None;
         }
-        match &doc.path {
-            // 发行版暂时无法访问、文件在远端主机上时无法判断文件是否存在，保留标签。
+        let page_file = self.plugin_page_file(doc.id).map(Path::to_path_buf);
+        match doc.path.as_ref().or(page_file.as_ref()) {
+            // 文件在远端主机上时无法在界面线程判断是否存在，保留标签。
             Some(path)
                 if backed_up
                     || winc_backend::is_remote(path)
-                    || winc_backend::fs::is_file(path)
-                    || !winc_editor::wsl::reachable(path) =>
+                    || winc_backend::fs::is_file(path) =>
             {
                 Some(Tab::File(path.clone()))
             }

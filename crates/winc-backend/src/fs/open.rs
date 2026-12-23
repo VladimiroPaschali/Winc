@@ -41,6 +41,14 @@ enum Source {
 }
 
 impl Opened {
+    /// 远端首段内容对应的真实路径。本机文件由打开的句柄标识。
+    pub fn remote_source(&self) -> Option<std::path::PathBuf> {
+        match &self.source {
+            Source::Remote(target, path) => Some(crate::virtual_path(target, path)),
+            Source::Local(_) => None,
+        }
+    }
+
     /// 返回从文件开头顺序读取内容的读取器；每次调用都从开头开始。
     ///
     /// # Errors
@@ -197,16 +205,20 @@ pub fn open(path: impl AsRef<Path>, sniff: usize) -> io::Result<Opened> {
     if let Some(at) = locate(path) {
         // 文件信息和开头的一段在一次往返中取回；多数文件不超过这一段，随后的读取不再发请求。
         let connection = remote::connection(&at.target)?;
-        let (metadata, data) = connection.open(&at.path, PREFIX)?;
+        let (metadata, real, prefix) = connection.open(&at.path, PREFIX)?;
         // 与本机一致：目录不能当作文件打开读取。
         if metadata.is_dir() {
             return Err(io::ErrorKind::IsADirectory.into());
         }
-        let (prefix, complete) = data?;
+        if !metadata.is_file() {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        // OPEN 读满时不一定已到文件末尾，后续以 READ 的结束标志为准。
+        let complete = prefix.len() < PREFIX as usize;
         return Ok(Opened {
             metadata,
             head: prefix[..prefix.len().min(sniff)].to_vec(),
-            source: Source::Remote(at.target, at.path),
+            source: Source::Remote(at.target, real),
             prefix: (prefix, complete),
         });
     }

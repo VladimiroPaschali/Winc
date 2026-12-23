@@ -5,7 +5,7 @@ use winc_i18n::t;
 use super::*;
 use crate::app::Focus;
 use crate::icons::Direction;
-use crate::layout::SearchButton;
+use winc_layout::SearchButton;
 
 /// 绘制查找条或全局搜索面板的搜索历史下拉按钮。
 pub(super) fn draw_history_button(
@@ -42,7 +42,7 @@ pub(super) fn draw_search(app: &mut App, frame: &mut Frame<'_>) {
         let find_w = find_text_area(app, frame, parts.field, &count.0).w;
         let mut wrap = |field: &mut TextField, width: f32, focus: Focus| {
             (width > 0.0 && field.text().contains('\n'))
-                .then(|| wrap_area_field(app, frame, width, field, app.focus == focus))
+                .then(|| wrap_ui_area(app, frame, width, field, app.focus == focus))
         };
         (
             wrap(&mut find, find_w, Focus::Search),
@@ -68,18 +68,24 @@ fn match_count(app: &App) -> (String, Color) {
     let p = &*app.palette;
     let search = &app.bars.search;
     let query = &search.query;
-    let matches = search.total_matches();
-    // 正则回溯超出上限时，计数是下限。
-    let incomplete = search.gave_up();
+    let (matches, current, searching, incomplete, invalid) =
+        app.document_count().unwrap_or_else(|| {
+            (
+                search.total_matches(),
+                search.current,
+                !search.is_counted(),
+                search.gave_up(),
+                search.error().is_some(),
+            )
+        });
     let total = if incomplete {
         format!("{matches}+")
     } else {
         matches.to_string()
     };
-    let searching = !search.is_counted();
-    let count = match (matches, search.current) {
+    let count = match (matches, current) {
         (0, _) if query.is_empty() => String::new(),
-        _ if search.error().is_some() => t!("workspace-find-regex-invalid").to_owned(),
+        _ if invalid => t!("workspace-find-regex-invalid").to_owned(),
         (0, _) if searching => t!("workspace-find-searching").to_owned(),
         (0, _) => t!("workspace-find-no-results").to_owned(),
         (_, Some(i)) => format!("{}/{total}{}", i + 1, if searching { "…" } else { "" }),
@@ -89,7 +95,7 @@ fn match_count(app: &App) -> (String, Color) {
             format!("{count}{}", if searching { "…" } else { "" })
         }
     };
-    let failed = search.error().is_some() || (!query.is_empty() && matches == 0 && !searching);
+    let failed = invalid || (!query.is_empty() && matches == 0 && !searching);
     (count, if failed { p.error } else { p.text_dim })
 }
 
@@ -156,7 +162,7 @@ fn draw_find_field(
         (area.h - 2.0 * pad).max(AREA_LINE),
     );
     frame.within(area, |frame| {
-        draw_area_field(app, frame, lines, field, wrap, placeholder, focused)
+        draw_ui_area(app, frame, lines, field, wrap, placeholder, focused)
     })
 }
 
@@ -250,7 +256,10 @@ fn draw_search_bar(
     frame.rect(parts.divider, p.popup_border);
 
     // 没有结果时，上一个、下一个、替换按钮都置灰，悬停也不响应。
-    let can_step = app.find_total_matches() > 0;
+    let can_step = app
+        .document_count()
+        .map_or_else(|| app.find_total_matches(), |c| c.0)
+        > 0;
     let step = if can_step { p.text_muted } else { p.text_dim };
     for button in [SearchButton::Prev, SearchButton::Next] {
         let rect = parts.rect(button);

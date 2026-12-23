@@ -13,9 +13,9 @@ use winit::event::{MouseButton, MouseScrollDelta};
 
 use super::input::context_menu::MenuTarget;
 use super::*;
-use crate::layout::{
+use winc_layout::{
     RowAction, Setting, SettingsPage, SettingsPart, SidebarView, StepperParts, THEME_CHOICES,
-    icon_tile, row_actions, theme_tile,
+    row_actions, theme_tile,
 };
 
 mod editor;
@@ -131,7 +131,7 @@ fn blank_app(dark: bool) -> App {
         cold = Some(renderer);
         fonts
     });
-    app.palette = Arc::clone(&app.themes.list(dark)[0].palette);
+    app.palette = Arc::clone(&app.appearance.themes.list(dark)[0].palette);
     app.frame.renderer = Some(if let Some(mut renderer) = cold {
         renderer.set_background(app.palette.frame_bg);
         OffscreenRenderer {
@@ -304,6 +304,7 @@ pub(super) fn paint_once(app: &mut App) {
 fn draw(app: &mut App) {
     let mut renderer = app.frame.renderer.take().unwrap();
     app.declare_base(&mut renderer);
+    app.prepare_background_hover();
     renderer.draw(|frame| view::draw(app, frame));
     app.frame.renderer = Some(renderer);
 }
@@ -460,13 +461,13 @@ fn settings_point(app: &App, part: SettingsPart) -> (f32, f32) {
             })
         }
         SettingsPart::PluginMenu(index) => match layout.row(Setting::PluginHeader(index)) {
-            Some(row) => crate::layout::plugin_header_menu_rect(row),
+            Some(row) => winc_layout::plugin_header_menu_rect(row),
             None => split_action(part).unwrap_or_else(|| {
-                crate::layout::plugin_row_menu_rect(layout.row(Setting::Plugin(index)).unwrap())
+                winc_layout::plugin_row_menu_rect(layout.row(Setting::Plugin(index)).unwrap())
             }),
         },
         SettingsPart::PluginSearch => {
-            crate::layout::plugin_search_rect(layout.row(Setting::InstallPlugin).unwrap())
+            winc_layout::plugin_search_rect(layout.row(Setting::InstallPlugin).unwrap())
         }
         SettingsPart::PluginTab(tab) => {
             layout
@@ -495,7 +496,7 @@ fn settings_point(app: &App, part: SettingsPart) -> (f32, f32) {
             let fonts = app.frame.renderer.as_ref().unwrap().font_system();
             let right = app.plugin_doc_right(row);
             let buttons =
-                crate::layout::plugin_doc_buttons(row.row, right, docs, |t| fonts.measure(font, t));
+                winc_layout::plugin_doc_buttons(row.row, right, docs, |t| fonts.measure(font, t));
             buttons.into_iter().find(|(doc, _)| *doc == kind).unwrap().1
         }
         SettingsPart::PluginUpdate(index) => split_action(part).unwrap_or_else(|| {
@@ -507,13 +508,13 @@ fn settings_point(app: &App, part: SettingsPart) -> (f32, f32) {
         }),
         SettingsPart::PluginSearchHit(setting) => layout.row(setting).unwrap().row,
         SettingsPart::Check(s, index) => {
-            crate::layout::plugin_check_rect(layout.row(s).unwrap().control, index)
+            winc_layout::plugin_check_rect(layout.row(s).unwrap().control, index)
         }
         SettingsPart::Copy(s) | SettingsPart::Link(s) => {
             app.settings_value_area(&layout, s).unwrap()
         }
         SettingsPart::FontMenu(s) | SettingsPart::Browse(s) => {
-            crate::layout::font_menu_button(layout.row(s).unwrap().control)
+            winc_layout::font_menu_button(layout.row(s).unwrap().control)
         }
         SettingsPart::Decrease(s) => StepperParts::new(layout.row(s).unwrap().control).minus,
         SettingsPart::Increase(s) => StepperParts::new(layout.row(s).unwrap().control).plus,
@@ -523,7 +524,7 @@ fn settings_point(app: &App, part: SettingsPart) -> (f32, f32) {
                 .iter()
                 .position(|(c, _)| *c == choice)
                 .unwrap();
-            crate::layout::theme_segment(control, i)
+            winc_layout::theme_segment(control, i)
         }
         SettingsPart::NamedTheme(dark, i) => {
             let setting = if dark {
@@ -532,13 +533,6 @@ fn settings_point(app: &App, part: SettingsPart) -> (f32, f32) {
                 Setting::LightTheme
             };
             theme_tile(layout.row(setting).unwrap().control, i)
-        }
-        SettingsPart::AppIcon(icon) => {
-            let i = winc_config::AppIcon::ALL
-                .iter()
-                .position(|&other| other == icon)
-                .unwrap();
-            icon_tile(layout.row(Setting::AppIcon).unwrap().control, i)
         }
         SettingsPart::KeySearch => app.keys_layout().header.search,
         SettingsPart::Record => app.keys_layout().header.record,
@@ -550,8 +544,8 @@ fn settings_point(app: &App, part: SettingsPart) -> (f32, f32) {
             Rect::new(
                 row.x,
                 row.y,
-                crate::theme::SETTINGS_INSET,
-                crate::theme::KEYS_ROW,
+                winc_theme::SETTINGS_INSET,
+                winc_theme::KEYS_ROW,
             )
         }
         // 按钮、链接和 × 的位置在绘制时才确定，调用前需要先绘制一帧。
@@ -569,8 +563,7 @@ fn settings_point(app: &App, part: SettingsPart) -> (f32, f32) {
             let item = app.settings.listed.plugin_required_row(s).unwrap();
             let font = cpui_render::Font::ui(app.fonts.ui_small);
             let fonts = app.frame.renderer.as_ref().unwrap().font_system();
-            let parts =
-                crate::layout::RequiredParts::new(row.row, item, |t| fonts.measure(font, t));
+            let parts = winc_layout::RequiredParts::new(row.row, item, |t| fonts.measure(font, t));
             parts.install.unwrap()
         }
         // 链接的位置在绘制时才确定，调用前需要先绘制一帧。

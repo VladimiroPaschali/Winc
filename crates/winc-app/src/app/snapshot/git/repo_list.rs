@@ -36,6 +36,25 @@ fn settle(app: &mut App, done: impl Fn(&App) -> bool) {
 }
 
 #[test]
+fn an_unreachable_repository_keeps_its_draft() {
+    let mut app = blank_app(false);
+    let target = winc_backend::Target::new("git-unreachable").unwrap();
+    let root = winc_backend::virtual_path(&target, b"/project");
+    app.editor.open_folder_later(&root).unwrap();
+    app.config.git_enabled = Some(true);
+    app.git.repositories.push(root.clone());
+    app.git.root = Some(root.clone());
+    app.git.commit.message.set_text("写了一半");
+
+    app.git_rediscover();
+    settle(&mut app, |app| !app.git_scanning());
+    assert!(!app.git_scanning(), "background scan should finish");
+    assert_eq!(app.git.repositories, std::slice::from_ref(&root));
+    assert_eq!(app.git.root, Some(root));
+    assert_eq!(app.git.commit.message.text(), "写了一半");
+}
+
+#[test]
 fn nested_repositories_join_the_list_and_are_not_the_parent_s_changes() {
     let dir = search_folder("git-repo-list-nested");
     let Some(outer) = repo_at(&dir) else {
@@ -134,16 +153,17 @@ fn nested_repo_supports_tree_git_submenu_pull_and_log_switching() {
 
     // 多仓库时 Git 日志提供仓库下拉，可从主仓直接切到子仓看日志。
     app.git_show_log();
-    let repo_entries = app.log_filter_menu(&MenuTarget::LogRepo);
-    assert_eq!(repo_entries.len(), 2);
-    let inner_idx = app
-        .git
-        .repositories
-        .iter()
-        .position(|r| r == &inner)
-        .unwrap();
-    app.git_show_log_for(app.git.repositories[inner_idx].clone());
+    use crate::app::git::log::{LogPill, LogTarget};
+    app.press_log(LogTarget::Filter(LogPill::Repo));
+    app.picker_accept(); // 全部仓库
+    assert!(app.log_view().unwrap().repositories.is_empty());
+    app.reload_log(app.log_doc().unwrap().id); // 后台刷新不应丢失尚未应用的勾选。
+    app.apply_log_choices();
+    assert_eq!(app.log_view().unwrap().repositories, app.git.repositories);
+    app.git_show_log_for(inner.clone());
     assert_eq!(app.git.root.as_ref(), Some(&inner));
+    assert!(app.log_view().unwrap().repositories.is_empty());
+    assert_eq!(app.active_log_root(), Some(inner.as_path()));
 
     std::fs::remove_dir_all(&dir).unwrap();
     std::fs::remove_dir_all(&remote_dir).unwrap();
@@ -195,6 +215,161 @@ fn nested_repo_ignored_by_parent_uses_its_own_gitignore_boundary() {
     assert!(!app.git.is_ignored(&inner_src));
     assert!(app.git.is_ignored(&inner_target));
     assert!(app.git.is_ignored(&outer_tmp));
+
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn renaming_a_repository_invalidates_stale_menu_caches_and_log_follow() {
+    let dir = search_folder("git-repo-list-rename-cleanup");
+    let Some(repo_a) = repo_at(&dir.join("a")) else {
+        return;
+    };
+    let Some(repo_b) = repo_at(&dir.join("b")) else {
+        return;
+    };
+    std::fs::write(repo_a.join("untracked.txt"), "hi\n").unwrap();
+
+    let Some(mut app) = open_shallow(&dir) else {
+        return;
+    };
+    settle(&mut app, |app| {
+        app.git.repositories.contains(&repo_a)
+            && app.git.repositories.contains(&repo_b)
+            && app.git.status.is_some()
+    });
+    app.git_set_root(Some(repo_a.clone()));
+    settle(&mut app, |app| app.git.status.is_some());
+
+    // 模拟打开了仓库 A 的分支菜单与文件历史标签。
+    app.overlays.context_menu = Some(crate::app::input::context_menu::ContextMenu {
+        log_root: None,
+        target: MenuTarget::BranchOps(0),
+        entries: Vec::new(),
+        providers: None,
+        branches: Vec::new(),
+        stashes: Vec::new(),
+        tags: Vec::new(),
+        recent: Vec::new(),
+        popup: None,
+    });
+    app.git_file_history(&repo_a.join("src/main.rs"));
+
+    // 外部把仓库 A 重命名为 C 后触发重新发现。
+    let repo_c = dir.join("c");
+    std::fs::rename(&repo_a, &repo_c).unwrap();
+    app.git_rediscover();
+    settle(&mut app, |app| !app.git_scanning());
+
+    // P1：旧仓库的分支菜单已关闭，不会在切换后的新仓库执行操作。
+    assert!(app.overlays.context_menu.is_none());
+    assert_ne!(app.git.root.as_ref(), Some(&repo_a));
+    assert!(!app.git.repositories.contains(&repo_a));
+
+    // P2：旧仓库的 summaries 缓存已清理，原路径新建普通目录后不会残留旧仓库的文件树标记。
+    std::fs::create_dir_all(&repo_a).unwrap();
+    assert_eq!(app.git.change_of(&repo_a), None);
+
+    // P2：在旧文件历史标签上触发 follow_log_root 不会重新激活已消失的仓库 A。
+    app.follow_log_root();
+    assert_ne!(app.git.root.as_ref(), Some(&repo_a));
+
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn multi_repo_push_only_pushes_checked_repositories() {
+    use crate::app::git::form::FormKind;
+    use winc_layout::DialogPart;
+
+    let dir = search_folder("git-multi-repo-push");
+    let remotes = dir.join("_remotes");
+    std::fs::create_dir_all(&remotes).unwrap();
+
+    let git_out = |path: &Path, args: &[&str]| {
+        String::from_utf8(
+            std::process::Command::new("git")
+                .arg("-C")
+                .arg(path)
+                .args(args)
+                .output()
+                .unwrap()
+                .stdout,
+        )
+        .unwrap()
+        .trim()
+        .to_owned()
+    };
+    let setup = |name: &str| -> Option<(PathBuf, PathBuf, String)> {
+        let repo = repo_at(&dir.join(name))?;
+        let bare = remotes.join(format!("{name}.git"));
+        git_in(&remotes, &["init", "--bare", bare.to_str().unwrap()]);
+        git_in(&repo, &["remote", "add", "origin", bare.to_str().unwrap()]);
+        let branch = git_out(&repo, &["branch", "--show-current"]);
+        git_in(&repo, &["push", "-u", "origin", &branch]);
+        Some((repo, bare, format!("refs/heads/{branch}")))
+    };
+
+    let Some((frontend, frontend_bare, frontend_ref)) = setup("frontend") else {
+        return;
+    };
+    let Some((backend, backend_bare, backend_ref)) = setup("backend") else {
+        return;
+    };
+
+    for (repo, file, msg) in [
+        (&frontend, "ui.txt", "feat: web dashboard"),
+        (&backend, "api.txt", "feat: add user api"),
+    ] {
+        std::fs::write(repo.join(file), "v1\n").unwrap();
+        git_in(repo, &["add", file]);
+        git_in(repo, &["commit", "-m", msg]);
+    }
+    let backend_remote_before = git_out(&backend_bare, &["rev-parse", &backend_ref]);
+
+    let Some(mut app) = open_shallow(&dir) else {
+        return;
+    };
+    settle(&mut app, |app| {
+        app.git.repositories.contains(&frontend)
+            && app.git.repositories.contains(&backend)
+            && app.git.status.is_some()
+    });
+    app.git_set_root(Some(frontend.clone()));
+    settle(&mut app, |app| {
+        app.git.status.is_some() && !app.git.branches.is_empty() && !app.git.remotes.is_empty()
+    });
+
+    // 打开推送对话框，取消勾选 backend，仅推送 frontend；未勾选的仓库绝不能被误推。
+    app.push_to();
+    settle(&mut app, |app| app.overlays.form_dialog.is_some());
+    let backend_idx = {
+        let FormKind::Transfer(form) = &app.overlays.form_dialog.as_ref().unwrap().kind else {
+            panic!("expected transfer form");
+        };
+        form.repos.iter().position(|r| r.name == "backend").unwrap()
+    };
+    let layout = app.dialog_layout();
+    let row = layout
+        .options
+        .iter()
+        .find(|(p, _)| *p == DialogPart::PushRepo(backend_idx))
+        .unwrap()
+        .1;
+    app.click_form_dialog(row.x + 8.0, row.y + row.h / 2.0);
+    app.submit_form_dialog();
+    settle(&mut app, |app| {
+        app.overlays.form_dialog.is_none() && app.git.branch.running.is_none()
+    });
+
+    assert_eq!(
+        git_out(&frontend, &["rev-parse", "HEAD"]),
+        git_out(&frontend_bare, &["rev-parse", &frontend_ref])
+    );
+    assert_eq!(
+        git_out(&backend_bare, &["rev-parse", &backend_ref]),
+        backend_remote_before
+    );
 
     std::fs::remove_dir_all(&dir).unwrap();
 }

@@ -162,7 +162,7 @@ fn shoot_themes() {
             double_click(&mut app, at);
             shoot(&mut app, &format!("theme-{name}"));
             // 文件视图加编辑区：文件树与代码并排。
-            app.set_sidebar_view(crate::layout::SidebarView::Files);
+            app.set_sidebar_view(winc_layout::SidebarView::Files);
             app.open_path(&dir.join("src/main.rs"));
             app.focus = Focus::Editor;
             shoot(&mut app, &format!("theme-{name}-editor"));

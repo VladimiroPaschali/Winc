@@ -52,6 +52,83 @@ fn moving_a_tab_keeps_the_active_document() {
     assert_eq!(order(&editor), [ids[2], ids[1], ids[3], ids[0]]);
 }
 
+/// 输出标签通过独立的文档标识更新，同名页面的修改不能被替换。
+#[test]
+fn output_refresh_preserves_a_dirty_page_with_the_same_title() {
+    let mut editor = Editor::default();
+    let title = "Git 输出";
+    let index = editor.open_page(title);
+    let page = editor.documents[index].id;
+    editor.documents[index].history.mark_unsaved();
+    assert!(!editor.refresh_output_at(page, title, None, "first"));
+    let output = editor.show_output_at(Some(page), title, "second");
+    assert_ne!(output, page);
+    assert!(editor.refresh_output_at(output, "Git Output", Some("more"), ""));
+    assert!(editor.document(page).unwrap().is_dirty());
+    assert_eq!(editor.document(page).unwrap().reading, Some(Reading::Page));
+}
+
+/// 远端改名和移动目录保留文件身份，另存为及后续保存采用实际写入的位置。
+#[cfg(unix)]
+#[test]
+fn remote_source_follows_moves_and_save_as() {
+    use std::os::unix::ffi::OsStrExt;
+    let dir = crate::test_util::scratch("remote-source");
+    let target = crate::test_util::loopback("remote-source");
+    let remote =
+        |name: &str| winc_backend::virtual_path(&target, dir.join(name).as_os_str().as_bytes());
+    winc_backend::fs::create_dir_all(remote("src")).unwrap();
+    winc_backend::fs::write(remote("src/a.py"), b"pass").unwrap();
+    let mut editor = Editor::default();
+    editor.open(&remote("src/a.py"));
+    let (_, inode) = editor.active().unwrap().file_source().unwrap();
+    assert!(inode.is_some());
+    for (from, to, file) in [
+        ("src/a.py", "src/b.py", "src/b.py"),
+        ("src", "lib", "lib/b.py"),
+    ] {
+        winc_backend::fs::rename(remote(from), remote(to)).unwrap();
+        editor.moved(&remote(from), &remote(to));
+        assert_eq!(
+            editor.active().unwrap().file_source(),
+            Some((remote(file).as_path(), inode))
+        );
+    }
+    let doc = editor.active_mut().unwrap();
+    std::os::unix::fs::symlink("lib", dir.join("alias")).unwrap();
+    doc.save_as(remote("alias/c.py")).unwrap();
+    assert_eq!(doc.file_source().unwrap().0, remote("lib/c.py"));
+    let original = doc.file_source().unwrap().1;
+    let owner = std::sync::Arc::new(());
+    doc.follow_plugin(1, &owner);
+    assert!(crate::document::lsp::followed_under(&remote("alias")));
+    assert!(!crate::document::lsp::followed_under(&remote("lib")));
+    let moved = rename_at(&remote("alias"), &remote("alias/c.py"), "d.py").unwrap();
+    editor.moved_to(&remote("alias/c.py"), &moved);
+    let doc = editor.active_mut().unwrap();
+    assert_eq!(
+        doc.file_source(),
+        Some((remote("lib/d.py").as_path(), original))
+    );
+    drop(owner);
+    assert!(!crate::document::lsp::followed_under(&remote("alias")));
+    let job = doc.begin_save().unwrap().unwrap();
+    doc.finish_save(job.run()).unwrap();
+    let written = winc_backend::fs::metadata(remote("lib/d.py"))
+        .unwrap()
+        .unix
+        .unwrap();
+    assert_eq!(
+        doc.file_source(),
+        Some((
+            remote("lib/d.py").as_path(),
+            Some((written.dev, written.ino))
+        ))
+    );
+    winc_backend::remote::disconnect(&target);
+    winc_backend::fs::remove_all(&dir).unwrap();
+}
+
 #[test]
 fn terminal_tabs_are_not_replaced_by_same_named_tool_output() {
     let mut editor = Editor::default();
@@ -64,7 +141,8 @@ fn terminal_tabs_are_not_replaced_by_same_named_tool_output() {
     let output = editor.show_output("build", "compiler output");
     assert_ne!(editor.documents[output].id, terminal);
     assert_ne!(editor.documents[output].id, other);
-    editor.refresh_output("build", Some("\nfinished"), "");
+    let output_id = editor.documents[output].id;
+    editor.refresh_output_at(output_id, "build", Some("\nfinished"), "");
     assert_eq!(
         editor.documents[output].text().rope().unwrap().to_string(),
         "compiler output\nfinished"
@@ -163,6 +241,47 @@ fn saving_as_forgets_the_spelling_a_file_was_opened_through() {
     editor.documents[index].save_as(copy.clone()).unwrap();
     assert_eq!(editor.documents[index].path.as_ref(), Some(&copy));
     assert_eq!(editor.documents[index].opened_path, None);
+
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn external_reload_switches_between_text_and_binary() {
+    let dir = crate::test_util::scratch("reload-text-binary");
+    let file = dir.join("secret.yaml");
+    std::fs::write(&file, "key: value\n").unwrap();
+
+    let mut doc = Document::open(DocumentId(1), file.clone()).unwrap();
+    assert_eq!(doc.unsupported, None);
+    assert!(!doc.readonly);
+
+    // 文本被外部替换为二进制内容：切到二进制占位视图。
+    std::fs::write(&file, [0u8, 1, 2, 3, 4]).unwrap();
+    assert_eq!(doc.sync_with_disk().unwrap(), DiskChange::Reloaded);
+    assert_eq!(doc.unsupported, Some(Unsupported::Binary(5)));
+    assert!(doc.readonly);
+    assert_eq!(winc_core::Lines::end_pos(doc.text()), 0);
+
+    // 二进制内容再次变化（大小改变）：更新占位视图大小。
+    std::fs::write(&file, [0u8, 1, 2, 3, 4, 5, 6, 7]).unwrap();
+    assert_eq!(doc.sync_with_disk().unwrap(), DiskChange::Reloaded);
+    assert_eq!(doc.unsupported, Some(Unsupported::Binary(8)));
+
+    // 外部解密还原回文本：恢复为可编辑文本视图。
+    std::fs::write(&file, "key: restored\n").unwrap();
+    assert_eq!(doc.sync_with_disk().unwrap(), DiskChange::Reloaded);
+    assert_eq!(doc.unsupported, None);
+    assert!(!doc.readonly);
+    assert_eq!(doc.text().rope().unwrap().to_string(), "key: restored\n");
+
+    // 显式以文本方式打开的二进制文件，在外部改写为新二进制后仍保持文本模式。
+    std::fs::write(&file, [0u8, 9, 8]).unwrap();
+    let mut as_text = Document::open_binary(DocumentId(2), file.clone()).unwrap();
+    assert_eq!(as_text.encoding, Encoding::Binary);
+    std::fs::write(&file, [0u8, 7, 6, 5, 4]).unwrap();
+    assert_eq!(as_text.sync_with_disk().unwrap(), DiskChange::Reloaded);
+    assert_eq!(as_text.unsupported, None);
+    assert_eq!(as_text.encoding, Encoding::Binary);
 
     std::fs::remove_dir_all(&dir).unwrap();
 }

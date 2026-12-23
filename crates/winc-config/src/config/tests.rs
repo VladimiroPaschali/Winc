@@ -22,20 +22,6 @@ fn auto_save_reads_its_values_and_the_old_switch() {
     assert!(!problems.is_empty());
 }
 
-/// `appIcon` 读各个款式的写法，不认识的报告并忽略。
-#[test]
-fn app_icon_reads_its_keys_and_reports_unknown_ones() {
-    for icon in AppIcon::ALL {
-        let (config, problems) = Config::parse(&format!(r#"{{"appIcon":"{}"}}"#, icon.key()));
-        assert!(problems.is_empty(), "{icon:?}");
-        assert_eq!(config.app_icon, Some(icon));
-        assert_eq!(Config::parse(&config.to_json()).0, config);
-    }
-    let (config, problems) = Config::parse(r#"{"appIcon":"red"}"#);
-    assert_eq!(config.app_icon, None);
-    assert_eq!(problems.len(), 1, "{problems:?}");
-}
-
 /// `remote.localFolders`：键规范为 `目标:/路径`（空段、`.`、`..` 与远端位置的比较方式相同），
 /// 写法不对、目标无效、规范后重复的项逐项报告。
 #[test]

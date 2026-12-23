@@ -7,7 +7,7 @@ use winc_editor::{EXPAND_DIRS, Workspace};
 use winc_i18n::t;
 
 use super::*;
-use crate::layout::tree_row_slot;
+use winc_layout::tree_row_slot;
 
 /// 文件树中正在输入名字的那一行：新建文件或目录，或给已有的项改名。
 pub struct NameInput {
@@ -134,7 +134,7 @@ impl App {
     /// 用状态文件里记下的侧栏宽度（启动、新开窗口时）。
     pub(crate) fn restore_panel_width(&mut self) {
         if let Some(width) = self.state.panel_width {
-            self.panels.sidebar.width = width.max(crate::theme::MIN_PANEL_WIDTH);
+            self.panels.sidebar.width = width.max(winc_theme::MIN_PANEL_WIDTH);
         }
     }
 
@@ -157,6 +157,9 @@ impl App {
             return;
         }
 
+        if !visible {
+            self.blur_sidebar_page();
+        }
         let from = self.sidebar_shown();
         self.panels.sidebar.visible = visible;
         self.panels.sidebar.motion = self
@@ -185,7 +188,7 @@ impl App {
         self.panels.outline.restore(outline_open, outline_height);
     }
 
-    /// 焦点是否在侧栏里（文件树、搜索面板或提交视图）。
+    /// 焦点是否在侧栏里（文件树、搜索面板、提交视图或插件的侧栏页面）。
     pub(in crate::app) fn focus_in_sidebar(&self) -> bool {
         matches!(
             self.focus,
@@ -197,7 +200,11 @@ impl App {
                 | Focus::Results
                 | Focus::CommitMessage
                 | Focus::CommitList
-        )
+                | Focus::SidebarPage
+        ) || (self.focus == Focus::PageField
+            && self
+                .keyboard_page()
+                .is_some_and(|doc| self.page_home_focus(doc) == Focus::SidebarPage))
     }
 
     /// 展开或收起文件树里第 `index` 行的目录，带动画。
@@ -284,9 +291,13 @@ impl App {
         } else {
             ws.rows()[index + 1..entry.end].to_vec()
         };
-        let before = ws.rows().len();
         change(ws);
-        let count = ws.rows().len().abs_diff(before);
+        // 动画只覆盖这个目录的子行。过滤或合并目录时，整棵树的行数变化可能还包括其他行。
+        let count = if expanding {
+            ws.rows().get(index).map_or(0, |row| row.end - index - 1)
+        } else {
+            removed.len()
+        };
 
         self.panels.tree.motion = self.clock(TREE_ANIMATION).map(|clock| TreeMotion {
             parent: index,
@@ -407,6 +418,7 @@ impl App {
             (true, SidebarView::Files) => Focus::Tree,
             (true, SidebarView::Search) => Focus::GlobalQuery,
             (true, SidebarView::Commit) => self.commit_view_focus(),
+            (true, SidebarView::Plugin(_)) => Focus::SidebarPage,
             (false, _) => Focus::Editor,
         };
         self.set_focus(focus);
@@ -542,7 +554,7 @@ impl App {
         }
         let block = motion.map(TreeMotion::block);
         let hidden = motion.map_or(0.0, TreeMotion::hidden);
-        let scroll = crate::layout::drawn_scroll(self.panels.tree.scroll);
+        let scroll = winc_layout::drawn_scroll(self.panels.tree.scroll);
         tree_row_slot(self.layout.tree, scroll, v, block, hidden)
             .0
             .y
@@ -750,7 +762,7 @@ impl App {
 
     /// 当前标签在文件树中对应的路径：打开时选用的写法（[`Document::opened_path`]）仍在打开的
     /// 目录中且指向该文档时使用该写法，否则使用文档路径；差异标签使用对应的磁盘文件
-    /// （[`DiffView::disk_path`]）。都没有时返回 `None`。
+    /// （[`DiffView::disk_path`]），文件页面使用所示的文件。都没有时返回 `None`。
     ///
     /// [`Document::opened_path`]: winc_editor::Document::opened_path
     /// [`DiffView::disk_path`]: winc_editor::diff_view::DiffView::disk_path
@@ -764,7 +776,12 @@ impl App {
             return Some(path.to_path_buf());
         }
         let disk = || doc.diff.as_deref().and_then(|view| view.disk_path());
-        doc.path.as_deref().or_else(disk).map(Path::to_path_buf)
+        let page = || self.plugin_page_file(doc.id);
+        doc.path
+            .as_deref()
+            .or_else(disk)
+            .or_else(page)
+            .map(Path::to_path_buf)
     }
 
     /// 在文件树里展开并选中当前文件。
@@ -1018,7 +1035,7 @@ impl App {
     pub(in crate::app) fn name_input_rect(&self) -> Option<Rect> {
         let (index, _) = self.name_input_row()?;
         let tree = self.layout.tree;
-        let scroll = crate::layout::drawn_scroll(self.panels.tree.scroll);
+        let scroll = winc_layout::drawn_scroll(self.panels.tree.scroll);
         let y = tree.y + index as f32 * TREE_ROW - scroll;
         let rect = Rect::new(tree.x, y, tree.w, TREE_ROW);
         (rect.bottom() > tree.y && rect.y < tree.bottom()).then_some(rect)

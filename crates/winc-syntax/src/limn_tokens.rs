@@ -22,13 +22,28 @@ pub(crate) struct State {
     jsx: jsx::Jsx,
     markup: markup::State,
     make: makefile::State,
+    /// 位于 `/**` 与 `*/` 之间。
+    doc: bool,
 }
 
 impl State {
     pub(crate) fn is_initial(&self) -> bool {
-        self.jsx.is_initial()
+        !self.doc
+            && self.jsx.is_initial()
             && self.markup == markup::State::default()
             && self.make == makefile::State::default()
+    }
+
+    /// 文档注释中只保留标签与类型的类别，其余范围一律归为注释。
+    fn doc_comment(&mut self, token: &str, kind: L) -> L {
+        if kind == L::Comment {
+            self.doc = !token.contains("*/") && (self.doc || token.starts_with("/**"));
+            kind
+        } else if self.doc && !matches!(kind, L::Keyword | L::Type) {
+            L::Comment
+        } else {
+            kind
+        }
     }
 
     pub(crate) fn comment_language(&self, host: &'static Language) -> &'static Language {
@@ -109,8 +124,8 @@ fn convert(
     let grammar = language.limn.expect("缺少词法规则")();
     let markup = markup::embeds(language) || language.id == "xml";
     let regex_flags: &[u8] = match grammar.name() {
-        "js" | "jsx" | "ts" | "tsx" | "arkts" | "html" | "astro" | "vue" | "svelte" | "svg"
-        | "wxml" | "liquid" | "nunjucks" | "jinja" | "handlebars" | "mdx" => b"dgimsuvy",
+        "js" | "jsx" | "ts" | "tsx" | "arkts" | "html" | "astro" | "vue" | "svelte" | "angular"
+        | "svg" | "wxml" | "liquid" | "nunjucks" | "jinja" | "handlebars" | "mdx" => b"dgimsuvy",
         "rb" => b"imxouesn",
         _ => b"",
     };
@@ -118,6 +133,7 @@ fn convert(
     let types = language.capitalized_types || markup;
     if regex_flags.is_empty() && !(verilog || types) {
         scan(first, &mut |span, raw| {
+            let raw = state.borrow_mut().doc_comment(&source[span.clone()], raw);
             let kind = match raw {
                 L::String | L::Variable
                     if language.id == "sql" && source[span.clone()].starts_with(['"', '`']) =>
@@ -146,7 +162,11 @@ fn convert(
             in_regex = false;
         }
         let mut state = state.borrow_mut();
-        let tint = if language.id == "arkts" && source[span.clone()] == *"constructor" {
+        let kind = state.doc_comment(&source[span.clone()], kind);
+        let tint = if kind != L::Comment
+            && language.id == "arkts"
+            && source[span.clone()] == *"constructor"
+        {
             Some(TokenKind::Keyword)
         } else if kind == L::Variable {
             let prefix = &source[..span.start];
@@ -347,7 +367,8 @@ fn language_color(language: &Language, token: &str, kind: L) -> Option<TokenKind
 
 pub(crate) fn color(kind: L) -> Option<TokenKind> {
     Some(match kind {
-        L::Plain | L::Operator | L::Punctuation => return None,
+        L::Plain | L::Punctuation => return None,
+        L::Operator => TokenKind::Operator,
         L::Keyword => TokenKind::Keyword,
         L::Type => TokenKind::Type,
         L::Constant => TokenKind::Builtin,

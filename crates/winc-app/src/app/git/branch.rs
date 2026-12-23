@@ -481,19 +481,6 @@ pub(crate) fn stash_title(stash: &Stash) -> String {
     title
 }
 
-/// 返回「推送」当前分支实际推到的地方（见 `Git::push_destination`）；取不到时为 `None`。会访问
-/// 磁盘，在后台调用。
-///
-/// 分支写作 `远程/分支`，与上游的写法相同；完整的引用名（代码评审的 `refs/for/<分支>` 等）本身
-/// 即可与分支区分，只写引用名，菜单中放得下。
-pub(super) fn push_target(git: &Git, root: &Path) -> Option<String> {
-    let (remote, target) = git.push_destination(root, None)?;
-    Some(match target.starts_with("refs/") {
-        true => target,
-        false => format!("{remote}/{target}"),
-    })
-}
-
 impl App {
     /// 推送当前分支要做的事：有上游时推送，没有时发布到 `publish_remote`（状态还没读到时按
     /// `origin`、第一个远程的顺序选择）；没有远程时提示原因并返回 `None`。
@@ -541,7 +528,10 @@ impl App {
     /// 若 `root` 为当前仓库则直接复用 [`Self::run_branch_command`]（含推送预览确认）；
     /// 若为子仓或其他仓库则在后台直接针对该目录执行，不强制切换当前仓库。
     pub(in crate::app) fn run_repo_sync_command(&mut self, root: PathBuf, command: MenuCommand) {
-        if self.git.root.as_deref() == Some(root.as_path()) {
+        // 多仓库工作区下，对单个仓库右键「获取」仅获取该仓库；全局「获取」则批量获取全部仓库。
+        if self.git.root.as_deref() == Some(root.as_path())
+            && !(command == MenuCommand::GitFetch && self.git.repositories.len() >= 2)
+        {
             self.run_branch_command(command);
             return;
         }
@@ -562,14 +552,7 @@ impl App {
                 });
             }
             GitPush => self.git_operate_in(root, t!("git-op-push").into(), |git, root| {
-                let upstream = [
-                    "rev-parse",
-                    "--abbrev-ref",
-                    "--symbolic-full-name",
-                    "@{upstream}",
-                ];
-                let tracked = git.operate(root, &upstream).is_ok();
-                git.push(root, tracked)
+                git.push(root, super::repo_has_upstream(git, root))
                     .map(|summary| (summary, Then::Nothing))
             }),
             _ => {}
@@ -580,6 +563,31 @@ impl App {
     pub(in crate::app) fn run_branch_command(&mut self, command: MenuCommand) {
         use MenuCommand::*;
         match command {
+            GitFetch if self.git.repositories.len() >= 2 => {
+                let mut roots = Vec::with_capacity(self.git.repositories.len() + 1);
+                if let Some(active) = self.git.root.clone() {
+                    roots.push(active);
+                }
+                for repo in &self.git.repositories {
+                    if !roots.contains(repo) {
+                        roots.push(repo.clone());
+                    }
+                }
+                self.git_operate(t!("git-op-fetch").into(), move |git, _| {
+                    let unique = super::fetch::deduplicate_fetch_roots(roots);
+                    let mut failed = Vec::new();
+                    for repo in &unique {
+                        if let Err(error) = git.operate(repo, &["fetch", "--all", "--prune"]) {
+                            failed.push(format!("{}: {error}", winc_editor::display_name(repo)));
+                        }
+                    }
+                    if !failed.is_empty() {
+                        let failed = failed.join(t!("common-list-separator"));
+                        return Err(t!("git-fetch-others-failed", failed = failed));
+                    }
+                    Ok(String::new())
+                });
+            }
             GitFetch => self.git_operate(t!("git-op-fetch").into(), |git, root| {
                 git.operate(root, &["fetch", "--all", "--prune"])
             }),
@@ -814,13 +822,16 @@ impl App {
 
     /// 删除储藏前先确认（删掉就找不回来了）；没有窗口时（测试中）直接删。
     fn confirm_drop_stash(&mut self, stash: Stash) {
+        let Some(root) = self.git.root.clone() else {
+            return;
+        };
         let message = t!("git-stash-drop-confirm", name = stash_title(&stash));
         if self.window.handle.is_some() {
             let detail = t!("git-stash-drop-confirm-detail");
             let button = t!("git-stash-drop-confirm-button");
             self.show_confirm(&message, detail, button, move |ok| {
                 let op = super::log::LogConfirmed::DropStash(Box::new(stash.clone()));
-                ok.then_some(UserEvent::GitLogConfirmed(op))
+                ok.then_some(UserEvent::GitLogConfirmed(root.clone(), op))
             });
             return;
         }
@@ -833,6 +844,9 @@ impl App {
     ///
     /// 只配对同名分支：从远程的主分支新建的分支以主分支为上游，删它时不能提供删除主分支。
     fn confirm_delete_branch(&mut self, name: String) {
+        let Some(root) = self.git.root.clone() else {
+            return;
+        };
         let message = t!("git-branch-delete-confirm", name = name.as_str());
         let button = t!("git-branch-delete-confirm-button");
         // 本地上游（没有远程前缀）同样不提供「同时删除远程」。
@@ -849,7 +863,7 @@ impl App {
             let detail = t!("git-branch-delete-confirm-detail");
             let op = super::log::LogConfirmed::DeleteBranch(name, false, false);
             self.show_confirm(&message, detail, button, move |ok| {
-                ok.then(|| UserEvent::GitLogConfirmed(op.clone()))
+                ok.then(|| UserEvent::GitLogConfirmed(root.clone(), op.clone()))
             });
             return;
         };
@@ -869,11 +883,10 @@ impl App {
             Some((&also, false)),
             move |i, checked| {
                 (i == 0).then(|| {
-                    UserEvent::GitLogConfirmed(super::log::LogConfirmed::DeleteBranch(
-                        name.clone(),
-                        false,
-                        checked,
-                    ))
+                    UserEvent::GitLogConfirmed(
+                        root.clone(),
+                        super::log::LogConfirmed::DeleteBranch(name.clone(), false, checked),
+                    )
                 })
             },
         );
@@ -882,6 +895,9 @@ impl App {
     /// 删除远程跟踪分支前先确认；跟踪它的同名本地分支可以删除时，可勾选一并删除（此时不显示
     /// 说明）。
     fn confirm_delete_remote_branch(&mut self, name: String) {
+        let Some(root) = self.git.root.clone() else {
+            return;
+        };
         let message = t!("git-branch-delete-remote-confirm", name = name.as_str());
         let button = t!("git-branch-delete-confirm-button");
         let local = self.local_paired_with(&name);
@@ -899,10 +915,10 @@ impl App {
         self.show_alert(&message, detail, buttons, checkbox, move |i, checked| {
             let local = local.clone().filter(|_| checked);
             (i == 0).then(|| {
-                UserEvent::GitLogConfirmed(super::log::LogConfirmed::DeleteRemoteBranch(
-                    name.clone(),
-                    local,
-                ))
+                UserEvent::GitLogConfirmed(
+                    root.clone(),
+                    super::log::LogConfirmed::DeleteRemoteBranch(name.clone(), local),
+                )
             })
         });
     }
@@ -922,12 +938,15 @@ impl App {
     /// 要删除的分支未完全合并：用提示框询问，确认后才强制删除；`also_remote` 是第一次确认时勾选
     /// 要一并删除上游远程。
     fn confirm_force_delete_branch(&mut self, name: String, also_remote: bool) {
+        let Some(root) = self.git.root.clone() else {
+            return;
+        };
         let message = t!("git-branch-force-delete-confirm", name = name.as_str());
         let detail = t!("git-branch-force-delete-confirm-detail");
         let button = t!("git-branch-force-delete-confirm-button");
         let op = super::log::LogConfirmed::DeleteBranch(name, true, also_remote);
         self.show_confirm(&message, detail, button, move |ok| {
-            ok.then(|| UserEvent::GitLogConfirmed(op.clone()))
+            ok.then(|| UserEvent::GitLogConfirmed(root.clone(), op.clone()))
         });
     }
 
@@ -1058,19 +1077,32 @@ impl App {
         );
     }
 
-    /// 在提交 `at` 上打一个轻量标签 `name`（`git tag name at`）；名字已经有了时 git 说原因。
-    pub(in crate::app) fn git_new_tag(&mut self, name: &str, at: String) {
+    /// 在提交 `at` 上打标签 `name`；名字已经有了时 git 说原因。
+    ///
+    /// `message` 不为空时打附注标签（`git tag -m`），配置了 `tag.gpgsign=true` 时 git 给它签名。
+    /// `message` 为空时打轻量标签：配置了 `tag.gpgsign=true` 时 git 会改打需要说明的签名附注
+    /// 标签，没有说明就失败（`no tag message?`），所以对这一次命令关掉它。`tag.gpgsign` 是
+    /// git 2.23 加入的，更早的版本不认识这项配置，`-c` 传进去也只是被忽略。
+    pub(in crate::app) fn git_new_tag(&mut self, name: &str, message: &str, at: String) {
         let name = name.trim().to_owned();
+        let message = message.trim().to_owned();
         if name.is_empty() {
             return;
         }
         self.git_operate(
             t!("git-op-new-tag", name = name.as_str()),
             move |git, root| {
-                git.operate(
-                    root,
-                    &["tag", "--end-of-options", name.as_str(), at.as_str()],
-                )
+                let (name, at) = (name.as_str(), at.as_str());
+                if message.is_empty() {
+                    let lightweight = ["-c", "tag.gpgsign=false", "tag"];
+                    git.operate(
+                        root,
+                        &[&lightweight[..], &["--end-of-options", name, at]].concat(),
+                    )
+                } else {
+                    let annotated = ["tag", "-m", message.as_str(), "--end-of-options", name, at];
+                    git.operate(root, &annotated)
+                }
             },
         );
     }
@@ -1328,8 +1360,9 @@ impl App {
             }
             self.git.branch.running = None;
             // 只读出范围、要推送的提交时仓库没有变化，日志不必重读。
+            let ok = done.result.is_ok();
             let read = matches!(done.result, Ok((_, Then::RebasePlan(_) | Then::History(_))));
-            self.git.logs_outdated |= done.result.is_ok() && !read;
+            self.git.logs_outdated |= ok && !read;
             // 操作由表单对话框发起时：成功则关闭对话框，失败则在对话框中显示原因。
             let error = done.result.as_ref().err().map(String::as_str);
             if self.form_operation_done(done.id, error) && error.is_some() {
@@ -1367,6 +1400,9 @@ impl App {
             }
             // 切换分支、拉取、合并都会改工作区里的文件。
             self.check_disk();
+            if ok && !read && self.git.repositories.len() >= 2 {
+                self.git_read_summaries();
+            }
         }
         self.request_redraw();
     }

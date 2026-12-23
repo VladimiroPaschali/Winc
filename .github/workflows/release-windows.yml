@@ -15,6 +15,11 @@ on:
         required: false
         type: string
         default: auto
+      environment:
+        description: GitHub environment holding signing secrets (release or nightly)
+        required: false
+        type: string
+        default: release
 
 permissions:
   actions: read
@@ -28,7 +33,7 @@ jobs:
     # The signing keys are secrets of the release environment: a job gets them only on a v* tag
     # and after a maintainer approves the run. No deployment is recorded.
     environment:
-      name: release
+      name: ${{ inputs.environment }}
       deployment: false
     timeout-minutes: 90
     env:
@@ -36,7 +41,6 @@ jobs:
       ARCH: ${{ inputs.arch }}
       PLATFORM: windows-${{ inputs.arch }}
       TARGET: ${{ inputs.arch == 'arm64' && 'aarch64-pc-windows-msvc' || 'x86_64-pc-windows-msvc' }}
-      WATCH_TARGET: ${{ inputs.arch == 'arm64' && 'aarch64-unknown-linux-musl' || 'x86_64-unknown-linux-musl' }}
     defaults:
       run:
         shell: bash
@@ -132,9 +136,9 @@ jobs:
             args+=(--thumbprint "$WINDOWS_CERTIFICATE_THUMBPRINT")
           fi
           node release/common/config.mjs "${args[@]}" --output "$RUNNER_TEMP/build-config.json"
-      # The packages do not carry the remote servers. The build records their sizes and SHA-256
-      # (WINC_REMOTE_SERVERS), and the app downloads the one an SSH host needs; the remote-servers
-      # and windows-servers jobs build them once, and the server-assets job publishes them.
+      # The build records all six remote servers' sizes and SHA-256 (WINC_REMOTE_SERVERS) and
+      # bundles the matching-architecture Linux server for offline WSL support; other host servers
+      # are downloaded on demand from the release assets.
       - name: Download remote servers
         uses: actions/download-artifact@v8
         with:
@@ -147,15 +151,6 @@ jobs:
         run: |
           cargo build --release --locked --target "$TARGET" -p winc -p winc-pty
           cargo xtask icons "target/$TARGET/release/bundle/icons"
-      # The file watcher runs inside WSL distributions. It is static and has no C code, so the
-      # linker bundled with Rust is enough to build it on Windows.
-      - name: Compile WSL file watcher
-        env:
-          CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
-          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
-        run: |
-          rustup target add "$WATCH_TARGET"
-          cargo build --release --locked --target "$WATCH_TARGET" -p winc-watch
       - name: Fetch console host
         shell: pwsh
         run: ./release/windows/conpty.ps1 -Destination "target/$env:TARGET/release" -Target $env:TARGET

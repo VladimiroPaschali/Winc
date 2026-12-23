@@ -76,6 +76,11 @@ impl TextSearch {
             .is_break()
     }
 
+    /// 依次访问匹配的字节范围，达到调用方的上限时停止。
+    pub fn visit(&self, text: &str, visitor: impl FnMut(usize, usize) -> ControlFlow<()>) {
+        let _ = self.0.find_all(text, visitor);
+    }
+
     /// 返回 `text` 里所有不重叠匹配的字节范围，从前到后。
     pub fn find_all(&self, text: &str) -> Vec<(usize, usize)> {
         let mut found = Vec::new();
@@ -137,6 +142,8 @@ pub struct Search {
     error: Option<String>,
     /// 搜索未完成时的断点，下次 `update` 从这里继续；已完成时为 `None`。
     resume: Option<Resume>,
+    /// 含换行符的纯文本查询暂停时尚未比较完的候选。
+    candidates: Vec<pieces::Candidate>,
     /// 查询、选项或内容变化后还没有查过，下一次只用 [`FIRST_SLICE`]。
     fresh: bool,
     /// 上一帧之后已经查过一次。
@@ -431,6 +438,7 @@ impl Search {
         self.lines.clear();
         self.gave_up = None;
         self.current = None;
+        self.candidates.clear();
         self.resume = self.matcher.is_some().then(Resume::default);
     }
 
@@ -737,6 +745,7 @@ impl Search {
         self.window_revision = self.window_revision.wrapping_add(1);
         self.matches.clear();
         self.refilling = true;
+        self.candidates.clear();
         self.resume = Some(resume);
         if let Some(joined) = &self.joined_text {
             self.joined_cursor = JoinedCursor::at(

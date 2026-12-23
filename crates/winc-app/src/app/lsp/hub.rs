@@ -13,9 +13,9 @@ use std::time::{Duration, Instant};
 use winc_editor::DocumentId;
 use winc_i18n::t;
 use winc_lsp::{
-    Capabilities, Client, Diagnostics, Event, InteractiveRequest, InteractiveResponse,
-    ProgressToken, Request, RequestError, RequestId, Response, ServerRequestId, ShowDocument,
-    TsserverRequest, WorkspaceEdit,
+    Capabilities, Client, Diagnostics, Event, InactiveRegions, InteractiveRequest,
+    InteractiveResponse, ProgressToken, Request, RequestError, RequestId, Response,
+    ServerRequestId, ShowDocument, TsserverRequest, WorkspaceEdit,
 };
 
 use super::{LOG_LINES, ServerKey, track_progress, vue};
@@ -93,6 +93,8 @@ pub(super) enum Delivery {
     Detached { key: ServerKey, restart: bool },
     /// 本窗口文档的诊断。
     Diagnostics(ServerKey, Diagnostics),
+    /// 本窗口文档中未启用的代码范围。
+    InactiveRegions(ServerKey, DocumentId, InactiveRegions),
     /// 本窗口发起的请求的应答。
     Response {
         /// 服务器。
@@ -263,6 +265,28 @@ impl Hub {
             .is_some_and(|server| server.users.contains(&owner) && server.live_or_restarting())
     }
 
+    /// 查找在 `root` 下运行或正在重启、且满足 `matches` 的兼容服务器（优先已在当前窗口使用的）。
+    pub(super) fn navigation_for_root(
+        &self,
+        root: &Path,
+        matches: impl Fn(&ServerKey) -> bool,
+        owner: Owner,
+    ) -> Option<Arc<ServerKey>> {
+        let mut fallback = None;
+        for (key, server) in &self.servers {
+            if key.root != root || !server.live_or_restarting() || !matches(key) {
+                continue;
+            }
+            if server.users.contains(&owner) {
+                return Some(Arc::clone(key));
+            }
+            if fallback.is_none() {
+                fallback = Some(Arc::clone(key));
+            }
+        }
+        fallback
+    }
+
     /// 选取根目录包含文件且层级最深的同命令服务器。
     pub(super) fn containing(&self, key: &ServerKey, path: &Path) -> Option<Arc<ServerKey>> {
         if self.servers.get(key).is_some_and(Server::live) {
@@ -386,6 +410,13 @@ impl Hub {
                 }
                 server.launch.settings = settings;
             }
+        }
+    }
+
+    /// 更新服务器重启时使用的设置（不立即发送通知；用于重启前重新探测环境）。
+    pub(super) fn set_launch_settings(&mut self, key: &ServerKey, settings: Option<String>) {
+        if let Some(server) = self.servers.get_mut(key) {
+            server.launch.settings = settings;
         }
     }
 
@@ -632,6 +663,8 @@ impl Hub {
     }
 
     /// 以窗口 `owner` 的文档 `id` 向服务器打开 `uri`，并把 `owner` 记为使用者。
+    ///
+    /// 若服务器在文档打开前已发布过该 URI 的诊断，返回这份缓存供调用方立即回填到文档。
     pub(super) fn open(
         &mut self,
         key: &ServerKey,
@@ -639,16 +672,14 @@ impl Hub {
         uri: String,
         language: String,
         text: ropey::Rope,
-    ) {
-        let Some(server) = self.servers.get_mut(key) else {
-            return;
-        };
-        let Some(client) = &server.client else {
-            return;
-        };
+    ) -> Option<Diagnostics> {
+        let server = self.servers.get_mut(key)?;
+        let client = server.client.as_ref()?;
+        let cached = server.diagnostics.get(&uri).cloned();
         client.did_open(uri.clone(), language, 1, text);
         server.owners.insert(uri, (owner, id));
         self.join(key, owner);
+        cached
     }
 
     /// 返回后台缓存诊断的版本号，供文件树惰性缓存判断失效。
@@ -706,15 +737,17 @@ impl Hub {
         let server = self.servers.get_mut(key).filter(|s| !s.stopping)?;
         let edits = matches!(
             &request,
-            Request::Interactive(
-                InteractiveRequest::Execute(_)
-                    | InteractiveRequest::Actions { .. }
-                    | InteractiveRequest::ResolveAction(_)
-                    | InteractiveRequest::Rename { .. }
-            )
+            Request::Raw { .. }
+                | Request::Interactive(
+                    InteractiveRequest::Execute(_)
+                        | InteractiveRequest::Actions { .. }
+                        | InteractiveRequest::ResolveAction(_)
+                        | InteractiveRequest::Rename { .. }
+                )
         );
         let timeout = match &request {
-            Request::Interactive(
+            Request::Raw { .. }
+            | Request::Interactive(
                 InteractiveRequest::Execute(_)
                 | InteractiveRequest::Rename { .. }
                 | InteractiveRequest::Diagnostics(_)
@@ -785,8 +818,9 @@ impl Hub {
 
     /// 成批取出协议事件并分发给各窗口；`wake` 为空时处理全部服务器。
     ///
-    /// 诊断交给打开该 URI 的窗口，应答交给发起请求的窗口；服务器的编辑请求交给最近发起执行命令、
-    /// 代码操作或重命名的窗口，其次是当前窗口；其余事件交给使用该服务器的全部窗口。
+    /// 诊断和未启用代码范围交给打开该 URI 的窗口，应答交给发起请求的窗口。
+    /// 服务器的编辑请求交给最近发起执行命令、代码操作或重命名的窗口，其次是当前窗口。
+    /// 其余事件交给使用该服务器的全部窗口。
     pub(crate) fn drain(&mut self, wake: Option<u64>) {
         let keys: Vec<_> = (self.servers.iter())
             .filter(|(_, s)| s.client.is_some() && wake.is_none_or(|wake| wake == s.wake))
@@ -835,6 +869,11 @@ impl Hub {
                             changed = true;
                             diagnostics_changed = true;
                         }
+                    }
+                }
+                Event::InactiveRegions(regions) if !server.stopping => {
+                    if let Some(&(owner, id)) = server.owners.get(&regions.uri) {
+                        mail.push((owner, Delivery::InactiveRegions(key.clone(), id, regions)));
                     }
                 }
                 Event::SemanticRefresh if !server.stopping => refresh = true,

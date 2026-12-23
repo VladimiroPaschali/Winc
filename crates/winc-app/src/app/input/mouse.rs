@@ -13,23 +13,29 @@ mod text_drag;
 
 use target::*;
 
+/// 保留按下时的坐标和动作，页面按钮还要核对文档、标识和地址。
+pub(in crate::app) struct DeferredPress {
+    pub(in crate::app) at: (f32, f32),
+    target: Target,
+    page: Option<(cpui_render::Rect, crate::app::plugins::page_input::PageHit)>,
+}
+
 use std::time::Instant;
 
 use winit::event::{MouseButton, MouseScrollDelta, TouchPhase};
 use winit::window::CursorIcon;
 
-use winc_config::plugin::ButtonLocation::TabBar;
 use winc_core::{Lines, Selection, movement};
 
 use crate::app::{
     App, Click, DOUBLE_CLICK, Drag, Focus, Hover, MenuCommand, TreeDrag, WindowControl,
     resize_cursor, tree_max_scroll,
 };
-use crate::layout::{
+use winc_layout::{
     RowAction, Scrollbar, SettingControl, SettingsPart, SidebarView, hit, hscrollbar_thumb,
     scroll_for_thumb, scrollbar_thumb, settings_thumb, settings_track,
 };
-use crate::theme::*;
+use winc_theme::*;
 
 /// 触控板调整字号时，每调整一档所需的滚动距离（逻辑像素）。
 ///
@@ -50,14 +56,19 @@ impl App {
         if button == MouseButton::Left && self.alert_mouse_up() {
             return;
         }
-        if button == MouseButton::Left {
-            self.release_button();
-        }
-        if button == MouseButton::Left && self.release_settings_plugin_button() {
-            self.finish_press(button);
+        if self.popup_mouse_up(button) {
             return;
         }
-        if button == MouseButton::Left && self.release_plugin_button() {
+        if button == MouseButton::Left {
+            if let Drag::PageText { doc, code: None } = self.pointer.drag {
+                self.release_document(doc)
+            }
+            self.release_button();
+            if let Drag::PageSlider { doc, rect, high } = self.pointer.drag {
+                self.drag_page_slider(doc, rect, high, true);
+            }
+        }
+        if button == MouseButton::Left && self.release_settings_plugin_button() {
             self.finish_press(button);
             return;
         }
@@ -131,6 +142,7 @@ impl App {
             self.pointer.drag,
             Drag::Splitter { .. }
                 | Drag::TerminalDivider { .. }
+                | Drag::PluginPanelDivider { .. }
                 | Drag::GitPanelDivider { .. }
                 | Drag::SplitDivider { .. }
                 | Drag::PaneDivider { .. }
@@ -152,6 +164,9 @@ impl App {
         if matches!(self.pointer.drag, Drag::Splitter { .. }) {
             self.remember_panel_width();
         }
+        if matches!(self.pointer.drag, Drag::PluginPanelDivider { .. }) {
+            self.remember_plugin_panel_width();
+        }
         if persist_layout {
             self.remember_session();
         }
@@ -164,7 +179,7 @@ impl App {
         // 拖动文字时放下的位置按拖动状态计算，在结束拖动之前取得；文档在拖动期间改变时不放下。
         self.end_stale_text_drag();
         let (text_drag, dropped) = (self.pointer.drag, self.text_drop());
-        self.pointer.drag = Drag::None;
+        self.end_pointer_drag();
         if let Drag::MoveText { at, .. } = text_drag {
             self.release_text_drag(at, dropped);
         }
@@ -187,6 +202,8 @@ impl App {
     /// 面板。滚轮先交给它们（见 [`App::scroll_target_at`]）。
     fn covered_by_overlay(&self, x: f32, y: f32) -> bool {
         self.overlays.alert.is_some()
+            || self.overlays.project_icon_dialog.is_some()
+            || self.overlays.plugin_input.is_some()
             || self.popup().is_some()
             || self.overlays.form_dialog.is_some()
             || self.settings.open
@@ -197,11 +214,13 @@ impl App {
     ///
     /// 触控板的手势阶段 `phase` 用于区分两次手势：调整字号与滚动的方向都在手势开始时确定。
     pub(in crate::app) fn on_wheel_event(&mut self, delta: MouseScrollDelta, phase: TouchPhase) {
-        let fresh = self.note_wheel_gesture(delta, phase);
+        if self.plugins.is_some() {
+            self.page_interaction(None);
+        }
+        let (continuous, fresh) = self.note_wheel_gesture(delta, phase);
         let (x, y) = self.pointer.mouse;
         // 可以滚动的语言提示卡片在鼠标下：滚动卡片，卡片保持显示。触控板的手势只在开始于卡片上时
         // 滚动卡片：开始于别处的手势（含惯性滚动）途中，卡片可能出现在指针下。
-        let pixels = matches!(delta, MouseScrollDelta::PixelDelta(_));
         let covered = self.covered_by_overlay(x, y);
         let tip = if covered { None } else { self.lsp_tip_at(x, y) };
         let scrollable = tip.is_some_and(|i| self.hits.lsp_tips[i].max_scroll() > 0.0);
@@ -209,7 +228,7 @@ impl App {
             self.scroll.wheel.on_tip = scrollable;
         }
         if let Some(i) = tip {
-            if scrollable && (!pixels || self.scroll.wheel.on_tip) {
+            if scrollable && (!continuous || self.scroll.wheel.on_tip) {
                 self.lsp_tip_wheel(i, delta);
             }
             return;
@@ -253,8 +272,7 @@ impl App {
             };
             // 预览的代码上横向滚动（鼠标滚轮按住 `Shift`）滚动代码，其余滚动结果列表。
             let on_code = (self.hits.search_preview).is_some_and(|p| p.area.contains(x, y));
-            let line = matches!(delta, MouseScrollDelta::LineDelta(..));
-            let shifted = on_code && self.pointer.modifiers.shift_key() && line && dx == 0.0;
+            let shifted = on_code && self.pointer.modifiers.shift_key() && !continuous && dx == 0.0;
             let (dx, dy) = if shifted { (-dy, 0.0) } else { (dx, dy) };
             if !(on_code && dx.abs() > dy.abs() && self.scroll_search_preview(dx)) {
                 self.scroll_search_dialog(dy);
@@ -302,7 +320,7 @@ impl App {
             Target::Editor if self.on_pdf_body() => Some(Zoomed::Pdf),
             Target::Picture => Some(Zoomed::Picture),
             Target::MarkdownText(_) => Some(Zoomed::Markdown),
-            Target::Editor | Target::Gutter => Some(Zoomed::Editor),
+            Target::Editor | Target::Gutter | Target::Breakpoint(_) => Some(Zoomed::Editor),
             Target::Terminal | Target::TerminalBlock(_) => Some(Zoomed::Terminal),
             _ => None,
         };
@@ -346,6 +364,12 @@ impl App {
             let up = self.scroll.wheel.zoom > 0.0;
             self.scroll.wheel.zoom = 0.0;
             self.dismiss_hint();
+            if zoomed == Zoomed::Editor
+                && self.plugins.is_some()
+                && self.document_zoom(None, Some(if up { 0.25 } else { -0.2 }))
+            {
+                return true;
+            }
             self.zoom_target(zoomed, up);
         }
         true
@@ -356,7 +380,7 @@ impl App {
         match self.target_at(self.pointer.mouse.0, self.pointer.mouse.1) {
             Target::MarkdownText(_) => Some(Zoomed::Markdown),
             Target::Editor if self.on_pdf_body() => None,
-            Target::Editor | Target::Gutter => Some(Zoomed::Editor),
+            Target::Editor | Target::Gutter | Target::Breakpoint(_) => Some(Zoomed::Editor),
             Target::Terminal | Target::TerminalBlock(_) => Some(Zoomed::Terminal),
             _ => None,
         }
@@ -366,6 +390,20 @@ impl App {
     /// 终端、Markdown 预览的字号。
     pub(in crate::app) fn pinch(&mut self, delta: f32) {
         if self.diagram_view_pinch(delta) {
+            return;
+        }
+        let (x, y) = self.pointer.mouse;
+        if let Some(pane) = self.background_pane_at(x, y) {
+            self.with_pane(pane, |app| app.pinch_in_pane(delta));
+            self.refresh_pointer_hover();
+            self.request_redraw();
+        } else {
+            self.pinch_in_pane(delta);
+        }
+    }
+
+    fn pinch_in_pane(&mut self, delta: f32) {
+        if self.plugins.is_some() && self.document_zoom(None, Some(delta)) {
             return;
         }
         self.pdf_pinch(delta);
@@ -399,7 +437,7 @@ impl App {
             Zoomed::Editor | Zoomed::Terminal | Zoomed::Markdown => {}
         }
         if zoomed == Zoomed::Markdown {
-            self.settings_adjust(crate::layout::Setting::MarkdownSize, up);
+            self.settings_adjust(winc_layout::Setting::MarkdownSize, up);
             return;
         }
         if matches!(zoomed, Zoomed::Pdf | Zoomed::Picture) {
@@ -412,6 +450,16 @@ impl App {
             self.set_active_scroll(top);
             self.clamp_scroll();
         }
+    }
+
+    /// 同时结束指针和页面上的滑钮拖动。
+    pub(in crate::app) fn end_pointer_drag(&mut self) {
+        if let Drag::PageSlider { doc, .. } = self.pointer.drag
+            && let Some(page) = self.plugin_page_mut(doc)
+        {
+            page.controls.drag = None;
+        }
+        self.pointer.drag = Drag::None;
     }
 }
 

@@ -37,6 +37,8 @@ pub(crate) enum ColorDrag {
 pub(crate) struct ColorPicker {
     /// 正在编辑的文档编号。
     pub doc: DocumentId,
+    /// 批注工具由视图编号与工具索引定位，取色时不修改文档文字。
+    ink: Option<(u64, usize)>,
     /// 当前颜色字面量在文档中的字符范围；实时修改后随之更新。
     pub range: Range<usize>,
     /// 当前输出格式。
@@ -228,9 +230,32 @@ impl App {
         let Some((range, rgba, format)) = doc.swatch_at(hit.line, hit.col) else {
             return;
         };
+        self.show_picker(hit.doc, hit.rect, range, rgba, format, None);
+    }
+
+    pub(in crate::app) fn open_ink_picker(
+        &mut self,
+        doc: DocumentId,
+        anchor: Rect,
+        target: (u64, usize),
+        rgba: [u8; 4],
+    ) {
+        self.show_picker(doc, anchor, 0..0, rgba, ColorFormat::Hex, Some(target));
+    }
+
+    fn show_picker(
+        &mut self,
+        doc: DocumentId,
+        anchor: Rect,
+        range: Range<usize>,
+        rgba: [u8; 4],
+        format: ColorFormat,
+        ink: Option<(u64, usize)>,
+    ) {
         let (h, s, v, alpha) = rgba_to_hsva(rgba);
         self.overlays.color_picker = Some(ColorPicker {
-            doc: hit.doc,
+            doc,
+            ink,
             range,
             format,
             h,
@@ -238,7 +263,7 @@ impl App {
             v,
             alpha,
             original: (rgba, format),
-            anchor: hit.rect,
+            anchor,
             drag: None,
             undo_grouped: false,
         });
@@ -346,6 +371,10 @@ impl App {
 
     /// 将 `picker` 当前色值写回对应文档的字面量位置，并更新 `picker.range`。
     fn write_color_picker(&mut self, picker: &mut ColorPicker) {
+        if let Some((view, tool)) = picker.ink {
+            self.set_ink_colour(view, tool, picker.rgba());
+            return;
+        }
         let Some(index) = self.editor.index_of(picker.doc) else {
             return;
         };

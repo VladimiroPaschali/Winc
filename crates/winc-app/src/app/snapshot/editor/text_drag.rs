@@ -2,7 +2,7 @@
 //! 选区之内不改动，以及关闭设置后按拖选处理。
 
 use super::*;
-use crate::keymap::Action;
+use winc_keymap::Action;
 
 const SAMPLE: &str = "let alpha = 1;\nlet beta = 2;\n";
 

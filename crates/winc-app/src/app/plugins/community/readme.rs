@@ -7,10 +7,7 @@ use winc_editor::Reading;
 use super::*;
 use crate::app::CommunityInlineReadme;
 use crate::app::plugins::docs::{DocSource, MAX_DOC_BYTES, PluginDocEvent, doc_locales};
-use crate::layout::MarketDetailTab;
-
-/// 请求说明时的 `Accept` 请求头：接口直接返回文件原文，而不是包装后的 JSON。
-const RAW_MEDIA_TYPE: &str = "Accept: application/vnd.github.raw+json";
+use winc_layout::MarketDetailTab;
 
 /// 同仓库同提交的插件共用仓库说明，插件说明另按目录、摘要和语言区分。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -56,8 +53,13 @@ impl MarketDoc {
         let (repo, commit, path, locale) = match self {
             Self::Repository { repository, commit } => {
                 let url = format!("https://api.github.com/repos/{repository}/readme?ref={commit}");
-                return github::api_get(&url, &[RAW_MEDIA_TYPE], FETCH_TIMEOUT, MAX_DOC_BYTES)
-                    .and_then(parse_readme);
+                return github::api_get(
+                    &url,
+                    &[github::RAW_MEDIA_TYPE],
+                    FETCH_TIMEOUT,
+                    MAX_DOC_BYTES,
+                )
+                .and_then(parse_readme);
             }
             Self::Plugin {
                 repository,
@@ -67,28 +69,32 @@ impl MarketDoc {
                 ..
             } => (repository, commit, path, locale),
         };
-        let mut base = format!("https://raw.githubusercontent.com/{repo}/{commit}/");
+        let mut encoded = String::new();
         for byte in path.bytes() {
             if byte.is_ascii_alphanumeric() || b"-._~/".contains(&byte) {
-                base.push(char::from(byte));
+                encoded.push(char::from(byte));
             } else {
-                base.push_str(&format!("%{byte:02X}"));
+                encoded.push_str(&format!("%{byte:02X}"));
             }
         }
         // 只有文件不存在时才尝试下一种语言，限流或服务异常时停止请求。
-        let fetch = |file: &str| {
-            let url = format!("{base}/{file}");
-            crate::web::fetch_compressed(&url, FETCH_TIMEOUT, MAX_DOC_BYTES)
+        let mut via_api = false;
+        let mut fetch = |file: &str| {
+            let raw = format!("https://raw.githubusercontent.com/{repo}/{commit}/{encoded}/{file}");
+            let api = format!(
+                "https://api.github.com/repos/{repo}/contents/{encoded}/{file}?ref={commit}"
+            );
+            github::raw_get(&raw, &api, FETCH_TIMEOUT, MAX_DOC_BYTES, &mut via_api)
         };
         for tag in doc_locales(*locale).into_iter().flatten() {
             match fetch(&format!("README.{tag}.md")) {
                 Ok(body) => return parse_readme(body),
-                Err(Failure::NotFound) => continue,
-                Err(error) => return Err(CommunityError::from_fetch(error, false)),
+                Err(error) if error.failure == Failure::NotFound => continue,
+                Err(error) => return Err(error.into()),
             }
         }
         fetch("README.md")
-            .map_err(|error| CommunityError::from_fetch(error, false))
+            .map_err(CommunityError::from)
             .and_then(parse_readme)
     }
 }

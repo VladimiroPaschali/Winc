@@ -7,7 +7,7 @@ use winc_editor::Document;
 use winc_syntax::Language;
 
 use super::*;
-use crate::layout::Setting;
+use winc_layout::Setting;
 
 /// 已启用插件给出的各语言编辑器默认值，键为语言标识。
 pub(super) type EditorTable = BTreeMap<&'static str, EditorDefaults>;

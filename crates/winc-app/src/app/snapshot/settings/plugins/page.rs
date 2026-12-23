@@ -33,14 +33,6 @@ const TEXT: Setting = Setting::PluginValue(1, 0, SettingType::String);
 const SWITCH: Setting = Setting::PluginValue(1, 1, SettingType::Boolean);
 const NUMBER: Setting = Setting::PluginValue(1, 2, SettingType::Number);
 
-fn reload(app: &mut App, dir: &Path) {
-    app.receive_plugins(Some(Arc::new(PluginCatalog::load(
-        dir.join("plugins"),
-        &[],
-        || true,
-    ))));
-}
-
 fn plugin_settings_app(dir: &Path, dark: bool) -> App {
     let plugins = dir.join("plugins");
     manifest(&plugins, "broken", "{");
@@ -54,7 +46,7 @@ fn plugin_settings_app(dir: &Path, dark: bool) -> App {
     app.config.plugins_enabled = Some(true);
     app.config.plugins_active.insert("acme.visual".into(), true);
     app.state.approve_plugin("acme.visual", "1.0.0", &[]);
-    reload(&mut app, dir);
+    reload_plugins(&mut app, &plugins);
     app.open_settings();
     app.settings_show_page(SettingsPage::Plugins);
     app
@@ -74,12 +66,12 @@ fn plugin_settings_edit_and_reset_preserve_project_inputs() {
 
     click_part(
         &mut app,
-        SettingsPart::PluginTab(crate::layout::PluginTab::Installed),
+        SettingsPart::PluginTab(winc_layout::PluginTab::Installed),
     );
     click_part(&mut app, SettingsPart::PluginSelect(1));
     click_part(
         &mut app,
-        SettingsPart::InstalledDetailTab(crate::layout::InstalledDetailTab::Settings),
+        SettingsPart::InstalledDetailTab(winc_layout::InstalledDetailTab::Settings),
     );
     assert!(!app.switch_on(Setting::Plugin(1)));
     shoot_if_asked(&mut app, "settings-plugins-installed-settings");

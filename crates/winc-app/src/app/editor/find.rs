@@ -35,7 +35,7 @@ impl App {
         // 表格预览中查找单元格的文字；表格只读，不能替换。
         let table = self.table_find_subject();
         let replace = replace && self.can_replace();
-        let preview = self.markdown_focused();
+        let preview = self.markdown_focused() || self.document_findable();
         if !snapshot && !preview && !table && !self.editor.active().is_some_and(|d| d.edits_text())
         {
             return;
@@ -96,9 +96,13 @@ impl App {
             let text = self.markdown_selected_text()?;
             return (text.chars().count() < 200 && !text.contains('\n')).then_some(text);
         }
-        let active = self.editor.active()?;
+        if self.document_findable() {
+            let text = self.document_selected(self.keyboard_page()?)?;
+            return (text.chars().count() < 200 && !text.contains(['\n', '\r'])).then_some(text);
+        }
         // 差异中取只读一侧的选区，光标在右侧文件中时取该文件的选区。
-        let doc = match active.diff.as_deref() {
+        let active = self.editor.active()?;
+        let doc = match self.active_diff_view() {
             Some(view) => match self.diff_editing_doc(view) {
                 Some(source) => source,
                 None => {
@@ -242,6 +246,7 @@ impl App {
         } else {
             self.bars.find.input.set_text(&query);
             self.bars.find.input.set_caret(query.len(), false);
+            self.bars.search.query = query.clone();
             self.set_focus(Focus::Search);
             self.search_changed();
         }
@@ -262,6 +267,7 @@ impl App {
         self.remember_search();
         self.stop_line_filter();
         self.bars.find.open = false;
+        self.document_find(None);
         let vim_highlights = self.vim_highlights();
         self.bars.search.set_include_empty_matches(!vim_highlights);
         self.bars.find.pending_jump = None;
@@ -442,7 +448,7 @@ impl App {
             }
             return;
         }
-        if self.markdown_focused() {
+        if self.markdown_focused() || !self.can_replace() {
             return;
         }
         self.remember_search();
@@ -478,7 +484,7 @@ impl App {
             }
             return;
         }
-        if self.markdown_focused() {
+        if self.markdown_focused() || !self.can_replace() {
             return;
         }
         self.remember_search();
@@ -506,6 +512,9 @@ impl App {
 
     /// 处理查找内容的变化：重新搜索，并选中光标处或其后的第一个结果。
     pub(in crate::app) fn search_changed(&mut self) {
+        if self.document_find(None) {
+            return;
+        }
         if let Some((_, selection)) = self.update_diff_find() {
             self.jump_to_match(selection.from(), false);
             self.request_redraw();
@@ -649,6 +658,9 @@ impl App {
     /// 查找下一个匹配（`backwards` 为 `true` 时查找上一个）；查找内容为空时不处理。
     pub(in crate::app) fn find_next(&mut self, backwards: bool) {
         self.remember_search();
+        if self.document_find(Some(backwards)) {
+            return;
+        }
 
         if self.bars.search.query.is_empty() {
             return;
@@ -715,11 +727,6 @@ impl App {
     /// 打开储藏改动的输入条：输入说明（可为空），回车后储藏。
     pub(in crate::app) fn open_stash_prompt(&mut self) {
         self.open_prompt(PromptKind::Stash, TextField::default());
-    }
-
-    /// 打开输入条，输入要在提交 `at` 上创建的标签名（来自日志中提交的右键菜单）。
-    pub(in crate::app) fn open_tag_prompt(&mut self, at: String) {
-        self.open_prompt(PromptKind::NewTag { at }, ref_name_field());
     }
 
     /// 打开输入条，输入本地分支 `old` 的新名称；输入框预填当前名称并已全选。
@@ -812,8 +819,7 @@ impl App {
             PromptKind::GoTo => self.goto_line(&input),
             PromptKind::GoToOffset => self.go_to_offset(&input),
             PromptKind::Stash => self.git_stash(&input),
-            PromptKind::StashFiles(paths) => self.git_stash_files(&input, paths),
-            PromptKind::NewTag { at } => self.git_new_tag(&input, at),
+            PromptKind::StashFiles { root, paths } => self.git_stash_files(root, &input, paths),
             PromptKind::RenameBranch { old } => self.git_rename_branch(old, &input),
             PromptKind::NewChangelist { root, move_paths } => {
                 self.create_changelist(root, &input, move_paths, false);

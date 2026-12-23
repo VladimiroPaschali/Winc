@@ -14,6 +14,7 @@ mod pty;
 mod pty;
 #[cfg(any(windows, test))]
 mod python;
+mod remote;
 
 use std::collections::BTreeMap;
 use std::io::{self, Write};
@@ -23,9 +24,11 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use pty::{Command, Pty};
+use remote::Remote;
 use winc_pty::Terminal;
 use winc_pty::protocol::{
-    Decoder, Event, FromHelper, Line, MAGIC, Message, Size, StartFailure, Theme, ToHelper, VERSION,
+    Decoder, Event, FromHelper, Line, MAGIC, Message, RemoteEvent, RemoteRequest, Size,
+    StartFailure, Theme, ToHelper, VERSION,
 };
 
 /// 单次读取伪终端输出的缓冲大小（字节）。
@@ -112,6 +115,46 @@ struct Tab {
     banner: bool,
     /// 保存最近输出的文件，见 [`ToHelper::Spawn`] 的 `record`。
     record: Option<PathBuf>,
+    /// 程序在远端主机上运行时的传送状态，这时没有 `pty`。程序结束或连接断开以后为 `None`。
+    remote: Option<Remote>,
+}
+
+impl Tab {
+    fn new(term: Terminal, pty: Option<Pty>, banner: bool, record: Option<PathBuf>) -> Tab {
+        Tab {
+            term,
+            pty,
+            input: PendingInput::default(),
+            credit: true,
+            pasting: None,
+            eof: false,
+            unfed: Vec::new(),
+            sync_since: None,
+            process: None,
+            process_checked: None,
+            process_due: false,
+            process_recheck: false,
+            process_until: None,
+            stopping: None,
+            banner,
+            record,
+            remote: None,
+        }
+    }
+
+    /// 程序是否仍在运行、可以接收输入。
+    fn running(&self) -> bool {
+        self.pty.is_some() || self.remote.is_some()
+    }
+
+    /// 程序以 `code` 退出：结束 `banner` 开始的命令块，丢弃没写出去的输入。
+    fn exited(&mut self, code: i32) {
+        if self.banner {
+            self.term.feed(format!("\x1b]133;D;{code}\x07").as_bytes());
+        }
+        self.term.process_exited();
+        self.input.clear();
+    }
 }
 
 /// 已经关掉、等进程组退出的终端。
@@ -253,7 +296,7 @@ impl Helper {
         }
         let mut ended = Vec::new();
         for (&id, tab) in &mut self.tabs {
-            if !tab.eof {
+            if !tab.eof && tab.remote.is_none() {
                 read_output(tab, &mut self.buf, READ_BUDGET);
                 if tab.eof {
                     ended.push(id);
@@ -266,6 +309,7 @@ impl Helper {
         // 退出不另外通知：每一轮都看一遍（终端只有几个，查询不阻塞）。
         self.reap();
         self.report_disconnected(ended);
+        self.update_remote();
         self.settle_closing();
         self.kill_overdue();
         self.send_frames();
@@ -337,6 +381,7 @@ impl Helper {
         if children_exited {
             self.reap();
         }
+        self.update_remote();
         self.settle_closing();
         self.kill_overdue();
         self.send_frames();
@@ -435,7 +480,7 @@ impl Helper {
                     return;
                 };
                 let keep = admit(&mut tab.pasting, tab.input.len(), bytes.len(), rest);
-                if keep && tab.pty.is_some() && !tab.eof {
+                if keep && tab.running() && !tab.eof {
                     tab.input.extend(&bytes);
                     tab.process_until = Some(Instant::now() + PROCESS_GRACE);
                     tab.process_due = true;
@@ -480,10 +525,14 @@ impl Helper {
                 }
             }
             ToHelper::Close { tab } => {
-                if let Some(tab) = self.tabs.remove(&tab)
-                    && let Some(pty) = tab.pty
-                {
-                    self.close(pty);
+                if let Some(Tab { pty, remote, .. }) = self.tabs.remove(&tab) {
+                    if let Some(pty) = pty {
+                        self.close(pty);
+                    }
+                    if remote.is_some() {
+                        let request = RemoteRequest::Close;
+                        self.send(&FromHelper::Remote { tab, request });
+                    }
                 }
             }
             ToHelper::Stop { tab } => {
@@ -500,8 +549,30 @@ impl Helper {
                         pty::hang_up_job(job);
                     }
                     tab.stopping = Some((job, Instant::now() + HANGUP_GRACE));
+                } else if let Some(tab) = self.tabs.get_mut(&tab)
+                    && let Some(remote) = &mut tab.remote
+                {
+                    remote.stop();
                 }
             }
+            ToHelper::SpawnRemote {
+                tab,
+                command,
+                scrollback,
+                size,
+                banner,
+                replay,
+                record,
+            } => self.spawn_remote(
+                tab,
+                command,
+                scrollback,
+                size,
+                &banner,
+                &replay,
+                record.map(path_of),
+            ),
+            ToHelper::Remote { tab, event } => self.remote_event(tab, event),
             ToHelper::Theme(theme) => {
                 self.theme = Some(theme);
                 for tab in self.tabs.values_mut() {
@@ -528,13 +599,7 @@ impl Helper {
         replay: &[u8],
         record: Option<PathBuf>,
     ) {
-        if self.tabs.contains_key(&id) {
-            self.send(&FromHelper::Failed {
-                tab: id,
-                reason: StartFailure::Refused,
-                program: String::new(),
-                error: format!("terminal {id} already exists"),
-            });
+        if self.refuse_duplicate(id) {
             return;
         }
         let mut env = environment(env);
@@ -603,43 +668,13 @@ impl Helper {
         };
         match Pty::spawn(&command) {
             Ok(pty) => {
-                let mut term = Terminal::new(
-                    usize::from(size.cols),
-                    usize::from(size.rows),
-                    scrollback as usize,
-                );
-                term.resize(size);
-                term.set_theme(self.theme);
                 #[cfg(windows)]
                 let repaints = pty.repaints_on_resize();
                 #[cfg(not(windows))]
                 let repaints = false;
-                restore_output(&mut term, replay, repaints);
-                term.feed(banner);
-                if let Some(nonce) = nonce {
-                    term.set_nonce(nonce);
-                }
-                self.tabs.insert(
-                    id,
-                    Tab {
-                        term,
-                        pty: Some(pty),
-                        input: PendingInput::default(),
-                        credit: true,
-                        pasting: None,
-                        eof: false,
-                        unfed: Vec::new(),
-                        sync_since: None,
-                        process: None,
-                        process_checked: None,
-                        process_due: false,
-                        process_recheck: false,
-                        process_until: None,
-                        stopping: None,
-                        banner: !banner.is_empty(),
-                        record,
-                    },
-                );
+                let term = self.terminal(size, scrollback, banner, (replay, repaints), nonce);
+                let tab = Tab::new(term, Some(pty), !banner.is_empty(), record);
+                self.tabs.insert(id, tab);
                 self.spawned = true;
             }
             Err(error) => self.send(&FromHelper::Failed {
@@ -649,6 +684,44 @@ impl Helper {
                 error: error.to_string(),
             }),
         }
+    }
+
+    /// 标签号 `id` 已有终端时发 `Failed` 并返回真。
+    fn refuse_duplicate(&mut self, id: u16) -> bool {
+        let taken = self.tabs.contains_key(&id);
+        if taken {
+            self.send(&FromHelper::Failed {
+                tab: id,
+                reason: StartFailure::Refused,
+                program: String::new(),
+                error: format!("terminal {id} already exists"),
+            });
+        }
+        taken
+    }
+
+    /// 返回新终端的仿真状态，已写入上次的输出 `replay`（见 [`restore_output`]）和 `banner`。
+    fn terminal(
+        &self,
+        size: Size,
+        scrollback: u32,
+        banner: &[u8],
+        (replay, repaints): (&[u8], bool),
+        nonce: Option<String>,
+    ) -> Terminal {
+        let mut term = Terminal::new(
+            usize::from(size.cols),
+            usize::from(size.rows),
+            scrollback as usize,
+        );
+        term.resize(size);
+        term.set_theme(self.theme);
+        restore_output(&mut term, replay, repaints);
+        term.feed(banner);
+        if let Some(nonce) = nonce {
+            term.set_nonce(nonce);
+        }
+        term
     }
 
     /// 回收退出的子进程：先读完剩下的输出，再挂断它留下的进程组并报退出。
@@ -662,15 +735,11 @@ impl Helper {
             if let Some(code) = pty.try_wait() {
                 // 先把剩下的输出读完再报退出。
                 read_output(tab, buf, READ_BUDGET);
-                if tab.banner {
-                    tab.term.feed(format!("\x1b]133;D;{code}\x07").as_bytes());
-                }
-                tab.term.process_exited();
+                tab.exited(code);
                 // shell 退出后，留在后台、还占着这个终端的进程一起挂断。
                 if let Some(pty) = tab.pty.take() {
                     pty.hang_up_group();
                 }
-                tab.input.clear();
                 exited.push((id, code));
             }
         }
@@ -776,11 +845,15 @@ impl Helper {
             let responses = tab.term.take_responses();
             // 程序一直查询又不读回答（`yes $'\e[6n'`）时，回答和输入一样有上限。
             if !responses.is_empty()
-                && tab.pty.is_some()
+                && tab.running()
                 && tab.input.len() + responses.len() <= MAX_PENDING_INPUT
             {
                 tab.input.extend(&responses);
                 write_input(tab);
+            }
+            if let Some(remote) = &mut tab.remote {
+                let requests = remote.requests.drain(..);
+                messages.extend(requests.map(|request| FromHelper::Remote { tab: id, request }));
             }
             check_process(id, tab, now, &mut messages);
 
@@ -1064,10 +1137,16 @@ fn resize(tab: &mut Tab, size: Size, buf: &mut [u8]) {
     if let Some(pty) = &tab.pty {
         pty.resize(size);
     }
+    if let Some(remote) = &mut tab.remote {
+        remote.requests.push(RemoteRequest::Resize(size));
+    }
 }
 
 /// 把待写的输入尽量写进伪终端，写不进去的部分留在缓冲里。
 fn write_input(tab: &mut Tab) {
+    if let Some(remote) = &mut tab.remote {
+        remote.write(&mut tab.input);
+    }
     let Some(pty) = &tab.pty else { return };
     while !tab.input.is_empty() {
         match pty.write(tab.input.bytes()) {
@@ -1165,6 +1244,8 @@ fn environment(env: Vec<(Vec<u8>, Vec<u8>)>) -> Vec<(Vec<u8>, Vec<u8>)> {
     const SCRIPT_VARS: &[&[u8]] = &[b"WINC_PROMPT", b"WINC_PYTHON", b"WINC_PYTHON_ENV"];
     // 开出终端的应用的地址，终端中的 `winc --wait` 据此交给它打开。
     const OWNER: &[u8] = b"WINC_TERMINAL";
+    // 调试适配器为在终端中启动的 Node.js 程序指定的变量，程序据此连接适配器。
+    const INSPECTOR: &[u8] = b"VSCODE_INSPECTOR_OPTIONS";
     const REPLACED: &[&[u8]] = &[
         b"TERM",
         b"COLORTERM",
@@ -1177,7 +1258,7 @@ fn environment(env: Vec<(Vec<u8>, Vec<u8>)>) -> Vec<(Vec<u8>, Vec<u8>)> {
         .filter(|(key, _)| {
             !REPLACED.contains(&&key[..])
                 && !SESSION.contains(&&key[..])
-                && !SESSION_PREFIXES.iter().any(|p| key.starts_with(p))
+                && (!SESSION_PREFIXES.iter().any(|p| key.starts_with(p)) || key == INSPECTOR)
                 && (!key.starts_with(b"WINC_") || SCRIPT_VARS.contains(&&key[..]) || key == OWNER)
         })
         .collect();

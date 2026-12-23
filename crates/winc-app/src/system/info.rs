@@ -18,7 +18,7 @@ pub fn report(display: Option<&str>) -> String {
         std::env::var("XDG_CURRENT_DESKTOP").ok().as_deref(),
         display,
     );
-    let mut report = format!("Winc {}\n{system}", crate::layout::version_label());
+    let mut report = format!("Winc {}\n{system}", winc_layout::version_label());
     if let Some(desktop) = desktop.filter(|_| cfg!(target_os = "linux")) {
         report.push_str(&format!(" ({desktop})"));
     }

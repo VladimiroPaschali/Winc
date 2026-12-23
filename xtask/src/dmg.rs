@@ -970,6 +970,8 @@ const TEXT_EXTENSIONS: &[&str] = &[
     "py",
     "pyi",
     "pyx",
+    "qml",
+    "qmltypes",
     "r",
     "rake",
     "rb",

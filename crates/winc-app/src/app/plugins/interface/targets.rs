@@ -4,6 +4,8 @@ use std::path::{Path, PathBuf};
 
 use winc_editor::DocumentId;
 
+use super::GitMenuTarget;
+
 #[derive(Clone, Copy)]
 pub(in crate::app) enum PluginTarget<'a> {
     Active,
@@ -11,6 +13,8 @@ pub(in crate::app) enum PluginTarget<'a> {
     Folder(&'a Path),
     Tab(DocumentId),
     Multiple(&'a [PathBuf]),
+    /// Git 视图菜单所指的对象。
+    Git(&'a GitMenuTarget),
 }
 
 /// 独立保存的命令触发目标，在对话框打开期间保留右键点击的对象。
@@ -26,6 +30,8 @@ pub(crate) enum OwnedPluginTarget {
     Tab(DocumentId),
     /// 文件树中选中的多项。
     Multiple(Vec<PathBuf>),
+    /// Git 视图菜单所指的对象。
+    Git(GitMenuTarget),
 }
 
 impl OwnedPluginTarget {
@@ -36,6 +42,7 @@ impl OwnedPluginTarget {
             PluginTarget::Folder(path) => Self::Folder(path.to_path_buf()),
             PluginTarget::Tab(id) => Self::Tab(id),
             PluginTarget::Multiple(paths) => Self::Multiple(paths.to_vec()),
+            PluginTarget::Git(git) => Self::Git(git.clone()),
         }
     }
 
@@ -46,6 +53,7 @@ impl OwnedPluginTarget {
             Self::Folder(path) => PluginTarget::Folder(path),
             Self::Tab(id) => PluginTarget::Tab(*id),
             Self::Multiple(paths) => PluginTarget::Multiple(paths),
+            Self::Git(git) => PluginTarget::Git(git),
         }
     }
 }

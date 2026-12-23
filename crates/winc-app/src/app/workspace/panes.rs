@@ -102,6 +102,8 @@ pub(crate) struct PaneUi {
     pub drop: Option<(TabDrop, Rect)>,
     /// 鼠标所在的前台以外的窗格：`App::pointer` 的悬停按这个窗格判断。
     pub hover: Option<PaneId>,
+    /// 本帧进入绘制前预计算的后台窗格悬停状态（避免绘制帧内借用字体系统）。
+    background_hover: Option<(PaneId, Hover)>,
     /// 正在画前台以外的窗格：当前标签画得淡一些。
     pub drawing_background: bool,
     /// 这一次从系统拖进来的文件拆出的窗格：同一次拖进来的其余文件也开在这里。
@@ -329,6 +331,7 @@ impl App {
             None => ParkedPane::new(pane),
         };
         self.exchange_pane_ui(&mut parked);
+        self.select_document_pane();
         parked.id = old;
         parked.controls = controls;
         self.panes.parked.push(parked);
@@ -429,6 +432,9 @@ impl App {
         self.caches
             .brace_cache
             .retain(|pane, _| alive.contains(pane));
+        self.caches
+            .word_cache
+            .retain(|pane, _| alive.contains(pane));
     }
 
     pub(in crate::app) fn showing_background_pane(&self) -> bool {
@@ -486,17 +492,30 @@ impl App {
         result
     }
 
+    /// 在进入绘制帧前计算鼠标所在后台窗格的悬停状态。
+    ///
+    /// `hover_at` 中的部分命中测试（如全局搜索对话框）会借用字体系统测量文案宽度，不能在
+    /// `Frame` 持有 `FontSystem` 可变借用的绘制帧内调用。
+    pub(crate) fn prepare_background_hover(&mut self) {
+        let (x, y) = self.pointer.mouse;
+        let under = (!self.tab_dragging())
+            .then(|| self.background_pane_at(x, y))
+            .flatten();
+        self.panes.background_hover = under.map(|pane| {
+            let hover = self.with_pane(pane, |app| app.hover_at(x, y));
+            (pane, hover)
+        });
+    }
+
     /// 依次画各窗格：先画前台以外的，最后画前台的。
     ///
-    /// 悬停和按住拖动的效果只给鼠标所在的窗格：画其他窗格时按它自己的位置重新判断悬停，不画
-    /// 光标；鼠标在其他窗格上时前台窗格不显示悬停。标签栏右端按钮的出现、消失属于前台窗格，
-    /// 其他窗格的直接显示或不显示。
+    /// 悬停和按住拖动的效果只给鼠标所在的窗格：画其他窗格时使用帧前计算好的悬停，不画光标；
+    /// 鼠标在其他窗格上时前台窗格不显示悬停。标签栏右端按钮的出现、消失属于前台窗格，其他窗格
+    /// 的直接显示或不显示。
     pub(crate) fn draw_panes(&mut self, mut draw: impl FnMut(&mut App, bool)) {
         let hover = self.pointer.hover;
         let drag = std::mem::replace(&mut self.pointer.drag, Drag::None);
-        let (x, y) = self.pointer.mouse;
         let mut elsewhere = false;
-        let dragging = self.tab_dragging();
         let fx = &mut self.motion.module_fx;
         let buttons = (
             std::mem::take(&mut fx.preview),
@@ -504,16 +523,15 @@ impl App {
             std::mem::take(&mut fx.run_file),
             fx.preview_mode.take(),
         );
-        let under = self.background_pane_at(x, y);
+        let background_hover = self.panes.background_hover;
         for pane in self.background_panes() {
-            let inside = !dragging && under == Some(pane);
+            let hover_for_pane = background_hover
+                .filter(|&(id, _)| id == pane)
+                .map(|(_, h)| h);
+            let inside = hover_for_pane.is_some();
             self.with_pane(pane, |app| {
                 elsewhere |= inside;
-                app.pointer.hover = if inside {
-                    app.hover_at(x, y)
-                } else {
-                    Hover::None
-                };
+                app.pointer.hover = hover_for_pane.unwrap_or(Hover::None);
                 app.advance_previews();
                 app.draw_background_pane(|app| draw(app, false));
             });
@@ -922,8 +940,14 @@ impl App {
     /// 在右侧分栏打开文件 `path`（VS Code 风格 `Alt/Option+点击`）：已有分栏时切到相邻窗格打开，
     /// 否则向右拆分并在新窗格中仅打开该文件。
     pub(in crate::app) fn open_path_beside(&mut self, path: &std::path::Path) {
+        self.in_side_pane(|app| app.open_path(path));
+    }
+
+    /// 在旁边窗格执行 `open`：已有分栏时切到下一个窗格，否则向右拆分；若是新拆出的窗格且
+    /// `open` 打开了另一个文档，从新窗格关闭顺带复制过去的原标签，原窗格保持不变。
+    pub(in crate::app) fn in_side_pane(&mut self, open: impl FnOnce(&mut Self)) {
         let Some(old_doc) = self.editor.active().map(|d| d.id) else {
-            self.open_path(path);
+            open(self);
             return;
         };
         let created = if self.editor.panes.is_split() {
@@ -933,7 +957,7 @@ impl App {
             self.split_editor(Axis::Row);
             true
         };
-        self.open_path(path);
+        open(self);
         if created
             && self.editor.active().is_some_and(|d| d.id != old_doc)
             && let Some(idx) = self.editor.tabs().iter().position(|d| d.id == old_doc)

@@ -5,6 +5,7 @@ cmd-quick-open = 转到文件…
 cmd-go-to-symbol = 转到文件中的符号…
 cmd-go-to-line = 转到行…
 cmd-go-to-definition = 转到定义
+cmd-go-to-definition-beside = 在侧边打开定义
 cmd-go-to-implementation = 转到实现
 cmd-go-to-supertypes = 转到父级类型
 cmd-go-to-declaration = 转到声明
@@ -34,6 +35,8 @@ cmd-open-folder = 打开目录…
 cmd-add-folder = 添加目录到项目…
 cmd-save-project-as = 将项目另存为…
 cmd-open-project = 打开项目…
+cmd-change-project-icon = 更改项目图标…
+cmd-reset-project-icon = 重置项目图标
 cmd-remote-connect = 远程：连接到 SSH 主机…
 cmd-remote-disconnect = 远程：断开连接
 cmd-remote-forward-port = 远程：转发端口…
@@ -54,11 +57,14 @@ cmd-split-down = 向下拆分
 cmd-move-to-split-right = 移到右侧新窗格
 cmd-move-to-split-down = 移到下方新窗格
 cmd-move-to-new-window = 移到新窗口
+cmd-move-to-other-window = 移到其他窗口…
 cmd-unsplit = 合并全部窗格
 cmd-next-pane = 下一个窗格
 cmd-previous-pane = 上一个窗格
 cmd-toggle-expanded-pane = 切换展开当前窗格
 cmd-split-terminal = 拆分终端
+cmd-split-terminal-right = 向右拆分终端
+cmd-split-terminal-down = 向下拆分终端
 cmd-move-terminal-to-group = 终端：移到新分栏
 cmd-move-terminal-to-other-dock = 终端：移到另一侧面板
 cmd-move-terminal-to-editor = 终端：移到编辑区
@@ -152,12 +158,15 @@ cmd-insert-line-break = 插入换行，光标不动
 cmd-insert-line-below = 在下方插入行
 cmd-insert-line-above = 在上方插入行
 cmd-scroll-to-center = 光标所在行滚到中间
+cmd-scroll-line-up = 向上滚动一行
+cmd-scroll-line-down = 向下滚动一行
 cmd-indent-lines = 增加缩进
 cmd-outdent-lines = 减少缩进
 cmd-move-lines-up = 向上移动行
 cmd-move-lines-down = 向下移动行
 cmd-copy-lines-up = 向上复制行
 cmd-copy-lines-down = 向下复制行
+cmd-duplicate-line-or-selection = 重复行或所选内容
 cmd-join-lines = 合并行
 cmd-expand-selection = 扩大选区
 cmd-shrink-selection = 缩小选区
@@ -182,6 +191,8 @@ cmd-transform-toggle-case = 切换大小写
 cmd-transform-to-titlecase = 转换为词首字母大写
 cmd-sort-lines-ascending = 按升序排列行
 cmd-sort-lines-descending = 按降序排列行
+cmd-remove-duplicate-lines = 删除重复行
+cmd-remove-blank-lines = 删除空行
 cmd-trim-trailing-whitespace = 裁剪尾随空格
 cmd-unescape-unicode = Unicode 转义转为字符
 cmd-escape-unicode = 字符转为 Unicode 转义
@@ -248,6 +259,8 @@ cmd-toggle-sidebar = 显示或隐藏侧栏
 cmd-focus-sidebar = 聚焦到侧栏
 cmd-show-files = 显示文件
 cmd-show-outline = 显示或隐藏大纲
+cmd-toggle-problems = 显示或隐藏问题面板
+cmd-open-in-browser = 在浏览器中打开
 cmd-increase-font-size = 放大字号
 cmd-decrease-font-size = 缩小字号
 cmd-reset-font-size = 还原字号
@@ -307,6 +320,7 @@ cmd-git-switch-worktree = Git：切换工作树…
 cmd-git-new-worktree = Git：新建工作树…
 cmd-git-switch-branch = Git：切换分支…
 cmd-git-new-branch = Git：新建分支…
+cmd-git-merge-branch = Git：合并分支…
 cmd-git-fetch = Git：获取
 cmd-git-pull = Git：拉取
 cmd-git-pull-rebase = Git：拉取并变基
@@ -335,6 +349,15 @@ cmd-run-current-file = 运行当前文件
 cmd-select-python-interpreter = 选择 Python 解释器
 cmd-stop-configuration = 停止当前配置
 cmd-edit-run-configurations = 编辑运行配置
+cmd-start-debugging = 开始或继续调试
+cmd-stop-debugging = 停止调试
+cmd-restart-debugging = 重新开始调试
+cmd-pause-debugging = 暂停调试
+cmd-step-over = 单步跳过
+cmd-step-into = 单步进入
+cmd-step-out = 单步跳出
+cmd-toggle-breakpoint = 切换断点
+cmd-show-debug-panel = 显示调试面板
 cmd-send-http-request = 发送请求
 cmd-clear-terminal = 终端：清除
 cmd-terminal-copy = 终端：复制
@@ -379,6 +402,10 @@ cmd-toggle-preview = 切换预览
 cmd-show-preview-source = 仅显示源代码
 cmd-show-preview-split = 分栏显示源代码与预览
 cmd-show-preview-only = 仅显示预览
+cmd-preview-with = 选择预览方式…
+cmd-preview-reveal = 在预览中显示
+cmd-preview-source = 转到源代码
+cmd-preview-builtin = Winc 内置预览
 
 ## 执行命令时的提示
 
@@ -404,8 +431,8 @@ cmd-cli-usage =
       winc ssh://主机/目录 [ssh://主机/文件:行[:列]]
                             打开远端主机上的目录和其中的文件（需要启用远程模块）
       winc -                读取标准输入（例如 cargo build 2>&1 | winc -）
-      winc plugin new 插件标识 [-o 目录]
-                            创建含示例命令、插件栏按钮和翻译的插件目录（默认以标识命名）
+      winc plugin new [--code] 插件标识 [-o 目录]
+                            创建含示例命令、插件栏按钮和翻译的插件目录（默认以标识命名）。加上 --code 则创建代码插件：页面由 Python 脚本绘制，含标签栏按钮、选项和键盘动作
       winc plugin check [目录]
                             检查插件目录（默认为当前目录）并列出问题
       winc plugin pack [目录] [-o 文件.zip]
@@ -455,6 +482,8 @@ cmd-cli-plugin-summary = { $errors } 个错误，{ $warnings } 个警告
 cmd-cli-plugin-pack-stopped = 插件存在错误，未打包
 cmd-cli-plugin-pack-several = 此目录包含多个插件，请分别打包每个插件目录
 cmd-cli-plugin-checking = 检查 { $path }
+cmd-cli-plugin-entry-uncertain = main.command 中的选项使 Winc 无法确定脚本入口。如果插件需要「{ $file }」，请在 main.files 中列出该文件。
+cmd-cli-plugin-entry-file = 「{ $file }」必须是插件目录内的普通文件。请在 main.command 中写明脚本路径，在 main.files 中列出依赖文件。
 cmd-cli-plugin-pack-unpackable = 无法打包「{ $file }」：以点号开头的文件、符号链接和插件目录之外的文件不会打包
 cmd-cli-plugin-pack-case = 「{ $file }」与「{ $other }」仅大小写不同，安装时会被拒绝
 cmd-cli-plugin-pack-too-large = 插件过大，无法打包为压缩包
@@ -506,6 +535,7 @@ cmd-clear-recent = 清空最近列表
 
 cmd-insert-snippet = 插入代码片段…
 cmd-new-plugin = 插件：新建插件…
+cmd-new-code-plugin = 插件：新建代码插件…
 cmd-edit-snippets = 编辑代码片段
 cmd-edit-project-snippets = 编辑项目代码片段
 completion-kind-snippet = 代码片段

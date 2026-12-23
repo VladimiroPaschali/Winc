@@ -61,6 +61,8 @@ pub enum NoticeAction {
     Reconnect(PathBuf),
     /// 查看连接失败时收到的诊断。
     ConnectionError(String),
+    /// 「手动导入…」：选择手动下载好的远端服务程序（参数为目标系统，如 `Linux-x86_64`）。
+    ImportRemoteServer(String),
     /// 「取消」：取消正在进行的到远端主机的连接。
     CancelConnect,
     /// 「取消」：取消文件树里正在进行的复制。
@@ -81,19 +83,18 @@ pub enum NoticeAction {
     NewTerminal,
     /// 「安装方法」：在浏览器中打开插件为需要的程序给出的 `https://` 页面。
     OpenUrl(String),
-    /// 「允许」：允许当前项目开启用户已关闭的插件，参数为记录决定的键。
-    AllowProjectPlugin(std::path::PathBuf),
+    /// 「允许」：允许当前项目开启用户已关闭的插件；实例只在这轮请求中有效。
+    AllowProjectPlugin(std::sync::Arc<crate::app::plugins::ProjectPluginPrompt>),
     /// 「允许」：授予开发中的插件新声明的权限。
-    GrantPluginPermissions(
-        Box<(
-            crate::app::plugins::PluginApproval,
-            Vec<winc_config::plugin::Permission>,
-        )>,
-    ),
+    GrantPluginPermissions(std::sync::Arc<crate::app::plugins::PermissionPrompt>),
     /// 「查看输出」：在只读标签中打开该插件后台命令的输出记录，参数为插件标识。
     PluginLog(String),
     /// 「查看跳过项」：在只读标签中打开导入快捷键时跳过的项列表。
     ShowSkippedKeymap(String),
+    /// 将已脱离进程的页面恢复文本打开为未命名文档。
+    RecoverPage(DocumentId),
+    /// 仅确认指定视图当前待恢复的版本。
+    RevertAnnotations(DocumentId, u64, u64),
     /// 「打开设置」：打开插件设置页并定位到该设置，参数为插件标识和设置的键。
     ShowPluginSetting(Box<(String, String)>),
     /// 「安装」：运行插件为需要的程序给出的安装命令，参数为命令的完整标识和 `https://` 页面。
@@ -139,6 +140,8 @@ impl NoticeAction {
         match self {
             NoticeAction::LspFailure { .. } => t!("lsp-show-log"),
             NoticeAction::OpenConfig(..) => t!("config-open"),
+            NoticeAction::RevertAnnotations(..) => t!("plugin-ink-revert"),
+            NoticeAction::RecoverPage(_) => t!("plugin-page-open-recovery"),
             NoticeAction::EnableLsp(_) => t!("lsp-enable"),
             NoticeAction::InstallLsp { label, .. } => label,
             NoticeAction::ShowOutput(_) | NoticeAction::GitOutput | NoticeAction::PluginLog(_) => {
@@ -157,6 +160,7 @@ impl NoticeAction {
             }
             NoticeAction::Reconnect(_) => t!("workspace-notice-reconnect"),
             NoticeAction::ConnectionError(_) => t!("common-dialog-error-details"),
+            NoticeAction::ImportRemoteServer(_) => t!("workspace-remote-import-action"),
             NoticeAction::CancelConnect | NoticeAction::CancelCopy => {
                 t!("workspace-notice-cancel")
             }
@@ -405,6 +409,11 @@ impl App {
         ) {
             self.notices.hold(now);
         }
+        // 创建动画时钟会查询窗口所在显示器的刷新率，只在有提示到期时查询。
+        let due = self.notices.next_due()?;
+        if now < due {
+            return Some(due);
+        }
         let clock = self.clock(POPUP_OUT);
         if self.notices.expire(now, clock) {
             self.request_redraw();
@@ -494,6 +503,9 @@ impl App {
                 self.reopen_remote(&folder);
             }
             NoticeAction::ConnectionError(error) => self.show_connection_error(error),
+            NoticeAction::ImportRemoteServer(system) => {
+                self.pick(crate::app::Pick::RemoteServer(system));
+            }
             NoticeAction::CancelConnect => self.cancel_remote(),
             NoticeAction::CancelCopy => self.cancel_copies(),
             NoticeAction::Reveal(path) => self.reveal_in_file_manager(&path),
@@ -505,10 +517,15 @@ impl App {
             NoticeAction::VimKey(c) => self.show_setting(Setting::VimKey(c)),
             NoticeAction::ShowSetting(setting) => self.show_setting(setting),
             NoticeAction::NewTerminal => self.new_terminal_tab(),
-            NoticeAction::AllowProjectPlugin(key) => self.allow_project_plugin(key),
-            NoticeAction::GrantPluginPermissions(grant) => {
-                let (approval, added) = *grant;
-                self.grant_plugin_permissions(approval, added);
+            NoticeAction::AllowProjectPlugin(prompt) => self.accept_project_plugin_prompt(prompt),
+            NoticeAction::GrantPluginPermissions(grant) => self.grant_plugin_permissions(grant),
+            NoticeAction::RevertAnnotations(doc, view, nonce) => {
+                self.confirm_revert(doc, view, nonce)
+            }
+            NoticeAction::RecoverPage(id) => {
+                if let Some(text) = self.plugin_page(id).and_then(|page| page.recovery_text()) {
+                    self.new_file_with_text(text, None);
+                }
             }
             NoticeAction::PluginLog(plugin) => self.show_plugin_log(&plugin),
             NoticeAction::ShowPluginSetting(setting) => {

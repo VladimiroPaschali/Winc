@@ -265,8 +265,12 @@ impl App {
             let rope = doc.text().rope()?;
             return (line < rope.len_lines()).then(|| line_slice(rope, line).to_string());
         }
-        // 未命名文档的键不是路径，不读磁盘。
-        if untitled_id(path).is_some() {
+        // 未命名文档的键不是路径；远端文件或超过上限的大文件不在界面线程整篇读盘。
+        if untitled_id(path).is_some() || winc_backend::is_remote(path) {
+            return None;
+        }
+        let meta = winc_backend::fs::metadata(path).ok()?;
+        if meta.len > EXPORT_MAX_FILE_BYTES {
             return None;
         }
         let bytes = winc_backend::fs::read(path).ok()?;
@@ -276,8 +280,8 @@ impl App {
 }
 
 /// 导出或复制搜索结果时，单个离线文件与一次操作读取原文的字节上限。
-const EXPORT_MAX_FILE_BYTES: u64 = 8 * 1024 * 1024;
-const EXPORT_MAX_TOTAL_BYTES: u64 = 32 * 1024 * 1024;
+pub(in crate::app::workspace) const EXPORT_MAX_FILE_BYTES: u64 = 8 * 1024 * 1024;
+pub(in crate::app::workspace) const EXPORT_MAX_TOTAL_BYTES: u64 = 32 * 1024 * 1024;
 
 /// 生成搜索结果标签页的标题：把多行查询压为单行，并在过长时截断。
 fn search_editor_title(query: &str) -> String {

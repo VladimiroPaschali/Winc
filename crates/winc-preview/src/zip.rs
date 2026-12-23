@@ -114,6 +114,10 @@ impl<'a> Archive<'a> {
             if compressed == u32::MAX || size == u32::MAX || offset == u32::MAX {
                 return Err(Error::Unsupported);
             }
+            // 未压缩的条目按压缩后的长度复制，两个长度必须一致，解压上限才按实际写出的量计算。
+            if method == 0 && compressed != size {
+                return Err(Error::Invalid);
+            }
             let name = bytes
                 .get(at + 46..at + 46 + name_len)
                 .ok_or(Error::Invalid)?;
@@ -190,7 +194,7 @@ impl<'a> Archive<'a> {
     pub fn is_executable(&self, index: usize) -> bool {
         self.entries
             .get(index)
-            .is_some_and(|entry| entry.executable)
+            .is_some_and(|entry| entry.regular && entry.executable)
     }
 
     /// 测试用：把累计解压量的上限改为 `budget` 字节。

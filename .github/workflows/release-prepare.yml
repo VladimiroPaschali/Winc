@@ -11,6 +11,8 @@ on:
         value: ${{ jobs.resolve.outputs.source-sha }}
       release-tag:
         value: ${{ jobs.resolve.outputs.release-tag }}
+      channel:
+        value: ${{ jobs.resolve.outputs.channel }}
 
 permissions:
   contents: read
@@ -22,6 +24,7 @@ jobs:
     outputs:
       source-sha: ${{ steps.source.outputs.sha }}
       release-tag: ${{ steps.source.outputs.release-tag }}
+      channel: ${{ steps.source.outputs.channel }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -33,13 +36,14 @@ jobs:
         run: |
           node --input-type=module <<'JS'
           import { appendFileSync } from 'node:fs';
+          import { channelOf } from './release/common/config.mjs';
           import { currentReleaseSource } from './release/common/source.mjs';
           import { workspaceVersion } from './release/common/version.mjs';
           const { sha, releaseTag: tag } = currentReleaseSource();
           const version = workspaceVersion();
           if (tag && tag !== `v${version}`) throw new Error(`Tag ${tag} does not match the VERSION file ${version}`);
-          const channel = version.includes('-') ? 'beta' : 'stable';
-          appendFileSync(process.env.GITHUB_OUTPUT, `sha=${sha}\nrelease-tag=${tag}\n`);
+          const channel = channelOf(version);
+          appendFileSync(process.env.GITHUB_OUTPUT, `sha=${sha}\nrelease-tag=${tag}\nchannel=${channel}\n`);
           appendFileSync(process.env.GITHUB_STEP_SUMMARY, `Source: ${sha}\n\nVersion: ${version} (${channel})\n`);
           JS
       # Builds use --locked, so a Cargo.lock that does not match Cargo.toml fails here first.

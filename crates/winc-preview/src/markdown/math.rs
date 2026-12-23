@@ -337,10 +337,15 @@ impl Parser {
                         primes.push('′');
                     }
                     let base = nodes.pop().unwrap_or_else(Node::empty);
-                    nodes.push(Node::Row(vec![
-                        base,
-                        Node::Sym(primes, Class::Ord, Font::Roman),
-                    ]));
+                    let sym = Node::Sym(primes, Class::Ord, Font::Roman);
+                    let merged = match base {
+                        Node::Row(mut items) => {
+                            items.push(sym);
+                            Node::Row(items)
+                        }
+                        other => Node::Row(vec![other, sym]),
+                    };
+                    nodes.push(merged);
                 }
                 '\\' => {
                     let name = self.command();
@@ -564,11 +569,13 @@ impl Parser {
                 Node::Big(self.delimiter(), level, class)
             }
             "text" | "textrm" | "textnormal" | "mbox" | "textup" | "hbox" => {
-                Node::Sym(self.group_text().replace('~', " "), Class::Ord, Font::Text)
+                Node::Sym(unescape_text(&self.group_text()), Class::Ord, Font::Text)
             }
-            "textbf" => Node::Sym(self.group_text(), Class::Ord, Font::Bold),
-            "textit" | "emph" => Node::Sym(self.group_text(), Class::Ord, Font::Italic),
-            "texttt" => Node::Sym(self.group_text(), Class::Ord, Font::Mono),
+            "textbf" => Node::Sym(unescape_text(&self.group_text()), Class::Ord, Font::Bold),
+            "textit" | "emph" => {
+                Node::Sym(unescape_text(&self.group_text()), Class::Ord, Font::Italic)
+            }
+            "texttt" => Node::Sym(unescape_text(&self.group_text()), Class::Ord, Font::Mono),
             "operatorname" | "operatorname*" => {
                 let text = self.group_text();
                 // 不带星号的上下标写在右边，带星号的和 `\lim` 一样。
@@ -713,6 +720,13 @@ impl Parser {
     fn environment(&mut self) -> Node {
         let name = self.group_text();
         let name = name.trim_end_matches('*');
+        // `array`、`aligned` 等允许可选纵向对齐参数 `[t]`/`[b]`/`[c]`。
+        if matches!(
+            name,
+            "array" | "aligned" | "gathered" | "alignedat" | "subarray"
+        ) {
+            self.optional();
+        }
         // `array` 写了列格式 `{lcr}`；`alignat` 写了列数。
         let mut align: Vec<char> = Vec::new();
         if name == "array" || name == "alignat" || name == "subarray" {
@@ -783,10 +797,17 @@ fn attach(nodes: &mut Vec<Node>, sup: bool, arg: Node) {
 }
 
 fn merge(old: Option<Box<Node>>, new: Node) -> Box<Node> {
-    Box::new(match old {
-        Some(old) => Node::Row(vec![*old, new]),
-        None => new,
-    })
+    match old {
+        Some(mut old) => {
+            if let Node::Row(items) = &mut *old {
+                items.push(new);
+                old
+            } else {
+                Box::new(Node::Row(vec![*old, new]))
+            }
+        }
+        None => Box::new(new),
+    }
 }
 
 /// 把一个字转成符号节点。
@@ -820,6 +841,27 @@ fn restyle(node: Node, font: Font) -> Node {
     }
 }
 
+/// 解码 `\text{...}` 等文本命令中的 LaTeX 常见转义字符与不换行空格 `~`。
+fn unescape_text(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '~' => out.push(' '),
+            '\\' => match chars.next() {
+                Some(esc @ ('%' | '&' | '$' | '#' | '_' | '{' | '}' | ' ')) => out.push(esc),
+                Some(other) => {
+                    out.push('\\');
+                    out.push(other);
+                }
+                None => out.push('\\'),
+            },
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
 /// `\mathbb` 这类：字母换成 Unicode 数学字母区里对应的字（ℝ、𝒜、𝔤）。
 fn alphabet(node: Node, table: fn(char) -> Option<char>) -> Node {
     match node {
@@ -829,6 +871,7 @@ fn alphabet(node: Node, table: fn(char) -> Option<char>) -> Node {
             Node::Sym(mapped, class, font)
         }
         Node::Row(nodes) => Node::Row(nodes.into_iter().map(|n| alphabet(n, table)).collect()),
+        Node::Scripts(base, up, down) => Node::Scripts(Box::new(alphabet(*base, table)), up, down),
         other => other,
     }
 }

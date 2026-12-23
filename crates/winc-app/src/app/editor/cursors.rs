@@ -1,6 +1,6 @@
 //! 多光标与列选择的界面命令：在上下行添加光标、添加下一处匹配、选中全部匹配、在行尾添加光标、
 //! 光标撤销、键盘列选择、把查找结果转为选区、只保留主光标，以及 `⌥` 单击添加光标、`⌥` 拖动
-//! 添加选区、`⇧⌥` 拖动（或中键拖动）进行列选择。
+//! 添加选区、`⇧⌥` 拖动（或中键拖动）进行列选择。IDEA 方案中 `⌥` 拖动也进行列选择。
 //!
 //! 多个选区的数据和在各选区上执行编辑命令见 `winc_editor` 的 `cursors` 模块。
 
@@ -125,6 +125,11 @@ impl App {
         self.set_focus(Focus::Editor);
         self.cursors_changed();
         true
+    }
+
+    /// 按住 `⌥` 拖动是否进行列选择：只在 IDEA 方案中如此，其他方案中添加一个选区。
+    pub(in crate::app) fn alt_drag_selects_columns() -> bool {
+        winc_keymap::current_preset() == winc_keymap::Preset::Idea
     }
 
     /// `⌥` 拖动：从按下处 `origin`（字符偏移）选到鼠标所在处，作为新增的选区；其余选区不变。

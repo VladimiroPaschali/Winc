@@ -223,6 +223,8 @@ pub(super) const FILE_TYPES: &[&str] = &[
     "PY",
     "PYI",
     "PYX",
+    "QML",
+    "QMLTYPES",
     "R",
     "RAKE",
     "RB",
@@ -363,11 +365,10 @@ pub(super) struct Menu<'a> {
 }
 
 /// 返回右键菜单上文件和文件夹两项的文字，同安装程序的 `OpenFileVerb`、`OpenFolderVerb`：
-/// 简体中文、繁体中文各有译文，其他语言用英文，安装程序也按系统的语言选。
+/// 中文有译文，其他语言用英文，安装程序也按系统的语言选。
 pub(super) fn menu_labels(locale: Locale) -> (&'static str, &'static str) {
     match locale {
         Locale::ZhCn => ("通过 Winc 打开", "在 Winc 中打开"),
-        Locale::ZhHant => ("透過 Winc 開啟", "在 Winc 中開啟"),
         Locale::EnUs => ("Open with Winc", "Open in Winc"),
     }
 }
@@ -431,4 +432,49 @@ pub(super) fn set_types(registry: &mut impl Registry, on: bool) {
         }
     }
     registry.set_number(CHOICES, "FileTypes", u32::from(on));
+}
+
+/// 「默认应用」页读取的能力描述所在的注册表项。
+pub(super) const CAPABILITIES: &str = r"Software\DEEIX\winc\Capabilities";
+
+/// 各应用登记能力描述位置的注册表项，值名是 Windows 设置中的应用名。
+const REGISTERED_APPLICATIONS: &str = r"Software\RegisteredApplications";
+
+/// 没有对应类型的 `ProgID` 时，各文件类型共用的 `ProgID`。
+const SHARED_CLASS: &str = "winc.file";
+
+/// 返回「默认应用」页中 Winc 的说明文字，其他语言用英文。
+pub(super) fn capability_description(locale: Locale) -> &'static str {
+    match locale {
+        Locale::ZhCn => "更轻、更快、更舒适的桌面编辑器",
+        Locale::EnUs => "A lighter, faster, more comfortable desktop editor",
+    }
+}
+
+/// 在当前用户之下把 Winc 登记为 Windows 的「默认应用」页中可选的应用，不改变任何默认程序。
+///
+/// 每个文件类型指向 `winc.<类型>`（安装程序在当前用户或全机之下登记了它的打开命令时），否则
+/// 指向共用的 `winc.file`，后者以 `exe` 为打开命令和图标，重复登记时更新路径。
+pub(super) fn register_default_apps(registry: &mut impl Registry, exe: &Path, description: &str) {
+    let associations = format!(r"{CAPABILITIES}\FileAssociations");
+    registry.set_text(CAPABILITIES, "ApplicationName", "Winc");
+    registry.set_text(CAPABILITIES, "ApplicationDescription", description);
+    let mut shared = false;
+    for kind in FILE_TYPES {
+        let class = format!("winc.{kind}");
+        let command = format!(r"Software\Classes\{class}\shell\open\command");
+        let own = registry.has_key(false, &command) || registry.has_key(true, &command);
+        shared |= !own;
+        let class = if own { class.as_str() } else { SHARED_CLASS };
+        registry.set_text(&associations, &format!(".{}", kind.to_lowercase()), class);
+    }
+    if shared {
+        let key = format!(r"Software\Classes\{SHARED_CLASS}");
+        let exe = exe.display();
+        registry.set_text(&key, "", "Winc File");
+        registry.set_text(&format!(r"{key}\DefaultIcon"), "", &format!("{exe},0"));
+        let command = format!(r#""{exe}" "%1""#);
+        registry.set_text(&format!(r"{key}\shell\open\command"), "", &command);
+    }
+    registry.set_text(REGISTERED_APPLICATIONS, "Winc", CAPABILITIES);
 }

@@ -1,7 +1,7 @@
 //! `winc plugin check`：按开发插件的加载过程读取插件目录，列出每个问题的文件、位置和严重程度。
 //!
-//! 清单的问题由清单检查定位到键或值。语言文件、主题、词法定义、代码片段和图标由加载时使用的
-//! 函数读取，问题说明中带有文件和行号时拆出作为位置。
+//! 清单的问题由清单检查定位到键或值。语言文件、界面语言包、主题、词法定义、代码片段和
+//! 图标由加载时使用的函数读取，问题说明中带有文件和行号时拆出作为位置。
 //!
 //! 仓库根目录和 `plugins/` 目录使用与安装相同的目录发现规则，逐个检查其中的插件。
 //! 每个插件的问题写在注明其目录的一行之下，最后写出全部插件的汇总。
@@ -11,17 +11,18 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use winc_backend::fs;
-use winc_config::plugin::Plugin;
 use winc_config::plugin::authoring::{self, MANIFEST_FILE, Problem};
+use winc_config::plugin::{MainEntry, Plugin};
 use winc_i18n::{Locale, t};
 
+use super::super::contributions::load_plugin_localization;
 use super::super::docs::{MAX_OVERVIEW_BYTES, is_overview_name};
 use super::super::snippets::CatalogSnippets;
 use super::super::sources::plugin_folders;
 use super::super::syntax::CatalogSyntax;
 use super::super::{interface, locales};
 use super::{EXIT_FAILED, EXIT_OK, EXIT_UNREADABLE};
-use crate::theme::ThemeEntry;
+use winc_theme::ThemeEntry;
 
 /// 一个问题。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,6 +45,7 @@ pub(super) struct Report {
     /// 未经语言文件解析的清单。清单无法读取或整体无效时为 `None`。
     pub(super) plugin: Option<Plugin>,
     findings: Vec<Finding>,
+    pub(super) commands: Vec<PathBuf>,
 }
 
 impl Report {
@@ -206,6 +208,7 @@ fn inspect(folder: &Path) -> Result<Report, String> {
         root,
         plugin: None,
         findings: Vec::new(),
+        commands: Vec::new(),
     };
     check_overview(&mut report);
     let text = match crate::app::plugins::manifest_text(&report.root.join(MANIFEST_FILE)) {
@@ -215,8 +218,7 @@ fn inspect(folder: &Path) -> Result<Report, String> {
             return Ok(report);
         }
     };
-    let builtin = |id: &str| crate::keymap::Action::from_id(id).is_some();
-    for problem in authoring::check_with(&text, winc_version::VERSION, &builtin) {
+    for problem in super::check_manifest(&text) {
         let at = (problem.start.line + 1, problem.start.column + 1);
         report.push(MANIFEST_FILE, Some(at), problem.error, problem.message);
     }
@@ -226,13 +228,61 @@ fn inspect(folder: &Path) -> Result<Report, String> {
     };
     report.plugin = Some(plugin.clone());
     let references = authoring::locale_references(&text);
+    // Python 可以直接执行目录。只添加约定的入口文件，不递归发布目录中的其他内容。
+    let mut entries = BTreeSet::new();
+    let mut uncertain = BTreeSet::new();
+    let commands = plugin.command_files_with(|path, kind| {
+        if kind == MainEntry::Uncertain {
+            uncertain.insert(path.to_owned());
+        } else if path == "." || super::pack::directory(&report.root, Path::new(path)) {
+            if kind == MainEntry::Python {
+                entries.insert(if path == "." {
+                    "__main__.py".to_owned()
+                } else {
+                    format!("{path}/__main__.py")
+                });
+            } else {
+                report.push(
+                    MANIFEST_FILE,
+                    None,
+                    true,
+                    t!("cmd-cli-plugin-entry-file", file = path),
+                );
+            }
+        }
+    });
+    for entry in entries {
+        if !super::pack::regular_file(&report.root, Path::new(&entry)) {
+            report.push(
+                MANIFEST_FILE,
+                None,
+                true,
+                t!(
+                    "config-plugin-missing-file",
+                    key = "main.command",
+                    value = entry.as_str()
+                ),
+            );
+        }
+        report.commands.push(PathBuf::from(entry));
+    }
+    report.commands.extend(commands);
     // 不存在的文件报告在清单中引用它的字段，读取这些文件时的问题不再报告。
-    let commands = plugin.command_files();
     let files: BTreeSet<String> = (referenced(&plugin).into_iter())
-        .chain(commands.iter().map(PathBuf::as_path))
+        .chain(report.commands.iter().map(PathBuf::as_path))
         .map(|path| path.to_string_lossy().into_owned())
         .collect();
     let root = report.root.clone();
+    for candidate in uncertain.difference(&files) {
+        if super::pack::regular_file(&root, Path::new(candidate)) {
+            report.push(
+                MANIFEST_FILE,
+                None,
+                false,
+                t!("cmd-cli-plugin-entry-uncertain", file = candidate.as_str()),
+            );
+        }
+    }
     let missing = authoring::missing_files(&text, &|path| {
         files.contains(path) && fs::symlink_metadata(root.join(path)).is_err()
     });
@@ -241,6 +291,17 @@ fn inspect(folder: &Path) -> Result<Report, String> {
         report.push(MANIFEST_FILE, Some(at), true, problem.message.clone());
     }
     let missing: BTreeSet<String> = missing.into_iter().map(|(path, _)| path).collect();
+    for path in plugin.main.iter().flat_map(|main| &main.files) {
+        let name = path.to_string_lossy();
+        if !missing.contains(name.as_ref()) && !super::pack::regular_file(&root, path) {
+            report.push(
+                MANIFEST_FILE,
+                None,
+                true,
+                t!("cmd-cli-plugin-entry-file", file = name.as_ref()),
+            );
+        }
+    }
     if !plugin.compatible {
         let message = t!(
             "settings-plugin-requires-winc",
@@ -353,6 +414,15 @@ fn load_files(
         }
     }
 
+    for loc in &plugin.localizations {
+        if missing.contains(loc.path.to_string_lossy().as_ref()) {
+            continue;
+        }
+        if let Err(error) = load_plugin_localization(&root, loc) {
+            report.push(MANIFEST_FILE, None, true, error);
+        }
+    }
+
     let syntax = CatalogSyntax::load(&root, plugin);
     let compiled = syntax.check();
     plugin.problems.extend(compiled);
@@ -378,14 +448,20 @@ pub(super) fn referenced(plugin: &Plugin) -> Vec<&Path> {
         .iter()
         .filter_map(|spec| spec.grammar.as_ref()?.as_deref().ok());
     let mut files: Vec<&Path> = (plugin.themes.iter().map(PathBuf::as_path))
+        .chain(
+            plugin
+                .main
+                .iter()
+                .flat_map(|main| main.files.iter().map(PathBuf::as_path)),
+        )
+        .chain(plugin.localizations.iter().map(|spec| spec.path.as_path()))
         .chain(grammars)
         .chain(plugin.grammar_fragments.iter().map(PathBuf::as_path))
         .chain(plugin.snippets.iter().map(|spec| spec.path.as_path()))
         .chain(
-            plugin
-                .buttons
-                .iter()
-                .filter_map(|button| match &button.icon {
+            (plugin.buttons.iter().map(|button| &button.icon))
+                .chain(plugin.pages.iter().map(|page| &page.icon))
+                .filter_map(|icon| match icon {
                     Some(winc_config::plugin::ButtonIcon::File(path)) => Some(path.as_path()),
                     _ => None,
                 }),

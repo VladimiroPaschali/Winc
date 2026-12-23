@@ -15,6 +15,7 @@ impl App {
             Setting::FixOnSave => self.config.fix_on_save == Some(true),
             Setting::LspAutoStart => self.config.lsp_auto_start == Some(true),
             Setting::LspInlayHints => self.lsp_inlays_enabled(),
+            Setting::LspProblems => self.config.lsp_problems == Some(true),
             Setting::HotExit => self.config.hot_exit != Some(false),
             Setting::CloseWithoutSaving => self.config.close_without_saving == Some(true),
             Setting::ConfirmClose => self.config.confirm_close == Some(true),
@@ -42,6 +43,7 @@ impl App {
             Setting::ColorDecorators => self.config.color_decorators != Some(false),
             Setting::InlineDiagnostics => self.config.inline_diagnostics == Some(true),
             Setting::HoverAbove => self.config.hover_above == Some(true),
+            Setting::PreviewImagesOnHover => self.config.preview_images_on_hover == Some(true),
             Setting::BracketColorization => self.bracket_pair_colorization(),
             Setting::HighlightActiveBracketPair => self.highlight_active_bracket_pair(),
             Setting::CursorBlinking => self.config.cursor_blinking != Some(false),
@@ -56,6 +58,7 @@ impl App {
             Setting::DiffIndentHeuristic => self.config.diff_indent_heuristic != Some(false),
             Setting::StatusBar => self.config.status_bar != Some(false),
             Setting::FullTabNames => self.config.full_tab_names != Some(false),
+            Setting::TabBarNavigation => self.config.tab_bar_navigation != Some(false),
             Setting::CloseTabOnDoubleClick => self.close_tab_on_double_click(),
             Setting::RenameOnTabClick => self.config.rename_on_tab_click != Some(false),
             Setting::NewFileOnDoubleClick => self.config.new_file_on_double_click == Some(true),
@@ -69,6 +72,7 @@ impl App {
             Setting::TreeIndentGuides => self.config.tree_show_indent_guides != Some(false),
             Setting::ExpandLongNames => !self.long_names_in_tooltip(),
             Setting::AutoReveal => self.auto_reveal(),
+            Setting::ConfirmDragAndDrop => self.config.confirm_drag_and_drop != Some(false),
             Setting::PreviewOnClick => self.config.preview_on_click == Some(true),
             Setting::RemoteImages => self.config.markdown_remote_images != Some(false),
             Setting::MarkdownFitTables => self.config.markdown_fit_tables == Some(true),
@@ -89,6 +93,8 @@ impl App {
             Setting::AiVerifyCertificate => self.config.ai_verify_certificate != Some(false),
             Setting::SystemTitleBar => self.config.ui_native_title_bar == Some(true),
             Setting::GitModule => self.git_enabled(),
+            Setting::ProxyGit => self.config.network_proxy_git != Some(false),
+            Setting::ProxyAi => self.config.network_proxy_ai != Some(false),
             Setting::GitConfirmPush => self.config.git_confirm_push != Some(false),
             Setting::GitRememberCredentials => self.config.git_remember_credentials != Some(false),
             Setting::GitTrustAllRepositories => {
@@ -110,8 +116,11 @@ impl App {
             Setting::RemoteModule => self.remote_enabled(),
             Setting::LspModule => self.lsp_enabled(),
             Setting::PluginsModule => self.plugins_enabled(),
+            Setting::DebugModule => self.debug_enabled(),
             Setting::PluginCheckUpdates => self.config.plugins_check_updates != Some(false),
             Setting::Plugin(index) | Setting::PluginHeader(index) => self.plugin_on(index),
+            Setting::PluginFilePage(_, row) => (self.settings.listed.plugin_file_page(row))
+                .is_some_and(|line| self.state.file_page_on(&line.plugin, &line.page)),
             Setting::PluginValue(..) => {
                 self.plugin_value(setting)
                     .and_then(winc_config::Json::as_bool)
@@ -148,6 +157,16 @@ impl App {
     }
 
     pub(super) fn settings_set_switch(&mut self, setting: Setting, on: bool) {
+        if !on && matches!(setting, Setting::PluginsModule) {
+            self.after_page_messages(None, None, |app| {
+                app.apply_switch(Setting::PluginsModule, false)
+            });
+            return;
+        }
+        self.apply_switch(setting, on);
+    }
+
+    fn apply_switch(&mut self, setting: Setting, on: bool) {
         if self.switch_on(setting) == on {
             return;
         }
@@ -168,6 +187,10 @@ impl App {
             Setting::LspInlayHints => {
                 self.config.lsp_inlay_hints = Some(on);
                 self.lsp_inlays_changed();
+            }
+            Setting::LspProblems => {
+                self.config.lsp_problems = Some(on);
+                self.sync_problems_tab();
             }
             Setting::HotExit => self.config.hot_exit = Some(on),
             Setting::CloseWithoutSaving => self.config.close_without_saving = Some(on),
@@ -210,6 +233,7 @@ impl App {
             Setting::ColorDecorators => self.config.color_decorators = Some(on),
             Setting::InlineDiagnostics => self.config.inline_diagnostics = Some(on),
             Setting::HoverAbove => self.config.hover_above = Some(on),
+            Setting::PreviewImagesOnHover => self.config.preview_images_on_hover = Some(on),
             Setting::BracketColorization => self.config.bracket_pair_colorization = Some(on),
             Setting::HighlightActiveBracketPair => {
                 self.config.highlight_active_bracket_pair = Some(on)
@@ -226,6 +250,7 @@ impl App {
             Setting::DiffIndentHeuristic => self.config.diff_indent_heuristic = Some(on),
             Setting::StatusBar => self.config.status_bar = Some(on),
             Setting::FullTabNames => self.config.full_tab_names = Some(on),
+            Setting::TabBarNavigation => self.config.tab_bar_navigation = Some(on),
             Setting::CloseTabOnDoubleClick => self.config.close_tab_on_double_click = Some(on),
             Setting::RenameOnTabClick => self.config.rename_on_tab_click = Some(on),
             Setting::NewFileOnDoubleClick => self.config.new_file_on_double_click = Some(on),
@@ -238,6 +263,7 @@ impl App {
             Setting::TreeStickyScroll => self.config.tree_sticky_scroll = Some(on),
             Setting::TreeIndentGuides => self.config.tree_show_indent_guides = Some(on),
             Setting::AutoReveal => self.config.tree_auto_reveal = Some(on),
+            Setting::ConfirmDragAndDrop => self.config.confirm_drag_and_drop = Some(on),
             Setting::PreviewOnClick => self.config.preview_on_click = Some(on),
             Setting::RemoteImages => self.config.markdown_remote_images = Some(on),
             Setting::MarkdownFitTables => self.config.markdown_fit_tables = Some(on),
@@ -265,6 +291,14 @@ impl App {
             Setting::AiVerifyCertificate => self.config.ai_verify_certificate = Some(on),
             Setting::SystemTitleBar => self.config.ui_native_title_bar = Some(on),
             Setting::GitModule => self.config.git_enabled = Some(on),
+            Setting::ProxyGit => {
+                self.config.network_proxy_git = Some(on);
+                winc_editor::proxy::configure(&self.config);
+            }
+            Setting::ProxyAi => {
+                self.config.network_proxy_ai = Some(on);
+                winc_editor::proxy::configure(&self.config);
+            }
             Setting::GitConfirmPush => self.config.git_confirm_push = Some(on),
             Setting::GitRememberCredentials => {
                 self.config.git_remember_credentials = Some(on);
@@ -282,15 +316,37 @@ impl App {
             Setting::GitLineCounts => self.config.git_line_counts = Some(on),
             Setting::GitAutoFetch => self.config.git_auto_fetch = Some(on),
             Setting::GitLogAllBranches => self.config.git_log_all_branches = Some(on),
-            Setting::GitGenerateCommitMessage => self.config.git_generate_commit_message = Some(on),
-            Setting::TerminalModule => self.config.terminal_enabled = Some(on),
+            Setting::GitGenerateCommitMessage => {
+                self.config.git_generate_commit_message = Some(on);
+                self.sync_ai_commit_visibility();
+            }
+            Setting::TerminalModule => {
+                self.config.terminal_enabled = Some(on);
+                // 调试在终端中运行程序，终端关闭时一并关闭。
+                if !on && self.config.debug_enabled.is_some() {
+                    self.config.debug_enabled = Some(false);
+                }
+            }
             Setting::RemoteModule => self.config.remote_enabled = Some(on),
             Setting::LspModule => self.config.lsp_enabled = Some(on),
-            Setting::PluginsModule => self.config.plugins_enabled = Some(on),
+            Setting::PluginsModule => {
+                if !on && self.keep_editing_pages_anywhere(None) {
+                    return;
+                }
+                self.config.plugins_enabled = Some(on);
+            }
+            Setting::DebugModule => {
+                self.config.debug_enabled = Some(on);
+                if on && !self.terminal_enabled() {
+                    self.config.terminal_enabled = Some(true);
+                    self.reload_run_configs();
+                }
+            }
             Setting::PluginCheckUpdates => self.config.plugins_check_updates = Some(on),
             Setting::Plugin(index) | Setting::PluginHeader(index) => {
                 return self.set_plugin(index, on);
             }
+            Setting::PluginFilePage(_, row) => return self.set_file_page_on(row, on),
             Setting::PluginValue(..) => {
                 return self.set_plugin_value(setting, winc_config::Json::Bool(on));
             }
@@ -432,6 +488,9 @@ impl App {
                 self.stop_terminal();
             }
             self.reload_run_configs();
+        }
+        if matches!(setting, Setting::TerminalModule | Setting::DebugModule) {
+            self.debug_module_changed();
         }
         if matches!(
             setting,

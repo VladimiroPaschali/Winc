@@ -100,7 +100,7 @@ pub fn validate_lsp_command(configured: &str, root: &Path) -> Result<(), String>
 
 /// 返回本机用户的主目录，用于展开本机命令中的 `~/`。
 fn local_home() -> Option<PathBuf> {
-    std::env::var_os("HOME").map(PathBuf::from)
+    (std::env::var_os("HOME").map(PathBuf::from)).or_else(std::env::home_dir)
 }
 
 /// 将配置的命令拆分为程序名和参数，参数开头的 `~/` 替换为 `home`（为 `None` 时保留）。
@@ -316,7 +316,7 @@ impl Shell {
         root: &Path,
     ) -> Option<(PathBuf, Vec<String>)> {
         // 只在本机查找：远端和 WSL 项目目录的程序路径无法直接传给本机使用。
-        if winc_backend::is_remote(root) || crate::tools::wsl::locate_here(root).is_some() {
+        if winc_backend::is_remote(root) {
             return None;
         }
         for server in winc_lsp::auto_servers(language) {
@@ -383,7 +383,7 @@ impl Shell {
             Err(error) => return VersionCheck::Failed(error.to_string()),
         };
         let line = |bytes: &[u8]| {
-            let text = String::from_utf8_lossy(bytes);
+            let text = winc_backend::local::decode_console_output(bytes);
             let line = text.lines().map(str::trim).find(|line| !line.is_empty());
             line.map(str::to_owned)
         };

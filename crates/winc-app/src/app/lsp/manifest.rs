@@ -129,7 +129,7 @@ impl App {
     }
 
     /// 文档是否按插件清单处理。
-    pub(super) fn is_manifest(&self, id: DocumentId) -> bool {
+    pub(in crate::app) fn is_manifest(&self, id: DocumentId) -> bool {
         self.lsp.manifests.docs.contains_key(&id)
             || self.lsp_enabled()
                 && self
@@ -193,9 +193,7 @@ impl App {
         let work = move || ManifestResult {
             doc: id,
             revision,
-            problems: authoring::check_with(&rope.to_string(), winc_version::VERSION, &|id| {
-                crate::keymap::Action::from_id(id).is_some()
-            }),
+            problems: crate::app::plugins::check_manifest(&rope.to_string()),
         };
         if let Some(proxy) = self.link.proxy.clone() {
             winc_editor::background::spawn(move || {
@@ -252,7 +250,7 @@ impl App {
     }
 
     /// 路径是否为已安装插件或已登记开发插件目录中的清单。
-    fn manifest_location(&self, path: &Path) -> bool {
+    pub(in crate::app) fn manifest_location(&self, path: &Path) -> bool {
         let Some(folder) = path.parent() else {
             return false;
         };
@@ -263,7 +261,7 @@ impl App {
     }
 }
 
-fn named_manifest(path: &Path) -> bool {
+pub(in crate::app) fn named_manifest(path: &Path) -> bool {
     path.file_name() == Some(OsStr::new(MANIFEST_FILE))
 }
 

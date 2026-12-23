@@ -1,7 +1,7 @@
 //! 需要的程序的 `install` 命令：从提示和插件页运行它，成功结束后重新查找它安装的程序。
 
 use super::*;
-use crate::layout::Setting;
+use winc_layout::Setting;
 
 impl App {
     /// 运行安装命令 `id`（完整标识），与从命令面板运行相同：权限、批准、输入和确认照常进行。
@@ -140,6 +140,7 @@ impl App {
         found: Vec<(Need, Option<bool>)>,
     ) {
         self.look_up_plugin_requires(true);
+        self.clear_missing_code_programs();
         for (need, found) in found {
             let action = NoticeAction::InstallRequired {
                 command: command.to_owned(),

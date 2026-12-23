@@ -109,6 +109,28 @@ impl App {
         self.plugins.as_ref()?.updates.current.as_ref()
     }
 
+    #[cfg(test)]
+    pub(in crate::app::plugins) fn plugin_update_current_id(&self) -> Option<&str> {
+        self.plugin_update_current().map(|(id, _)| id.as_str())
+    }
+
+    #[cfg(test)]
+    pub(in crate::app::plugins) fn set_update_confirming_for_test(
+        &mut self,
+        current: &str,
+        pending: impl IntoIterator<Item = InstallPlugin>,
+    ) {
+        if let Some(plugins) = &mut self.plugins {
+            plugins.updates.current = Some((current.to_owned(), Step::Confirming));
+            plugins.updates.pending = pending.into_iter().collect();
+        }
+    }
+
+    #[cfg(test)]
+    pub(in crate::app::plugins) fn plugin_update_pending_len(&self) -> usize {
+        self.plugins.as_ref().map_or(0, |p| p.updates.pending.len())
+    }
+
     /// 「全部更新」是否正在克隆仓库。
     pub(in crate::app) fn plugin_update_cloning(&self) -> bool {
         matches!(self.plugin_update_current(), Some((_, Step::Cloning)))

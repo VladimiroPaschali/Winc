@@ -4,8 +4,8 @@
 use cpui_render::{Color, Font, Frame, Rect};
 
 use crate::app::App;
-use crate::theme::Palette;
 use crate::view::ui_text_small;
+use winc_theme::Palette;
 
 /// 计数的一侧。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

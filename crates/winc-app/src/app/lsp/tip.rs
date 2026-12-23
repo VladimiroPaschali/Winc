@@ -572,7 +572,9 @@ impl App {
             .flatten()
             .map(|url| {
                 let wake = match hit.card {
-                    TipCard::Hover | TipCard::Diagnostic => Some(self.lsp.hover.wake),
+                    TipCard::Hover | TipCard::Diagnostic => hit.sections[pos.section]
+                        .filter(|section| section.source == TipSource::Tip)
+                        .and_then(|_| self.lsp.hover.source(pos.para)),
                     TipCard::Signature => Some(self.lsp.signature.wake),
                     TipCard::Completion => self.lsp_completion_doc_wake(),
                     TipCard::Hint => None,

@@ -1,0 +1,108 @@
+name: Release · Nightly
+
+# Daily automated nightly prerelease from `dev` (04:00 UTC+8 / 20:00 UTC). Skips when `dev` has no
+# new commits since the last nightly tag. Creates an immutable commit on the `nightly` branch that
+# only updates VERSION to `<next>-nightly.<N>` (N <= 65535 for MSI), tags it, and dispatches
+# `release.yml` in the `nightly` environment without touching `dev` or `main`.
+
+on:
+  schedule:
+    - cron: "0 20 * * *"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Build a nightly even when dev has no new commits"
+        type: boolean
+        default: false
+      macos_runner:
+        description: "Runner for the macOS jobs; auto follows RELEASE_MACOS_RUNNER"
+        type: choice
+        options: [auto, github, avrea]
+        default: auto
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: release-nightly
+  cancel-in-progress: false
+
+jobs:
+  nightly:
+    name: Tag and dispatch nightly
+    if: github.repository == 'DEEIX-AI/Winc'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: dev
+          fetch-depth: 0
+
+      - name: Tag next nightly version
+        id: tag
+        env:
+          FORCE: ${{ inputs.force || false }}
+        run: |
+          set -euo pipefail
+          dev_sha="$(git rev-parse HEAD)"
+
+          # Find the most recent nightly tag (by creator date) and compare its parent with `dev`.
+          last_tag="$(git tag -l 'v*-nightly.*' --sort=-creatordate | head -n 1 || true)"
+          if [[ "$FORCE" != true && -n "$last_tag" ]]; then
+            last_parent="$(git rev-parse "${last_tag}^1" 2>/dev/null || true)"
+            if [[ "$last_parent" == "$dev_sha" ]]; then
+              echo "dev (${dev_sha:0:12}) has no new commits since ${last_tag}; skipping nightly." | tee -a "$GITHUB_STEP_SUMMARY"
+              echo "created=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+
+          # Compute `<base>-nightly.<next>` so it sorts after the latest released X.Y.Z and keeps
+          # the MSI 4th version field <= 65535.
+          raw_version="$(node release/common/version.mjs)"
+          base="${raw_version%%-*}"
+          base="${base%%+*}"
+          if git rev-parse -q --verify "refs/tags/v${base}" >/dev/null; then
+            IFS='.' read -r major minor patch <<< "$base"
+            base="${major}.${minor}.$((patch + 1))"
+          fi
+
+          max_n=0
+          while IFS= read -r existing; do
+            [[ -n "$existing" ]] || continue
+            n="${existing##*-nightly.}"
+            if [[ "$n" =~ ^[0-9]+$ ]] && (( n > max_n )); then
+              max_n="$n"
+            fi
+          done < <(git tag -l "v${base}-nightly.*")
+          next_n=$((max_n + 1))
+          if (( next_n > 65535 )); then
+            echo "::error::Nightly revision ${next_n} exceeds the MSI limit (65535)"
+            exit 1
+          fi
+
+          version="${base}-nightly.${next_n}"
+          tag="v${version}"
+          printf '%s\n' "$version" > VERSION
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "chore: nightly ${tag}" -- VERSION
+          git push --force origin HEAD:refs/heads/nightly
+          git tag -a "$tag" -m "Nightly ${tag}"
+          git push origin "refs/tags/${tag}"
+
+          echo "created=true" >> "$GITHUB_OUTPUT"
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "Tagged ${tag} from dev (${dev_sha:0:12})." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Start release builds for nightly tag
+        if: steps.tag.outputs.created == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ steps.tag.outputs.tag }}
+          MACOS_RUNNER: ${{ inputs.macos_runner || 'auto' }}
+        run: |
+          gh workflow run release.yml --ref "refs/tags/$RELEASE_TAG" -f macos_runner="$MACOS_RUNNER" -f windows_signing=none

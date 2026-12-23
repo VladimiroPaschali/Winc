@@ -39,3 +39,35 @@ fn registry_installs_only_the_selected_directory_and_rejects_changed_files() {
     );
     assert!(!fs::is_file(root.path().join("acme.zig/nord/plugin.json")));
 }
+
+#[test]
+fn update_all_advances_past_plugin_blocked_by_dirty_pages() {
+    let mut app = App::for_test(winc_editor::Editor::default(), Config::default());
+    app.plugins = Some(Box::default());
+    app.link.shared.record_other_dirty_plugin_page("acme.a");
+
+    let mk = |id: &str| InstallPlugin {
+        source: PathBuf::new(),
+        archive: None,
+        root: PathBuf::new(),
+        id: id.into(),
+        name: id.into(),
+        version: "2.0.0".into(),
+        permissions: Vec::new(),
+        old: Some((PathBuf::from("/tmp/old"), Some("1.0.0".into()))),
+        git_source: None,
+        git_tree: None,
+        temp: None,
+        changelog: None,
+        updating: true,
+        unchanged: false,
+        binary: None,
+    };
+    app.set_update_confirming_for_test("acme.a", [mk("acme.b")]);
+    assert_eq!(app.plugin_update_current_id(), Some("acme.a"));
+    app.install_plugin(mk("acme.a"));
+
+    assert_ne!(app.plugin_update_current_id(), Some("acme.a"));
+    assert_eq!(app.plugin_update_pending_len(), 0);
+    assert!(!app.plugin_update_all_running());
+}

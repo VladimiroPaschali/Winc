@@ -1,7 +1,7 @@
 //! 滚动条上的标注，以及选中文字在文件中和屏幕上的其他出现。
 
 use super::*;
-use crate::layout::hscrollbar_thumb;
+use winc_layout::hscrollbar_thumb;
 
 /// 绘制编辑区的滚动条，同时是概览标尺。
 ///
@@ -178,8 +178,13 @@ fn occurrence_lines(app: &mut App, index: usize) -> Option<Arc<[usize]>> {
     let mut lines = Vec::new();
     let mut count = 0;
     let mut chars = Vec::new();
+    let needle: String = occurrences.needle.iter().collect();
     doc.text()
         .visit_lines(0, MAX_LINE_BYTES, |line, _, content| {
+            // 不含查找内容的行无需解码为字符。
+            if !content.contains(&needle) {
+                return ControlFlow::Continue(());
+            }
             chars.clear();
             chars.extend(content.chars().take(MAX_LINE_CHARS));
             let found = occurrences.find(&chars).count();
@@ -194,19 +199,55 @@ fn occurrence_lines(app: &mut App, index: usize) -> Option<Arc<[usize]>> {
     lines
 }
 
+/// 光标所在的词是否在文件中不止出现一次的缓存：键为（文档、版本号、词）。
+pub(crate) type WordCache = ((winc_editor::DocumentId, u64, Vec<char>), bool);
+
+/// 返回标签 `index` 中要在屏幕上标注的出现。`segments` 是屏幕上的行。
+///
+/// 屏幕上只有光标所在的词本身时查找整个文件，别处也出现就标注，标注因此不随滚动出现或消失。
+/// 结果按窗格缓存，文件超过 [`RULER_SCAN_MAX`] 时只查找屏幕上的行。
+pub(super) fn screen_occurrences(
+    app: &mut App,
+    index: usize,
+    segments: &[Range<usize>],
+) -> Option<Occurrences> {
+    let doc = &app.editor.documents[index];
+    let text = doc.text();
+    let occurrences = Occurrences::of(doc)?;
+    if occurrences.count(text, segments) >= 2 {
+        return Some(occurrences);
+    }
+    // 选区本身不标注，屏幕上没有其他出现时无需再找。
+    if occurrences.skip.is_some() || text.rope()?.len_bytes() > RULER_SCAN_MAX {
+        return None;
+    }
+    let pane = app.editor.panes.focused;
+    let key = (doc.id, doc.revision, occurrences.needle.clone());
+    let repeated = match app.caches.word_cache.get(&pane) {
+        Some((cached, repeated)) if *cached == key => *repeated,
+        _ => {
+            let all = 0..text.line_count();
+            let repeated = occurrences.count(text, std::slice::from_ref(&all)) >= 2;
+            app.caches.word_cache.insert(pane, (key, repeated));
+            repeated
+        }
+    };
+    repeated.then_some(occurrences)
+}
+
 /// 光标所在的词（或选中的一小段文字）在屏幕上其他出现位置的查找条件；这些位置铺一层淡底色，
 /// 便于辨认同一标识符的使用位置。
 ///
 /// 没有选区时取光标两侧的标识符，按整词查找（`id` 不会命中 `width`）；有选区时（不跨行、
 /// 不超过 `OCCURRENCE_MAX`、不全是空白）查找完全相同的文字，选区本身不再标注。纯数字不标注，
 /// 避免大量 `0`、`1` 的标记造成干扰。
-pub(super) struct Occurrences {
+pub(in crate::view) struct Occurrences {
     /// 要查找的字符序列。
     needle: Vec<char>,
     /// 是否按整词匹配（匹配处前后不能紧邻词内字符）。
     whole_word: bool,
     /// 选区本身的范围（字符偏移，起止）；该处已有选区底色，不再标注。
-    pub(super) skip: Option<(usize, usize)>,
+    pub(in crate::view) skip: Option<(usize, usize)>,
 }
 
 /// 查找其他出现时选中文字或光标所在词的最大长度（字符）。
@@ -222,7 +263,7 @@ const RULER_SCAN_MAX: usize = 512 << 10;
 
 impl Occurrences {
     /// 按当前选区或光标位置确定要标注的内容；无需标注时返回 `None`。
-    pub(super) fn of(doc: &winc_editor::Document) -> Option<Occurrences> {
+    pub(in crate::view) fn of(doc: &winc_editor::Document) -> Option<Occurrences> {
         let text = doc.text();
         let selection = doc.selection;
 
@@ -231,16 +272,7 @@ impl Occurrences {
             if to - from > OCCURRENCE_MAX || text.line_of(from) != text.line_of(to) {
                 return None;
             }
-            let needle: Vec<char> = text.substring(from, to).chars().collect();
-            // 单个字符的出现过于普遍，标注不提供有效信息。
-            if needle.len() < 2 || needle.iter().all(|c| c.is_whitespace()) {
-                return None;
-            }
-            return Some(Occurrences {
-                needle,
-                whole_word: false,
-                skip: Some((from, to)),
-            });
+            return Self::from_selected_text(&text.substring(from, to), from, to);
         }
 
         // 只读取光标两侧的标识符，不读取整行（行可能很长）：该逻辑每帧执行。
@@ -295,22 +327,57 @@ impl Occurrences {
         })
     }
 
+    /// 按只读文本 `text` 中单行非空选区 `from..to` 确定要标注的其他出现；跨行、过短或纯空白时返回 `None`。
+    pub(in crate::view) fn from_rope_selection(
+        text: &ropey::Rope,
+        from: usize,
+        to: usize,
+    ) -> Option<Occurrences> {
+        let len = text.len_chars();
+        let (from, to) = (from.min(len), to.min(len));
+        if from >= to
+            || to - from > OCCURRENCE_MAX
+            || text.char_to_line(from) != text.char_to_line(to)
+        {
+            return None;
+        }
+        Self::from_selected_text(&text.slice(from..to).to_string(), from, to)
+    }
+
+    fn from_selected_text(selected: &str, from: usize, to: usize) -> Option<Occurrences> {
+        let needle: Vec<char> = selected.chars().collect();
+        // 单个字符的出现过于普遍，标注不提供有效信息。
+        if needle.len() < 2 || needle.iter().all(|c| c.is_whitespace()) {
+            return None;
+        }
+        Some(Occurrences {
+            needle,
+            whole_word: false,
+            skip: Some((from, to)),
+        })
+    }
+
     /// 返回 `chars`（一行）中每一处出现的列范围（字符偏移，从 0 起，左闭右开）。
-    pub(super) fn find<'a>(
+    pub(in crate::view) fn find<'a>(
         &'a self,
         chars: &'a [char],
     ) -> impl Iterator<Item = (usize, usize)> + 'a {
         line_occurrences(chars, &self.needle, self.whole_word)
     }
 
-    /// 返回 `segments` 所指的屏幕行范围内的出现次数；计数到 2 即停止，因此结果最大为 2。
-    pub(super) fn count(&self, text: &impl Lines, segments: &[Range<usize>]) -> usize {
+    /// 返回 `segments` 所指的行范围内的出现次数。计数到 2 即停止，因此结果最大为 2。
+    fn count(&self, text: &impl Lines, segments: &[Range<usize>]) -> usize {
         let mut count = 0;
         let mut chars = Vec::new();
+        let needle: String = self.needle.iter().collect();
         for range in segments {
             text.visit_lines(range.start, MAX_LINE_BYTES, |line, _, content| {
                 if line >= range.end {
                     return ControlFlow::Break(());
+                }
+                // 不含查找内容的行无需解码为字符。
+                if !content.contains(&needle) {
+                    return ControlFlow::Continue(());
                 }
                 chars.clear();
                 chars.extend(content.chars().take(MAX_LINE_CHARS));

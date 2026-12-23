@@ -101,7 +101,6 @@ preview-table-filter-summary = { $shown } / { $total } rows
 preview-table-filter-clear-all = Clear Filters
 
 ## Open in browser
-preview-browser-open = Open in Browser
 preview-browser-unsaved = Opened in the browser. It shows the last saved version; you have unsaved changes.
 preview-browser-failed = Couldn’t open the browser: { $error }
 preview-browser-none = No default browser is set

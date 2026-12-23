@@ -120,6 +120,12 @@ pub(super) fn draw_details_header(
         icon_ink,
         clip,
     );
+    if let Some(root) = commit.repository.as_deref() {
+        let name = app.log_repository_name(root);
+        let x = pill.right() + 10.0;
+        repository_dot(app, frame, root, x + 3.0, header, clip);
+        ui_text_small(frame, app, x + 12.0, header, &name, p.text_dim, clip);
+    }
     if interactive {
         let hit = pill.intersect(clip);
         if hit.w > 0.0 && hit.h > 0.0 {
@@ -177,7 +183,7 @@ pub(super) fn draw_details(
     // 新选的提交的详情还没取齐、又刚开始取：继续显示上一个提交的详情（`previous`），取回来
     // 一次换掉。画着的提交与选中的提交不同时，它的文件、提交号点击无效，命中范围先收集到
     // 一边再丢弃。
-    let current = view.details.as_ref().filter(|d| d.oid == selected.oid);
+    let current = view.details.as_ref().filter(|d| d.matches(selected));
     let held = held_details(app, view, selected);
     let mut ignored = Vec::new();
     let (commit, details, hits) = match held {
@@ -309,19 +315,24 @@ pub(super) fn draw_details(
         .map_or(0, |d| d.as_secs() as i64);
     let time_style = (size, p.text_muted, false, None);
     let time_text = (commit.local.as_str(), AUTHOR_BLOCK + 2, 0);
-    let end = selectable(app, frame, runs, (x, row), time_text, time_style, area);
+    let mut end = selectable(app, frame, runs, (x, row), time_text, time_style, area);
     // 「今天」「昨天」「N 分钟前」比日期多给出信息时才写；只有日期就不重复。
     if is_relative_time(commit, now) {
         let relative = display_time(commit, now);
-        ui_text_small(frame, app, end + 8.0, row, &relative, p.text_dim, area);
+        end = ui_text_small(frame, app, end + 8.0, row, &relative, p.text_dim, area);
+    }
+    // 上面是作者时间，提交者时间与它不同（拣选、变基或修改过的提交）时另外注明。
+    if let Some(time) = &commit.committed_local {
+        let committed = t!("git-log-details-committed", time = time.as_str());
+        ui_text_small(frame, app, end + 8.0, row, &committed, p.text_dim, area);
     }
     y += 22.0;
 
     // 提交号（仅上下排列时写在这里；并排时已在详情标题栏左端）、父提交、子提交与所在分支：
     // 左侧标签统一按最长标签对齐，让各行首个内容从同一横坐标开始。
     let oid_in_header = parts.details_header.w > 0.0;
-    let children = app.log_child_oids(view, &commit.oid);
-    let branches_failed = details.is_some_and(|d| app.git.log.branches_failed.contains(&d.oid));
+    let children = app.log_child_oids(view, commit);
+    let branches_failed = details.is_some_and(|d| d.branches_failed);
     let parents_label = (!commit.parents.is_empty())
         .then(|| t!("git-log-details-parents", count = commit.parents.len()));
     let children_label =
@@ -815,7 +826,7 @@ pub(super) fn draw_details_footer(
     };
     // 顺着线、父提交跳过以后：显示如何返回。
     if !app.git.log.back.is_empty()
-        && let Some(key) = keymap::shortcut(Action::GoBack)
+        && let Some(key) = winc_keymap::shortcut(Action::GoBack)
     {
         items.insert(0, (key, t!("git-log-hint-go-back")));
     }
@@ -871,12 +882,12 @@ fn held_details<'a>(
     view: &'a LogView,
     selected: &Commit,
 ) -> Option<(&'a Commit, &'a winc_editor::git::log::Details)> {
-    let current = view.details.as_ref().filter(|d| d.oid == selected.oid);
+    let current = view.details.as_ref().filter(|d| d.matches(selected));
     let ready = current.is_some_and(|d| d.files.is_some() || d.error.is_some());
     view.previous
         .as_ref()
         .filter(|_| !ready && app.log_quiet())
-        .and_then(|d| Some((view.commits.iter().find(|c| c.oid == d.oid)?, d)))
+        .and_then(|d| Some((view.commits.iter().find(|c| d.matches(c))?, d)))
 }
 
 /// 详情一栏这一帧画的是哪个提交：比较两个版本时、没选中时为 `None`。

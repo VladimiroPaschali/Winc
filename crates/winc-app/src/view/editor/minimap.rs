@@ -136,6 +136,8 @@ struct CachedRow {
     revision: u64,
     context: Option<TokenContext>,
     tokens: Box<[Token]>,
+    /// 表格的行首所在的引号内字段，见 `Document::open_field`。
+    open: Option<usize>,
     parts: Vec<RowInk>,
 }
 
@@ -315,6 +317,7 @@ pub(super) fn draw_minimap(app: &mut App, frame: &mut Frame<'_>, index: usize) {
                 break;
             }
             let mut context = doc.highlighter.token_context(line);
+            let open = doc.open_field(line);
             let row = rows.rows.get_mut(&line);
             if let Some(row) = row.as_ref()
                 && row.revision == doc.revision
@@ -408,6 +411,7 @@ pub(super) fn draw_minimap(app: &mut App, frame: &mut Frame<'_>, index: usize) {
                 }
                 // 编辑可能改变未改动行的词法范围，即使分析窗口的起点相同。
                 if let Some(row) = row
+                    && row.open == open
                     && (delimiter.is_some() || row.tokens.as_ref() == tokens)
                 {
                     row.revision = doc.revision;
@@ -426,7 +430,7 @@ pub(super) fn draw_minimap(app: &mut App, frame: &mut Frame<'_>, index: usize) {
                     MAX_LINE_CHARS
                 });
                 if let Some(separator) = delimiter {
-                    winc_syntax::columns::column_tokens(&chars, separator, &mut tokens);
+                    winc_syntax::columns::column_tokens(&chars, separator, open, &mut tokens);
                 }
                 // 按整行断开的长行只取缩略图范围内的行内窗口；着色只覆盖前
                 // `MAX_LINE_CHARS` 个字符，其后按普通文本绘制。
@@ -525,6 +529,7 @@ pub(super) fn draw_minimap(app: &mut App, frame: &mut Frame<'_>, index: usize) {
                     CachedRow {
                         revision: doc.revision,
                         context,
+                        open,
                         tokens: if delimiter.is_none() {
                             tokens.as_slice().into()
                         } else {

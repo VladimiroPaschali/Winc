@@ -59,7 +59,7 @@ pub fn repo_name(main: &Path) -> String {
 ///
 /// `main` 是子模块时按最外层的仓库算（[`worktree_anchor`]），目录名前面加上子模块的相对路径
 /// （`app.worktrees/libs-core-feat`）。`folder` 对应配置项 `git.worktreeRoot`，开头的 `~/` 展开为
-/// `home`（`main` 所在系统中用户的主目录，[`crate::wsl::home_dir`]），相对路径相对于 `main`。
+/// `home`（`main` 所在系统中用户的主目录），相对路径相对于 `main`。
 pub fn worktree_dir(
     main: &Path,
     folder: Option<&str>,
@@ -97,14 +97,14 @@ pub fn worktree_anchor(main: &Path) -> PathBuf {
 /// 以下情况同样使用 `main` 旁边的目录：
 ///
 /// - `folder` 以 `~/` 开头，而 `home` 未知；
-/// - `folder` 与 `main` 不在同一系统中（[`crate::wsl::same_system`]）。
+/// - `folder` 与 `main` 不在同一系统中（[`crate::host::same_host`]）。
 pub fn worktree_parent(main: &Path, folder: Option<&str>, home: Option<&Path>) -> PathBuf {
     let repo = repo_name(main);
     let configured = folder.and_then(|folder| match folder.strip_prefix("~/") {
         Some(rest) => home.map(|home| home.join(rest)),
         None => Some(main.join(folder)),
     });
-    match configured.filter(|dir| crate::wsl::same_system(main, dir)) {
+    match configured.filter(|dir| crate::host::same_host(main, dir)) {
         Some(dir) => dir.join(repo),
         None => main
             .parent()
@@ -254,13 +254,6 @@ impl Git {
         let failed = |path: &str, error: String| {
             winc_i18n::t!("git-worktree-copy-failed", path = path, error = error)
         };
-        if let (Some(source), Some(target)) =
-            (crate::wsl::locate_here(from), crate::wsl::locate_here(to))
-            && source.distro.eq_ignore_ascii_case(&target.distro)
-        {
-            return crate::wsl::copy_entries(&source, &target, &entries, cancel)
-                .map_err(|(path, error)| failed(&path, error));
-        }
         let mut copied = 0;
         for relative in &entries {
             let (source, target) = (from.join(relative), to.join(relative));
@@ -290,7 +283,13 @@ impl Git {
     ) -> Result<WorktreeCheck, String> {
         self.require_trust(root)?;
         let mut command = self.command(&worktree.path);
-        command.args(["status", "--porcelain", "-z", "--no-renames"]);
+        command.args([
+            "--no-optional-locks",
+            "status",
+            "--porcelain",
+            "-z",
+            "--no-renames",
+        ]);
         // 不进入子模块：其配置不在信任检查的范围内。
         command.args(["--untracked-files=all", "--ignore-submodules=dirty"]);
         let stdout = self.run(&mut command, STATUS_TIMEOUT, cancel)?;
