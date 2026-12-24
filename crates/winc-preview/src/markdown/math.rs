@@ -435,7 +435,8 @@ impl Parser {
         while let Some(c) = self.peek() {
             self.at += 1;
             match c {
-                '\\' => self.at += 1,
+                // 末尾的反斜杠之后没有字，位置不超过原文的长度。
+                '\\' => self.at = (self.at + 1).min(self.chars.len()),
                 '{' => depth += 1,
                 '}' => {
                     depth -= 1;

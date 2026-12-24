@@ -59,6 +59,8 @@ impl PluginGitForm {
 pub(super) struct PluginGitState {
     started: u64,
     running: Option<PluginJob>,
+    /// 无弹窗内联下载社区市场插件时记录的任务编号和表单。
+    pending_registry: Option<(u64, PluginGitForm)>,
     progress: Arc<AtomicU8>,
     #[cfg(test)]
     local: Option<Git>,
@@ -76,6 +78,7 @@ impl Default for PluginGitState {
         Self {
             started: 0,
             running: None,
+            pending_registry: None,
             progress: Arc::new(AtomicU8::new(NO_PROGRESS)),
             #[cfg(test)]
             local: None,
@@ -308,21 +311,55 @@ impl App {
         self.show_form_dialog(kind, TextField::default(), DialogPart::Branch);
     }
 
-    /// 复用后台安装和替换确认流程，下载来源固定在所选条目中。
+    /// 返回当前正在无弹窗内联下载的社区插件标识。
+    pub(crate) fn downloading_registry_plugin(&self) -> Option<&str> {
+        self.plugins
+            .as_ref()
+            .and_then(|p| p.git.pending_registry.as_ref())
+            .and_then(|(_, form)| form.entry.as_deref().map(|e| e.id.as_str()))
+    }
+
+    /// 测试用：返回当前正在无弹窗内联下载的社区插件任务编号。
+    #[cfg(test)]
+    pub(in crate::app) fn downloading_registry_job(&self) -> Option<u64> {
+        self.plugins
+            .as_ref()
+            .and_then(|p| p.git.pending_registry.as_ref())
+            .map(|(id, _)| *id)
+    }
+
+    /// 社区市场点「安装」后直接在后台拉取索引并下载，不弹下载模态框；复用后续安装与确认流程。
     pub(super) fn install_registry_plugin(&mut self, entry: registry::Entry) {
-        if !self.plugins_enabled() || self.overlays.form_dialog.is_some() {
+        if !self.plugins_enabled()
+            || self.overlays.form_dialog.is_some()
+            || self.plugins.as_ref().is_some_and(|p| p.git.cloning())
+        {
             return;
         }
         let form = PluginGitForm {
             entry: Some(Box::new(entry)),
             ..Default::default()
         };
-        self.show_form_dialog(
-            FormKind::PluginGit(form),
-            TextField::default(),
-            DialogPart::Confirm,
-        );
-        self.submit_form_dialog();
+        let (id, _, _) = self.start_plugin_git_job();
+        self.plugins
+            .get_or_insert_with(Box::default)
+            .git
+            .pending_registry = Some((id, form));
+        self.refresh_community_view();
+        self.fetch_registry_for_job(id);
+    }
+
+    fn fetch_registry_for_job(&mut self, id: u64) {
+        if let Some(proxy) = self.link.proxy.clone() {
+            winc_editor::background::spawn_blocking(move || {
+                let outcome = registry::fetch();
+                let _ = proxy.send_event(UserEvent::PluginRegistryLoaded(id, Box::new(outcome)));
+            });
+        } else {
+            // 无事件循环的测试直接派发索引结果。
+            #[cfg(not(test))]
+            self.plugin_registry_loaded(id, registry::fetch());
+        }
     }
 
     /// 按记录的安装来源更新 `path` 处的插件。
@@ -434,17 +471,7 @@ impl App {
         };
         let (id, cancel, report) = self.start_plugin_git_job();
         if form.is_registry() {
-            if let Some(proxy) = self.link.proxy.clone() {
-                winc_editor::background::spawn_blocking(move || {
-                    let outcome = registry::fetch();
-                    let _ =
-                        proxy.send_event(UserEvent::PluginRegistryLoaded(id, Box::new(outcome)));
-                });
-            } else {
-                // 无事件循环的测试直接派发索引结果。
-                #[cfg(not(test))]
-                self.plugin_registry_loaded(id, registry::fetch());
-            }
+            self.fetch_registry_for_job(id);
             return;
         }
         let (tool, shell) = (self.git.tool.clone(), self.format.formatter.shell().clone());
@@ -494,22 +521,32 @@ impl App {
         else {
             return;
         };
-        let Some(dialog) = self
-            .overlays
-            .form_dialog
+        let inline_form = self
+            .plugins
             .as_ref()
-            .filter(|d| d.running == Some(id))
-        else {
-            return;
-        };
-        let FormKind::PluginGit(form) = &dialog.kind else {
-            return;
+            .and_then(|p| p.git.pending_registry.as_ref())
+            .filter(|(job_id, _)| *job_id == id)
+            .map(|(_, form)| form.clone());
+        let form = if let Some(form) = inline_form {
+            form
+        } else {
+            let Some(dialog) = self
+                .overlays
+                .form_dialog
+                .as_ref()
+                .filter(|d| d.running == Some(id))
+            else {
+                return;
+            };
+            let FormKind::PluginGit(form) = &dialog.kind else {
+                return;
+            };
+            form.clone()
         };
         let Some(root) = self.plugins_root() else {
             self.plugin_git_finished(id, PluginGitOutcome::Failed(invalid()));
             return;
         };
-        let form = form.clone();
         let cancel = job.cancel.clone();
         self.run_plugin_git_job(id, move || registry_install(&index, form, &root, &cancel));
     }
@@ -534,6 +571,8 @@ impl App {
         let plugins = self.plugins.get_or_insert_with(Box::default);
         let git = &mut plugins.git;
         let (id, cancel) = PluginJob::start(&mut git.started, &mut git.running);
+        // 新的任务取代了进行中的市场下载：该插件的按钮恢复为安装。
+        let replaced = git.pending_registry.take().is_some();
         let slot = Arc::clone(&git.progress);
         slot.store(NO_PROGRESS, Ordering::Relaxed);
         if let Some(dialog) = &mut self.overlays.form_dialog {
@@ -547,6 +586,9 @@ impl App {
                 let _ = proxy.send_event(UserEvent::GitProgress);
             }
         };
+        if replaced {
+            self.refresh_community_view();
+        }
         self.request_redraw();
         (id, cancel, report)
     }
@@ -560,6 +602,20 @@ impl App {
             return;
         }
         plugins.git.running = None;
+        let mut inline_ended = false;
+        if plugins
+            .git
+            .pending_registry
+            .as_ref()
+            .is_some_and(|(job_id, _)| *job_id == id)
+        {
+            plugins.git.pending_registry = None;
+            inline_ended = true;
+        }
+        if inline_ended {
+            self.refresh_community_view();
+        }
+        self.request_redraw();
         if !self.plugins_enabled() {
             return;
         }
@@ -614,6 +670,8 @@ impl App {
                         DialogPart::Branch
                     };
                     self.request_redraw();
+                } else if self.is_settings_window() {
+                    self.show_settings_error(&error);
                 } else {
                     self.notify(NoticeKind::Error, error);
                 }
@@ -622,15 +680,19 @@ impl App {
         self.plugin_update_clone_ended();
     }
 
-    /// 取消正在进行的插件 Git 克隆。「全部更新」中取消克隆时停止全部更新，不再开始其余的仓库。
+    /// 取消正在进行的插件 Git 克隆或内联市场下载。「全部更新」中取消克隆时停止全部更新，不再开始其余的仓库。
     pub(in crate::app) fn cancel_plugin_git(&mut self) {
-        if let Some(plugins) = &mut self.plugins {
+        let had_inline = self.plugins.as_mut().is_some_and(|plugins| {
             plugins.git.running = None;
+            plugins.git.pending_registry.take().is_some()
+        });
+        if had_inline {
+            self.refresh_community_view();
         }
         if self.plugin_update_cloning() {
             self.stop_plugin_update_all();
-            self.request_redraw();
         }
+        self.request_redraw();
     }
 
     /// 返回正在进行的插件 Git 克隆进度（0 到 100），尚未上报时返回 `None`。

@@ -4,7 +4,7 @@ use super::*;
 use crate::app::workspace::panes::{DIVIDER, GRIP};
 use winc_editor::panes::Axis;
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(super) enum PaneLayout {
     Pane(u16),
     Split {
@@ -43,6 +43,19 @@ impl PaneLayout {
                 children
                     .iter_mut()
                     .any(|(_, node)| node.insert(source, new, axis))
+            }
+        }
+    }
+
+    /// 把终端 `old` 的位置交给终端 `new`，份额不变。
+    pub(super) fn replace(&mut self, old: u16, new: u16) {
+        match self {
+            Self::Pane(id) if *id == old => *id = new,
+            Self::Pane(_) => {}
+            Self::Split { children, .. } => {
+                for (_, node) in children {
+                    node.replace(old, new);
+                }
             }
         }
     }

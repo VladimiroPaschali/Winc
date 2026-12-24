@@ -13,12 +13,28 @@ pub const ROOT_FIELDS: &[&str] = &[
     "version",
     "winc",
     "description",
+    "categories",
     "permissions",
     "platforms",
     "requires",
     "problemPatterns",
     "main",
     "contributes",
+];
+
+/// `categories` 中的分类名称，顺序与 [`Category::ALL`](super::Category::ALL) 相同。
+pub const CATEGORY_NAMES: &[&str] = &[
+    "languages",
+    "localizations",
+    "themes",
+    "snippets",
+    "formatters",
+    "debuggers",
+    "source-control",
+    "viewers",
+    "databases",
+    "ai",
+    "tools",
 ];
 
 /// 需要的程序对象（`requires` 的一项）的键，出现其他键时该项无效。
@@ -28,7 +44,7 @@ pub const REQUIREMENT_FIELDS: &[&str] = &["program", "fallback", "message", "url
 pub const PERMISSION_FIELDS: &[&str] = &["kind", "command", "args", "scope"];
 
 /// 权限的种类及其简写。
-pub const PERMISSION_KINDS: &[&str] = &["process", "file", "edit"];
+pub const PERMISSION_KINDS: &[&str] = &["process", "file", "edit", "keys", "commands", "projects"];
 
 /// 文件权限的访问范围。
 pub const FILE_SCOPES: &[&str] = &["workspace", "all"];
@@ -38,6 +54,7 @@ pub const CONTRIBUTION_FIELDS: &[&str] = &[
     "themes",
     "localizations",
     "languages",
+    "fileIcons",
     "grammarFragments",
     "settings",
     "inputs",
@@ -60,6 +77,9 @@ pub const LOCALIZATION_FIELDS: &[&str] = &["id", "name", "path"];
 /// 为已有语言增加文件类型的语言条目的键。
 pub const LANGUAGE_FILE_FIELDS: &[&str] =
     &["language", "extensions", "fileNames", "editor", "folding"];
+
+/// 文件图标条目的键。
+pub const FILE_ICON_FIELDS: &[&str] = &["icon", "extensions", "fileNames"];
 
 /// 声明新语言的语言条目的键。
 pub const LANGUAGE_DEFINITION_FIELDS: &[&str] = &[
@@ -380,10 +400,16 @@ pub const MAIN_FIELDS: &[&str] = &[
     "documents",
     "binaries",
     "completion",
+    "formatting",
+    "worktrees",
+    "messages",
 ];
 
 /// `main.completion` 可用的键。
 pub const COMPLETION_FIELDS: &[&str] = &["languages", "triggerCharacters", "transform"];
+
+/// `main.formatting` 可用的键。
+pub const FORMATTING_FIELDS: &[&str] = &["languages"];
 
 /// `main.binaries` 中表示系统与架构的键。
 pub const BINARY_TARGETS: &[&str] = &[
@@ -402,7 +428,7 @@ pub const BINARY_FIELDS: &[&str] = &["url", "sha256", "size"];
 pub const PAGE_FIELDS: &[&str] = &["id", "title", "opens", "where", "icon", "preview"];
 
 /// 页面 `where` 的取值。
-pub const PAGE_PLACES: &[&str] = &["tab", "sidebar", "panel", "preview"];
+pub const PAGE_PLACES: &[&str] = &["tab", "sidebar", "section", "panel", "dock", "preview"];
 
 /// `platforms` 中的系统名称。
 pub const PLATFORM_NAMES: &[&str] = &["macos", "linux", "windows"];

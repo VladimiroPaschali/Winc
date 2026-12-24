@@ -144,4 +144,20 @@ impl Overlays {
         self.native_menu = Some(id);
         id
     }
+
+    /// 结束序号为 `id` 的 macOS 系统菜单，返回它是否仍是当前打开的菜单。
+    ///
+    /// 选中的命令先于关闭通知执行，此时留下的菜单内容已不再使用。命令打开的窗口内菜单保留。
+    #[cfg(target_os = "macos")]
+    pub(in crate::app) fn end_native_menu(&mut self, id: u64) -> bool {
+        if self.native_menu != Some(id) {
+            return false;
+        }
+        self.native_menu = None;
+        if (self.context_menu.as_ref()).is_none_or(|menu| menu.popup.is_none()) {
+            self.context_menu = None;
+            self.menu_button = None;
+        }
+        true
+    }
 }

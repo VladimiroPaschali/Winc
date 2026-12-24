@@ -73,9 +73,9 @@ fn script_command(script: Script, kind: ShellKind) -> Option<&'static str> {
     Some(match script {
         Script::Batch => match kind {
             ShellKind::Cmd => "call",
-            // MSYS 的 shell 把 `/C` 当作路径改写，写成 `//C` 才原样传给 `cmd`。
-            ShellKind::Posix | ShellKind::Fish => "cmd //C",
-            _ => "cmd /C",
+            // MSYS 的 shell 把 `/C` 当作路径改写，写成 `//C` 才原样传给 `cmd`。`/C` 之后的文字以
+            // 引号开头时 cmd 可能去掉路径的引号，前面加上 `call` 使引号保留。
+            _ => "cmd //C call",
         },
         Script::PowerShell => "powershell -NoLogo -ExecutionPolicy Bypass -File",
         Script::Direct => "exec",
@@ -93,7 +93,14 @@ pub(super) fn script_config(
     system: (bool, bool),
 ) -> Option<RunConfig> {
     let script = script_kind(path, system)?;
-    let command = script_command(script, kind)?;
+    let file = path.to_string_lossy().into_owned();
+    let (command, args) = match (script, kind) {
+        // 这两种 shell 直接执行批处理文件，路径不再由 `cmd /C` 解析一次。
+        (Script::Batch, ShellKind::PowerShell | ShellKind::Nu) => {
+            (program_word(&file, kind), Vec::new())
+        }
+        _ => (script_command(script, kind)?.to_owned(), vec![file]),
+    };
     let dir = path.parent()?;
     let cwd = match dir.strip_prefix(root) {
         Ok(inside) if inside.as_os_str().is_empty() => None,
@@ -102,8 +109,8 @@ pub(super) fn script_config(
     };
     Some(RunConfig {
         name: path.file_name()?.to_string_lossy().into_owned(),
-        command: command.to_owned(),
-        args: vec![path.to_string_lossy().into_owned()],
+        command,
+        args,
         cwd,
         ..RunConfig::default()
     })
@@ -149,6 +156,7 @@ impl App {
             config,
             plugin: None,
             debug: false,
+            code: false,
             detected: false,
             install: None,
         })

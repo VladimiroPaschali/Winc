@@ -9,6 +9,7 @@ workspace-quoted-name = 「{ $name }」
 ## 文件树和侧栏
 
 workspace-tree-expand-limit = 目录过多，仅展开前 { $count } 个
+workspace-tree-folder-hidden = 该目录未在文件树中显示
 workspace-tree-invalid-name = 名称无效
 workspace-tree-name-taken = 已存在同名项
 workspace-tree-cannot-rename = 无法重命名此项
@@ -27,6 +28,7 @@ workspace-tree-tool-locate = 定位当前文件
 workspace-sidebar-files = 文件
 workspace-sidebar-search = 搜索
 workspace-outline-title = 大纲
+workspace-outline-show = 显示大纲
 workspace-open-editors = 已打开的编辑器
 workspace-aux-move-bottom = 移到终端
 workspace-aux-move-right = 移到右侧辅助栏

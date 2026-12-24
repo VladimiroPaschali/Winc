@@ -1064,6 +1064,7 @@ impl App {
                 self.remove_tabs_except(&keep);
                 self.close_all_terminal_tabs();
                 self.set_terminal_open(false);
+                self.drop_closed_backups();
                 self.close_folder_now();
             }
         }

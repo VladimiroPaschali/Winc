@@ -107,6 +107,51 @@ pub(in crate::app::plugins) fn match_workspace_root(
     None
 }
 
+/// 把 `path` 与 `root` 都解析为真实路径，确认前者位于后者之内，返回真实 `path`。
+pub(super) fn canonical_inside(path: &Path, root: &Path) -> Result<PathBuf, super::host::Failure> {
+    let (Ok(real_path), Ok(real_root)) = (
+        winc_config::files::canonicalize(path),
+        winc_config::files::canonicalize(root),
+    ) else {
+        return Err(super::host::denied());
+    };
+    if !winc_backend::fs::path_inside(&real_path, &real_root) {
+        return Err(super::host::denied());
+    }
+    Ok(real_path)
+}
+
+impl App {
+    /// 插件 `plugin` 是否获准了权限 `permission`。
+    pub(in crate::app::plugins) fn code_has_permission(
+        &self,
+        plugin: &str,
+        permission: &Permission,
+    ) -> bool {
+        (self.contributions().and_then(|all| all.code.get(plugin)))
+            .is_some_and(|code| code.grants.contains(permission))
+    }
+
+    /// 确认目录 `dir` 不含 `..` 且位于已打开的工作区内，返回命中的根目录。
+    pub(super) fn code_workspace_dir(&self, dir: &Path) -> Result<PathBuf, super::host::Failure> {
+        let Some(root) = self.editor.root() else {
+            return Err(super::host::denied());
+        };
+        if dir
+            .components()
+            .any(|part| part == std::path::Component::ParentDir)
+        {
+            return Err(super::host::denied());
+        }
+        let matched = if winc_backend::is_remote(dir) {
+            inside(dir, root).then(|| root.to_path_buf())
+        } else {
+            self.workspace_root_for(dir)
+        };
+        matched.ok_or_else(super::host::denied)
+    }
+}
+
 impl Identity {
     /// 保存时记录的文件来源。
     pub(super) fn saved(doc: &Document) -> Option<Self> {

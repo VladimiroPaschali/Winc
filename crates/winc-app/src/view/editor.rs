@@ -331,6 +331,7 @@ fn draw_surface(app: &mut App, frame: &mut Frame<'_>) -> Option<usize> {
                 (OpenAsText, t!("editor-open-anyway")),
                 (OpenWithDefaultApp, t!("common-open-with-default-app")),
                 (Reveal, system::reveal_label()),
+                (SearchMarketplace, t!("editor-search-marketplace")),
             ],
             Unsupported::TooLarge(_) => &[
                 (ShowHex, t!("editor-show-hex")),

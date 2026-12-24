@@ -91,6 +91,8 @@ impl App {
             | Focus::Terminal
             | Focus::SidebarPage
             | Focus::PanelPage
+            | Focus::DockPage
+            | Focus::SectionPage(_)
             | Focus::Debug => None,
         }
     }

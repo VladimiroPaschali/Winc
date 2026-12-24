@@ -380,10 +380,11 @@ impl Message for FromHelper {
                 w.u16(*tab);
                 w.bytes(name.as_bytes());
             }
-            FromHelper::Exited { tab, code } => {
+            FromHelper::Exited { tab, code, signal } => {
                 w.u8(kind::EXITED);
                 w.u16(*tab);
                 w.i32(*code);
+                w.u8(signal.unwrap_or(0));
             }
             FromHelper::Disconnected { tab } => {
                 w.u8(kind::DISCONNECTED);
@@ -505,6 +506,7 @@ impl Message for FromHelper {
             kind::EXITED => FromHelper::Exited {
                 tab: r.u16()?,
                 code: r.i32()?,
+                signal: Some(r.u8()?).filter(|&signal| signal != 0),
             },
             kind::DISCONNECTED => FromHelper::Disconnected { tab: r.u16()? },
             kind::FAILED => FromHelper::Failed {

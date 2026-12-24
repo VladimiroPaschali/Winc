@@ -358,6 +358,7 @@ pub static ENTRIES: &[Entry] = &[
     action("&", Modes::N, Action::RepeatSubstitute),
     action("g&", Modes::N, Action::RepeatSubstituteAll),
     action("gd", Modes::N, Action::Definition),
+    action("K", Modes::N, Action::Keyword),
     action("g/", Modes::N, Action::SearchFiles),
     action("gf", Modes::NV, Action::OpenFile),
     action("gt", Modes::NV, Action::TabNext),
@@ -378,7 +379,6 @@ pub static ENTRIES: &[Entry] = &[
     action("<C-w><C-w>", Modes::NV, Action::Focus(Focusing::Next)),
     // 不支持的命令。
     action("Q", Modes::NV, Action::ExMode).unsupported(),
-    action("K", Modes::NV, Action::Keyword).unsupported(),
     action("U", Modes::N, Action::UndoLine).unsupported(),
     action("zd", Modes::NV, Action::Later).unsupported(),
 ];

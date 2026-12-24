@@ -151,7 +151,7 @@ impl RepoChangelists {
         {
             return;
         }
-        let moving: HashSet<&Path> = rels.iter().map(PathBuf::as_path).collect();
+        let mut moving: HashSet<&Path> = rels.iter().map(PathBuf::as_path).collect();
         for list in &mut self.lists {
             list.files.retain(|path| !moving.contains(path.as_path()));
         }
@@ -159,7 +159,7 @@ impl RepoChangelists {
             && let Some(list) = self.list_mut(id)
         {
             for rel in rels {
-                if !list.files.iter().any(|existing| existing == rel) {
+                if moving.remove(rel.as_path()) {
                     list.files.push(rel.clone());
                 }
             }
@@ -168,12 +168,22 @@ impl RepoChangelists {
 
     /// 记录文件 `rel`（`untracked` 表示是否未跟踪）的勾选状态 `checked`。
     pub fn set_checked(&mut self, rel: &Path, untracked: bool, checked: bool) {
-        self.unchecked.retain(|path| path != rel);
-        self.checked_untracked.retain(|path| path != rel);
-        match (untracked, checked) {
-            (false, false) => self.unchecked.push(rel.to_path_buf()),
-            (true, true) => self.checked_untracked.push(rel.to_path_buf()),
-            _ => {}
+        self.set_checked_all(&[(rel.to_path_buf(), untracked)], checked);
+    }
+
+    /// 同 [`RepoChangelists::set_checked`]，一次记录 `files` 中的各个文件（路径、是否未跟踪）。
+    pub fn set_checked_all(&mut self, files: &[(PathBuf, bool)], checked: bool) {
+        let given: HashSet<&Path> = files.iter().map(|(rel, _)| rel.as_path()).collect();
+        self.unchecked
+            .retain(|path| !given.contains(path.as_path()));
+        self.checked_untracked
+            .retain(|path| !given.contains(path.as_path()));
+        for (rel, untracked) in files {
+            match (untracked, checked) {
+                (false, false) => self.unchecked.push(rel.clone()),
+                (true, true) => self.checked_untracked.push(rel.clone()),
+                _ => {}
+            }
         }
     }
 

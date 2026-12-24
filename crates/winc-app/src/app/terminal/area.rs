@@ -433,11 +433,7 @@ impl App {
             self.forget_terminal_tab(id);
         }
         self.tidy_terminal_groups();
-        if self.terminal.tab_count() == 0 && self.terminal.want.is_empty() {
-            self.terminal.client = None;
-            self.terminal.ready = false;
-            self.terminal.crashed = false;
-        }
+        self.terminal.release_idle_client();
     }
 
     /// 关闭指定编辑器终端标签前确认其中正在运行的程序，不影响其他终端。

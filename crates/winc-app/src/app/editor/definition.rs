@@ -767,13 +767,22 @@ impl App {
 
     /// 在旁边窗格打开 `place` 所在的文件并选中其中的名字 `name`。
     pub(in crate::app) fn open_place_beside(&mut self, place: &Place, name: &str) {
+        // 未命名文档中的一处只属于当前窗格的这个标签。
+        if place.path.as_os_str().is_empty() {
+            return self.open_place(place, name);
+        }
         self.in_side_pane(|app| app.open_place(place, name));
     }
 
     /// 打开 `place` 所在的文件，并选中其中的名字 `name`；服务器给出的范围跨行时只放光标。
     ///
-    /// 当前是差异、`place` 在其右侧的文件中时，光标移到该处，差异随之滚动，不离开差异。
+    /// 当前是差异、`place` 在其右侧的文件中时，光标移到该处，差异随之滚动，不离开差异。`place`
+    /// 没有路径时位于当前的未命名文档中，直接跳转。
     pub(in crate::app) fn open_place(&mut self, place: &Place, name: &str) {
+        if place.path.as_os_str().is_empty() && place.protocol_range.is_none() {
+            self.jump_to(place.line, place.col.unwrap_or(0), name.chars().count());
+            return;
+        }
         if self.diff_shows(&place.path) {
             let (here, name) = (place.clone(), name.to_owned());
             let moved = self

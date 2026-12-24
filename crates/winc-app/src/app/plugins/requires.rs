@@ -475,12 +475,15 @@ impl App {
         self.notify_optional(NoticeKind::Warning, message, need.message.clone(), action);
     }
 
-    /// 安装命令 `id`（完整标识）是否是当前存在的插件命令。
+    /// 安装命令 `id`（完整标识）是否是当前存在、支持运行主机系统的插件命令。独立设置窗口把命令
+    /// 交给编辑窗口运行，不知道那里的主机，只看命令是否存在。
     pub(in crate::app) fn install_exists(&self, id: Option<&str>) -> bool {
         id.is_some_and(|id| {
-            self.plugin_commands()
-                .iter()
-                .any(|command| command.id == id)
+            let platform = program_platform(self.plugin_folder());
+            self.plugin_commands().iter().any(|command| {
+                command.id == id
+                    && (self.is_settings_window() || matches_platform(command.platforms, platform))
+            })
         })
     }
 

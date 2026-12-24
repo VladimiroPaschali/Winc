@@ -50,7 +50,7 @@ pub(super) fn draw_tree_drag(app: &App, frame: &mut Frame<'_>) {
     if drag.kind == EntryKind::Dir {
         icons::folder(frame, (icon_x, (cy - 6.0).round()), false, p.folder, card);
     } else {
-        draw_file_icon(frame, p, (icon_x + 1.5, cy), &drag.name, card);
+        draw_file_icon(frame, app, (icon_x + 1.5, cy), &drag.name, card);
     }
 }
 
@@ -64,7 +64,7 @@ pub(super) fn draw_commit_drag(app: &App, frame: &mut Frame<'_>) {
         n => Cow::Owned(t!("workspace-tree-drag-items", count = n)),
     };
     let (card, icon_x, cy) = draw_move_card(app, frame, &name);
-    draw_file_icon(frame, &app.palette, (icon_x + 1.5, cy), &drag.name, card);
+    draw_file_icon(frame, app, (icon_x + 1.5, cy), &drag.name, card);
 }
 
 /// 绘制拖出标签栏的标签跟随鼠标的小卡片，样式同拖动文件树条目时的卡片。
@@ -86,7 +86,7 @@ pub(super) fn draw_tab_drag(app: &App, frame: &mut Frame<'_>) {
         app.draw_page_tab_icon(frame, doc, (x + 7.5, cy), app.palette.text_muted, card);
     } else {
         let (card, icon_x, cy) = draw_drag_card(app, frame, name);
-        draw_file_icon(frame, &app.palette, (icon_x + 1.5, cy), &file, card);
+        draw_file_icon(frame, app, (icon_x + 1.5, cy), &file, card);
     }
 }
 

@@ -672,6 +672,8 @@ impl Git {
             "-z",
             "--raw",
             "--numstat",
+            // 不进入子模块：其配置不在信任检查的范围内。
+            "--ignore-submodules=dirty",
             "--end-of-options",
             rev,
             "--",

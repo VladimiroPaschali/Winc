@@ -77,7 +77,7 @@ pub(super) fn draw_editor_scrollbar(app: &mut App, frame: &mut Frame<'_>, index:
         ruler.runs(frame, MARK_LANE, rows, color);
     };
     if show_matches {
-        marks(app.bars.search.lines(), p.search_current);
+        marks(app.bars.search.lines(), p.search_ruler);
     } else if let Some(lines) = occurrences {
         marks(&lines, p.ruler_occurrence);
     }
@@ -302,7 +302,7 @@ impl Occurrences {
         let slice = window.slice();
         // 与选中文字相同，最多取 `OCCURRENCE_MAX` 个字符：光标位于数 MB 长、无分隔的字符串中时，
         // 每个可见行都需要逐处比较；计数超过上限即停止，不遍历整串。
-        let word = |c: &char| is_word_char(*c);
+        let word = |c: &char| is_word_char(*c) || is_attached(*c);
         let before = (slice.chars_at(col).reversed())
             .take(limit)
             .take_while(word)

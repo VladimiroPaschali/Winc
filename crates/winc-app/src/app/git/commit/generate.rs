@@ -77,7 +77,7 @@ impl Generating {
         self.running.is_some()
     }
 
-    /// 切换仓库时调用：取消正在进行的生成，保留编号。
+    /// 切换仓库、提交成功时调用：取消正在进行的生成，保留编号。
     pub(super) fn carried(self) -> Generating {
         if let Some((_, cancel)) = &self.running {
             cancel.cancel();

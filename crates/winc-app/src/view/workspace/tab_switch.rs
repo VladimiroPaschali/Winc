@@ -56,7 +56,7 @@ pub(in crate::view) fn draw(app: &mut App, frame: &mut Frame<'_>) {
             app.draw_page_tab_icon(frame, doc, center, p.text_muted, card);
         } else {
             let icon = tab_icon_name(doc);
-            draw_file_icon(frame, p, (row.x + PICKER_ICON_X, cy), &icon, card);
+            draw_file_icon(frame, app, (row.x + PICKER_ICON_X, cy), &icon, card);
         }
         let name = doc.name();
         let right = row.right() - 12.0;

@@ -74,7 +74,9 @@ pub(super) fn capability() -> Json {
             Json::Array(vec![
                 string("tab"),
                 string("sidebar"),
+                string("section"),
                 string("panel"),
+                string("dock"),
                 string("preview"),
             ]),
         ),
@@ -512,6 +514,8 @@ pub(crate) enum Paint<'a> {
 
 impl App {
     /// 切换窗格时同步页面滚动条和文档的命中区域，侧栏始终使用同一视口。
+    ///
+    /// 文档首次进入窗格时沿用原窗格的阅读位置和缩放。前台窗格没有该文档的标签时视口不变。
     pub(in crate::app) fn select_document_pane(&mut self) {
         let Some(plugins) = self.plugins.as_mut() else {
             return;
@@ -521,20 +525,30 @@ impl App {
         };
         let panes = &self.editor.panes;
         for m in &mut views.mounts {
-            if m.pane == panes.focused || m.retired {
+            if m.pane == panes.focused && m.parked.is_empty() || m.retired {
                 continue;
             }
             let Some(page) = plugins.pages.get_mut(m.doc).filter(|p| !p.docked()) else {
                 continue;
             };
+            // 预览页面自身没有标签，以源文档的标签为准。
+            let tab = page.preview.as_ref().map_or(m.doc, |source| source.doc);
+            let here = self.editor.tabs().iter().any(|doc| doc.id == tab);
+            let behind =
+                |pane| (panes.others.iter()).any(|p| p.id == pane && p.tabs.contains(&tab));
+            // 窗格失去标签后，其视口随之丢弃。
+            m.parked
+                .retain(|&(id, _)| here && id == panes.focused || behind(id));
+            if !here || m.pane == panes.focused {
+                continue;
+            }
             m.port.offset = page.view.offset(&m.id, f32::MAX, false);
             let next = m
                 .parked
                 .iter()
                 .position(|(id, _)| *id == panes.focused)
-                .map(|i| m.parked.swap_remove(i).1)
-                .unwrap_or_default();
-            if panes.tree.contains(m.pane) {
+                .map_or_else(|| m.port.copied(), |i| m.parked.swap_remove(i).1);
+            if behind(m.pane) {
                 m.parked
                     .push((m.pane, std::mem::replace(&mut m.port, next)));
             } else {

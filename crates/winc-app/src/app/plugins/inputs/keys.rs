@@ -16,13 +16,22 @@ impl App {
                 return true;
             }
             Key::Named(NamedKey::Tab) => {
+                self.mark_plugin_input_keyboard();
                 self.cycle_plugin_input_focus(shift);
                 return true;
             }
-            Key::Named(NamedKey::ArrowUp) if self.move_plugin_choice_focus(true) => return true,
-            Key::Named(NamedKey::ArrowDown) if self.move_plugin_choice_focus(false) => return true,
-            Key::Named(NamedKey::ArrowUp) if self.move_plugin_flag_focus(true) => return true,
-            Key::Named(NamedKey::ArrowDown) if self.move_plugin_flag_focus(false) => return true,
+            Key::Named(NamedKey::ArrowUp)
+                if self.move_plugin_choice_focus(true) || self.move_plugin_flag_focus(true) =>
+            {
+                self.mark_plugin_input_keyboard();
+                return true;
+            }
+            Key::Named(NamedKey::ArrowDown)
+                if self.move_plugin_choice_focus(false) || self.move_plugin_flag_focus(false) =>
+            {
+                self.mark_plugin_input_keyboard();
+                return true;
+            }
             Key::Named(NamedKey::Enter) => {
                 let focus = self.overlays.plugin_input.as_ref().map(|d| d.focus);
                 let is_row_button = match focus {
@@ -56,6 +65,7 @@ impl App {
 
         let focus = self.overlays.plugin_input.as_ref().map(|d| d.focus);
         if matches!(key, Key::Named(NamedKey::Space)) {
+            self.mark_plugin_input_keyboard();
             match focus {
                 Some(PluginInputPart::Field(index)) => {
                     self.activate_plugin_input_field(index, None);
@@ -77,6 +87,13 @@ impl App {
             return true;
         }
         false
+    }
+
+    /// 标记当前处于键盘导航状态，仅此时在非文本控件外绘制焦点环。
+    fn mark_plugin_input_keyboard(&mut self) {
+        if let Some(dialog) = self.overlays.plugin_input.as_mut() {
+            dialog.keyboard = true;
+        }
     }
 
     /// 选择插件时焦点在某一行上：移到上一个或下一个可以勾选的行，已处理时返回 `true`。

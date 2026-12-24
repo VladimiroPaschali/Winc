@@ -63,12 +63,24 @@ impl CodeSource {
     }
 }
 
-/// 返回页面标签 `page` 的 `winc/pageOpened` 参数，按 `grants` 和 `roots` 脱敏预览源文档路径。
+/// 返回页面标签 `page` 的 `winc/pageOpened` 参数，按 `grants` 和 `roots` 脱敏预览源文档路径，
+/// 并附上最近记下的内容尺寸 `width` 与 `height`。
 pub(in crate::app::plugins) fn opened_params_for(
     page: &PluginPage,
     grants: &[Permission],
     roots: (Option<&Path>, Option<&Path>),
 ) -> Json {
+    let mut fields = page_fields_for(page, grants, roots);
+    fields.extend(page.size.fields());
+    Json::object(fields)
+}
+
+/// 页面标签 `page` 的标识和标签编号，文件页面另有文件的 `path` 与 `remote`（见 [`file_fields`]）。
+fn page_fields_for(
+    page: &PluginPage,
+    grants: &[Permission],
+    roots: (Option<&Path>, Option<&Path>),
+) -> Vec<(&'static str, Json)> {
     let mut fields = vec![
         ("page", Json::String(page.page.clone())),
         ("tab", Json::Number(page.doc.0 as f64)),
@@ -92,7 +104,7 @@ pub(in crate::app::plugins) fn opened_params_for(
         let (path, remote) = file_fields(Some(file));
         fields.extend([("path", path), ("remote", remote)]);
     }
-    Json::object(fields)
+    fields
 }
 
 /// 返回页面标签 `page` 的 `winc/pageOpened` 参数：页面标识、标签编号，文件页面另有文件的
@@ -103,9 +115,10 @@ pub(in crate::app::plugins) fn opened_params(page: &PluginPage) -> Json {
 
 /// 标签作为动作目标或焦点时共用的页面字段。
 pub(super) fn page_target(page: &PluginPage) -> BTreeMap<String, Json> {
-    let Json::Object(mut fields) = opened_params(page) else {
-        return BTreeMap::new();
-    };
+    let mut fields: BTreeMap<String, Json> =
+        (page_fields_for(page, &[Permission::AllFiles], (None, None)).into_iter())
+            .map(|(key, value)| (key.to_owned(), value))
+            .collect();
     fields.insert("plugin".into(), Json::String(page.plugin.clone()));
     fields
 }
@@ -314,8 +327,8 @@ impl App {
         Json::object(fields)
     }
 
-    /// 打开插件 `plugin` 的页面 `page`，记下用户操作了插件。侧栏页面在侧栏中显示，面板页面
-    /// 在面板中显示。
+    /// 打开插件 `plugin` 的页面 `page`，记下用户操作了插件。侧栏页面在侧栏中显示，收缩栏
+    /// 在文件树下方展开，面板页面在面板中显示，停靠页面在终端停靠栏中显示。
     fn open_code_page(&mut self, plugin: &str, page: &str) {
         if self
             .contributions()
@@ -331,8 +344,14 @@ impl App {
         if self.code_page_in_sidebar(plugin, page) {
             return self.show_plugin_page_view(plugin, page);
         }
+        if self.code_page_in_section(plugin, page) {
+            return self.show_plugin_section(plugin, page);
+        }
         if self.code_page_in_panel(plugin, page) {
             return self.toggle_plugin_panel_page(plugin, page);
+        }
+        if self.code_page_in_dock(plugin, page) {
+            return self.show_plugin_dock_page(plugin, page);
         }
         if self.show_code_page(plugin, page, None).is_some() {
             self.code_interacted(plugin);
@@ -398,6 +417,7 @@ impl App {
 
     /// 把标签 `doc` 中页面的 `winc/pageOpened` 发给插件进程，进程没有运行时不做什么。
     pub(in crate::app) fn code_page_reopened(&mut self, doc: DocumentId) {
+        self.note_page_size(doc);
         let Some(page) = (self.plugins.as_ref()).and_then(|p| p.pages.get(doc)) else {
             return;
         };

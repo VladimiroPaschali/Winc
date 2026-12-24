@@ -248,9 +248,6 @@ pub(crate) struct PdfPreview {
     generation: u64,
     /// 向渲染线程发请求；丢弃时线程结束，文档随之关闭。
     requests: Option<mpsc::Sender<Request>>,
-    /// 后台渲染线程的句柄：切标签时非阻塞回收已结束的线程，退出时逐个等待其退出并释放系统的
-    /// PDF 文档对象（避免 Windows 在 `ExitProcess` 卸载图形驱动 DLL 期间并发析构 `PdfDocument`）。
-    workers: Vec<std::thread::JoinHandle<()>>,
     /// 当前需要的（页号，位图宽度）及其次序（从 0 起，越小越先渲染）：渲染线程每次取次序最小的
     /// 请求，不在其中的请求跳过（见 [`take_next`]）。每帧绘制时更新。
     wanted: Arc<Mutex<HashMap<(usize, u32), usize>>>,
@@ -325,7 +322,6 @@ impl Default for PdfPreview {
             places: HashMap::new(),
             generation: 0,
             requests: None,
-            workers: Vec::new(),
             wanted: Arc::default(),
             requested: HashSet::new(),
             sender,
@@ -365,10 +361,12 @@ impl Default for PdfPreview {
 
 impl Drop for PdfPreview {
     fn drop(&mut self) {
-        self.requests = None;
-        for worker in self.workers.drain(..) {
-            let _ = worker.join();
-        }
+        // 不等渲染线程：它可能正在读远端的大文件，而窗格在界面线程上关闭。请求通道随之关闭，
+        // 清空需要的页后，线程读完或画完手上的一页即结束。
+        self.wanted
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
     }
 }
 
@@ -421,7 +419,6 @@ impl PdfPreview {
         self.restore = None;
         self.doc = None;
         self.requests = None;
-        self.workers.retain(|worker| !worker.is_finished());
         self.generation += 1;
         self.requested.clear();
         if let Ok(mut wanted) = self.wanted.lock() {
@@ -672,15 +669,9 @@ impl App {
                     notify();
                 }
             });
-        match spawned {
-            Ok(worker) => {
-                pdf.workers.retain(|w| !w.is_finished());
-                pdf.workers.push(worker);
-            }
-            Err(_) => {
-                pdf.requests = None;
-                pdf.pages = Some(Err(winc_i18n::t!("preview-pdf-render-failed").to_owned()));
-            }
+        if spawned.is_err() {
+            pdf.requests = None;
+            pdf.pages = Some(Err(winc_i18n::t!("preview-pdf-render-failed").to_owned()));
         }
     }
 

@@ -4,6 +4,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use ropey::RopeSlice;
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::text::{CellLayout, Lines, leading_whitespace};
@@ -179,6 +180,40 @@ pub fn word_class(c: char) -> WordClass {
     }
 }
 
+/// 字符 `c` 是否附着在前一个字符上，与其组成同一个字素：组合声调、元音附标、零宽连接符等。
+///
+/// 字母和数字不算，按各自的类别处理。附着的字符按词移动时属于其前一个字符的类别。
+pub fn is_attached(c: char) -> bool {
+    if c.is_ascii() || c.is_alphanumeric() {
+        return false;
+    }
+    let mut pair = [b'a'; 5];
+    let len = c.encode_utf8(&mut pair[1..]).len();
+    std::str::from_utf8(&pair[..=len]).is_ok_and(|pair| pair.graphemes(true).nth(1).is_none())
+}
+
+/// 返回 `slice` 中第 `col` 列之前的字符所属的类别，附着的字符取其前一个字符的类别。
+fn class_before(slice: RopeSlice<'_>, col: usize) -> WordClass {
+    let base = slice.chars_at(col).reversed().find(|&c| !is_attached(c));
+    base.map_or(WordClass::Punct, word_class)
+}
+
+/// 返回 `slice` 中第 `col` 列之前连续的 `class` 类字符的起始列，附着的字符随其前一个字符计入。
+fn class_start(slice: RopeSlice<'_>, col: usize, class: WordClass) -> usize {
+    let (mut start, mut at) = (col, col);
+    for c in slice.chars_at(col).reversed() {
+        at -= 1;
+        if is_attached(c) {
+            continue;
+        }
+        if word_class(c) != class {
+            return start;
+        }
+        start = at;
+    }
+    at
+}
+
 /// 返回 `pos` 向左移动一个词后的位置：先跳过空白，再跳过同一类字符，停在词首。
 ///
 /// 类别见 [`WordClass`]。跳过空白后紧邻的是单个标点、且标点左侧紧邻词时，连同该词一起跳过，
@@ -203,20 +238,17 @@ pub fn prev_word(text: &impl Lines, pos: usize) -> usize {
     }
 
     if let Some(&c) = chars.peek() {
-        let mut class = word_class(c);
+        let mut class = class_before(slice, i);
 
-        if class == WordClass::Punct && i >= 2 {
-            let beyond = word_class(slice.char(i - 2));
+        if class == WordClass::Punct && i >= 2 && !is_attached(c) {
+            let beyond = class_before(slice, i - 1);
             if beyond.is_word() {
-                chars.next();
                 i -= 1;
                 class = beyond;
             }
         }
 
-        while chars.next_if(|&c| word_class(c) == class).is_some() {
-            i -= 1;
-        }
+        i = class_start(slice, i, class);
     }
 
     text.line_start(line) + i
@@ -258,7 +290,10 @@ pub fn next_word(text: &impl Lines, pos: usize) -> usize {
             }
         }
 
-        while chars.next_if(|&c| word_class(c) == class).is_some() {
+        while chars
+            .next_if(|&c| word_class(c) == class || is_attached(c))
+            .is_some()
+        {
             i += 1;
         }
     }
@@ -281,24 +316,20 @@ pub fn word_at(text: &impl Lines, pos: usize) -> (usize, usize) {
         return (base, base);
     }
 
-    let at_word_end = col > 0 && word_class(slice.char(col - 1)).is_word();
+    let at_word_end = col > 0 && class_before(slice, col).is_word();
     let at = if col == len || (at_word_end && !word_class(slice.char(col)).is_word()) {
         col - 1
     } else {
         col
     };
-    let class = word_class(slice.char(at));
-    let before = slice
-        .chars_at(at)
-        .reversed()
-        .take_while(|&c| word_class(c) == class)
-        .count();
+    let class = class_before(slice, at + 1);
+    let start = class_start(slice, at + 1, class);
     let after = slice
         .chars_at(at)
-        .take_while(|&c| word_class(c) == class)
+        .take_while(|&c| word_class(c) == class || is_attached(c))
         .count();
 
-    (base + at - before, base + at + after)
+    (base + start, base + at + after)
 }
 
 /// 返回上下移动 `delta` 行后的（位置，目标显示列）。

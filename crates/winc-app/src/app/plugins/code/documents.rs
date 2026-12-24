@@ -4,6 +4,7 @@ use winc_editor::shell::PLUGIN_TEXT_LIMIT;
 use winc_editor::{Document, DocumentId};
 use winc_lsp::{Change, DocumentChanges};
 
+use super::annotations::forget_notes;
 use super::colors::forget_colors;
 use super::decorations::Refresh;
 use super::editor::{describe, text_document};
@@ -136,6 +137,7 @@ struct Pending {
     index: Option<usize>,
     saved: Option<Arc<str>>,
     sync: Option<Box<SavedText>>,
+    denied: bool,
 }
 
 /// 保留保存时的共享文本，关闭或继续编辑都不改变本次投递。
@@ -158,6 +160,7 @@ impl Pending {
             saved: None,
             sync: None,
             check: None,
+            denied: false,
         }
     }
 
@@ -305,6 +308,13 @@ enum Delivery {
     Full,
 }
 
+/// 立即同步文档时的结果。
+pub(super) enum Flush {
+    Ready,
+    Pending,
+    Denied,
+}
+
 impl App {
     /// 多处预览共享进程中的同一条文档事件流。
     pub(in crate::app::plugins) fn follow_preview(
@@ -342,6 +352,7 @@ impl App {
         let Some(plugins) = &mut self.plugins else {
             return;
         };
+        plugins.watch_keys();
         let code = &mut plugins.code;
         let subscriptions = &mut code.documents;
         subscriptions.plugins.clear();
@@ -394,6 +405,7 @@ impl App {
             {
                 forget_colors(&mut code.colors, id, plugin);
                 forget_line_marks(&mut code.line_marks, id, plugin);
+                forget_notes(&mut code.notes, id, plugin);
                 code.charge(id);
             }
         }
@@ -609,37 +621,43 @@ impl App {
         Some(now)
     }
 
-    /// 立即把文档 `id` 尚未送达的修改交给插件 `plugin`。插件此后持有文档的版本 `revision`
-    /// 时返回真。已有排队的投递时不插队，返回假。
+    /// 立即把文档 `id` 尚未送达的修改交给插件 `plugin`，并保留进行中的 `check`。
+    /// 已有排队的投递时返回 [`Flush::Pending`]；权限拒绝时返回 [`Flush::Denied`]。
     pub(super) fn code_flush_document(
         &mut self,
         plugin: &str,
         id: DocumentId,
         revision: u64,
-    ) -> bool {
+        check: &mut Option<Box<scope::Check>>,
+    ) -> Flush {
         let queued = (self.plugins.as_ref())
             .and_then(|p| p.code.running.get(plugin))
             .is_none_or(|process| !process.deliveries.is_empty());
         let Some(index) = self.editor.plugin_document_index(id).filter(|_| !queued) else {
-            return false;
+            return Flush::Pending;
         };
         let mut item = Pending::new(id, Some(index));
-        if !matches!(
-            self.deliver_document(plugin, &mut item, BYTES, Instant::now()),
-            Delivery::Accepted(_)
-        ) {
-            return false;
+        item.check = check.take();
+        match self.deliver_document(plugin, &mut item, BYTES, Instant::now()) {
+            Delivery::Checking => {
+                *check = item.check;
+                return Flush::Pending;
+            }
+            Delivery::Accepted(_) if item.denied => return Flush::Denied,
+            Delivery::Accepted(_) => {}
+            Delivery::Defer | Delivery::Full => return Flush::Pending,
         }
         let Some(process) = (self.plugins.as_ref()).and_then(|p| p.code.running.get(plugin)) else {
-            return false;
+            return Flush::Pending;
         };
-        process.running()
+        let ready = process.running()
             && (self.editor.document(id)).is_some_and(|doc| {
                 doc.revision == revision && doc.plugin_attached(process.generation)
             })
             && (process.followed.get(&id))
                 .and_then(|followed| followed.sent.back())
-                .is_some_and(|&(sent, _)| sent == revision)
+                .is_some_and(|&(sent, _)| sent == revision);
+        if ready { Flush::Ready } else { Flush::Pending }
     }
 
     fn deliver_document(
@@ -783,6 +801,9 @@ impl App {
                 plugins
                     .code
                     .sync_document(plugin, doc, item, (wanted, folder), budget, now);
+            if scope_denied && matches!(delivery, Delivery::Accepted(_)) {
+                item.denied = true;
+            }
             (delivery, !scope_denied)
         };
         if let Delivery::Accepted(_) = result
@@ -895,6 +916,7 @@ impl CodeProcesses {
             process.followed.remove(&id);
             forget_colors(&mut self.colors, id, plugin);
             forget_line_marks(&mut self.line_marks, id, plugin);
+            forget_notes(&mut self.notes, id, plugin);
         }
         let Some(doc) = doc.filter(|_| wanted) else {
             return Delivery::Accepted(0);
@@ -924,6 +946,7 @@ impl CodeProcesses {
             doc.follow_plugin(link, &process.owner);
             forget_colors(&mut self.colors, id, plugin);
             forget_line_marks(&mut self.line_marks, id, plugin);
+            forget_notes(&mut self.notes, id, plugin);
             process.followed.insert(
                 id,
                 Followed {
@@ -934,6 +957,7 @@ impl CodeProcesses {
                     source: work.check.as_deref().and_then(scope::Check::identity),
                     sent: VecDeque::from([sent]),
                     marked: None,
+                    annotated: None,
                     refresh: Refresh::Current,
                 },
             );

@@ -645,7 +645,7 @@ fn draw_other_file(
         icons::folder(frame, (icon_x, (cy - 6.0).round()), false, p.folder, list);
     } else {
         let inset = (icons::FOLDER_WIDTH - icons::FILE_WIDTH) / 2.0;
-        draw_file_icon(frame, p, (icon_x + inset, cy), &name, list);
+        draw_file_icon(frame, app, (icon_x + inset, cy), &name, list);
     }
     let letter = change.letter().to_string();
     let letter_w = frame.measure(Font::ui(app.fonts.ui_small), &letter);

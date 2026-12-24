@@ -902,6 +902,18 @@ impl App {
         }
     }
 
+    /// 立即删除已关闭的文档的备份，在放开备份目录的锁之前调用：重新打开该目录时不恢复放弃了的
+    /// 修改。仍打开的文档的备份保留。
+    pub(super) fn drop_closed_backups(&mut self) {
+        self.collect_backups(true);
+        let editor = &self.editor;
+        let gone = (self.backup.written).extract_if(|id, _| editor.document(*id).is_none());
+        for (id, old) in gone {
+            self.backup.names.remove(&id);
+            let _ = backup::remove(&old.file);
+        }
+    }
+
     /// 把已写好的备份交给磁盘保管，同时放开备份目录的锁。
     ///
     /// 本进程不再记着这些备份，之后关闭标签时不会删除，以后打开该目录时由 `restore_prepared` 读回；

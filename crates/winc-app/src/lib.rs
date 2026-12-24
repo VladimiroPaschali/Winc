@@ -464,12 +464,13 @@ pub fn run() {
     app.editor.diff_collapse = app.config.diff_collapse_unchanged != Some(false);
     app.editor.diff_indent_heuristic = app.config.diff_indent_heuristic != Some(false);
     app.state = state;
+    app.load_changelists_from_state();
     app.vim_restore_history();
     if restored_folder {
         app.restore_launch_group();
     }
     app.restore_text_places();
-    app.restore_panel_width();
+    app.restore_panel_sizes();
     app.load_at_launch(opened.jumps);
     if !args.targets.is_empty() {
         app.announce_new_file();
@@ -527,8 +528,10 @@ pub fn run() {
     if let Some(e) = run_error {
         eprintln!("winc: {e}");
     }
-    // 提前释放应用状态，确保会话、备份、单实例锁和后台线程都在结束进程前完成收尾。
+    // 提前释放应用状态，确保会话、备份和单实例锁都在结束进程前完成收尾。PDF 的渲染线程可能
+    // 还在运行，它们的临时文件在这里删除。
     drop(winc);
+    winc_preview::pdf::remove_temporary_files();
     if failed {
         exit_after_cleanup(1);
     }
@@ -612,24 +615,25 @@ fn open_launch_targets(editor: &mut Editor, args: &cli::Args, wait_for_pages: bo
             }
             continue;
         }
-        let is_project = app::workspace::project::is_project(&target.path);
+        let target_path = winc_editor::wsl::resolve_symlink_here(&target.path);
+        let is_project = app::workspace::project::is_project(&target_path);
         if is_project && !args.one_off() {
-            project.get_or_insert_with(|| target.path.clone());
+            project.get_or_insert_with(|| target_path.clone());
             continue;
         }
-        if winc_backend::fs::is_dir(&target.path) || is_project {
+        if winc_backend::fs::is_dir(&target_path) || is_project {
             if args.one_off() {
-                let path = target.path.display().to_string();
+                let path = target_path.display().to_string();
                 problems.push(winc_i18n::t!("cmd-cli-wait-folder", path = path));
                 continue;
             }
             // Windows 上的 `\\wsl$` 目录留给 `App::open_folder_now` 升级为 `winc-server` 连接。
-            if winc_editor::wsl::locate_here(&target.path).is_some() {
-                project.get_or_insert_with(|| target.path.clone());
+            if winc_editor::wsl::locate_here(&target_path).is_some() {
+                project.get_or_insert_with(|| target_path.clone());
                 continue;
             }
-            if let Err(e) = editor.open_folder(&target.path) {
-                let (path, error) = (target.path.display().to_string(), e.to_string());
+            if let Err(e) = editor.open_folder(&target_path) {
+                let (path, error) = (target_path.display().to_string(), e.to_string());
                 problems.push(winc_i18n::t!(
                     "cmd-cli-open-failed",
                     path = path,
@@ -638,8 +642,8 @@ fn open_launch_targets(editor: &mut Editor, args: &cli::Args, wait_for_pages: bo
             }
             continue;
         }
-        if cli::names_folder(&target.path) && !winc_backend::fs::exists(&target.path) {
-            let path = target.path.display().to_string();
+        if cli::names_folder(&target_path) && !winc_backend::fs::exists(&target_path) {
+            let path = target_path.display().to_string();
             let error = winc_i18n::t!("cmd-cli-no-such-folder");
             problems.push(winc_i18n::t!(
                 "cmd-cli-open-failed",
@@ -648,7 +652,7 @@ fn open_launch_targets(editor: &mut Editor, args: &cli::Args, wait_for_pages: bo
             ));
             continue;
         }
-        let index = editor.open_tab_or_new(&target.path);
+        let index = editor.open_tab_or_new(&target_path);
         if wait_for_pages && target.pos.is_none() {
             page_files.push(editor.documents[index].id);
         }
@@ -657,7 +661,7 @@ fn open_launch_targets(editor: &mut Editor, args: &cli::Args, wait_for_pages: bo
         {
             files.push(path);
         }
-        if winc_editor::opens_as_large(&target.path) {
+        if winc_editor::opens_as_large(&target_path) {
             if let Some(pos) = target.pos {
                 jumps.push((editor.documents[index].id, pos));
             }

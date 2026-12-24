@@ -24,6 +24,7 @@ pub(super) mod global;
 pub(super) mod loading;
 pub(super) mod open_editors;
 pub(super) mod outline;
+mod panel_sizes;
 pub(crate) mod panes;
 pub(crate) mod picker;
 pub(super) mod places;
@@ -148,4 +149,8 @@ pub(crate) struct Panels {
     pub outline: OutlineState,
     /// 文件视图顶部「已打开的编辑器」面板的状态。
     pub open_editors: open_editors::OpenEditorsState,
+    /// 大纲下面的插件收缩栏。
+    pub(crate) sections: crate::app::plugins::section_pages::Sections,
+    /// 状态文件中的大小已经改变，等拖动结束后采用。
+    pub(in crate::app) sizes_due: bool,
 }

@@ -1,8 +1,30 @@
 //! 对文件和目录的操作：复制路径与引用、在目录中查找、改名、删除。菜单、快捷键和文件树共用。
 
+use winc_core::text::Lines;
+use winc_editor::diff_view::{DiffView, LEFT, RIGHT};
 use winc_i18n::t;
 
 use super::*;
+
+/// 返回文档 `doc` 的路径，以及选区的第一行和最后一行。文档没有路径时返回 `None`。
+fn document_reference(doc: &winc_editor::Document) -> Option<(PathBuf, (usize, usize))> {
+    let s = doc.selection;
+    Some((
+        doc.path.clone()?,
+        selected_lines(doc.text(), (s.anchor, s.head)),
+    ))
+}
+
+/// 返回选区 `(a, b)` 的第一行和最后一行，选区停在下一行行首时不算那一行。
+fn selected_lines(text: &impl Lines, (a, b): (usize, usize)) -> (usize, usize) {
+    let (start, end) = (a.min(b), a.max(b));
+    let (first, last) = (text.line_of(start), text.line_of(end));
+    if last > first && text.line_start(last) == end {
+        (first, last - 1)
+    } else {
+        (first, last)
+    }
+}
 
 impl App {
     /// Git 模块开着、`path` 在某个已知仓库里（见 [`App::repo_of`]），不一定是当前仓库。
@@ -74,21 +96,20 @@ impl App {
     /// `absolute` 为 `true`（`⌘L`）时用完整路径，否则用相对于已打开目录的路径，文件不在目录里时
     /// 仍用完整路径。
     pub(in crate::app) fn copy_reference(&mut self, absolute: bool) {
+        if (self.in_combined_current(|app| app.copy_reference(absolute))).is_some() {
+            return;
+        }
         let Some(doc) = self.editor.active() else {
             return;
         };
-        let Some(path) = doc.path.clone() else {
+        let target = match doc.diff.as_deref() {
+            Some(view) => self.diff_reference(view),
+            None => document_reference(doc),
+        };
+        let Some((path, (first, last))) = target else {
             self.flash(t!("menu-copy-reference-unsaved"));
             return;
         };
-        let text = doc.text();
-        let s = doc.selection;
-        let (start, end) = (s.anchor.min(s.head), s.anchor.max(s.head));
-        let first = text.line_of(start);
-        let mut last = text.line_of(end);
-        if last > first && text.line_start(last) == end {
-            last -= 1;
-        }
         let path = (!absolute)
             .then(|| self.relative_path(&path))
             .flatten()
@@ -100,6 +121,27 @@ impl App {
         };
         self.flash(t!("menu-copied-reference", reference = reference.as_str()));
         self.set_clipboard(reference, false);
+    }
+
+    /// 返回差异 `view` 中的选区对应的文件，以及第一行和最后一行。
+    ///
+    /// 左侧是 Git 中的旧版本时，行号换算为右侧对应的行，与引用的文件一致。尚未放置光标时取右侧
+    /// 第一行。
+    fn diff_reference(&self, view: &DiffView) -> Option<(PathBuf, (usize, usize))> {
+        if let Some(source) = self.diff_editing_doc(view) {
+            return document_reference(source);
+        }
+        let (side, range) = (view.read_selection).map_or((RIGHT, (0, 0)), |s| (s.side, s.range));
+        let lines = selected_lines(&view.side(side).text, range);
+        if let Some(path) = view.editable_path(side) {
+            return Some((path.to_path_buf(), lines));
+        }
+        let path = view.file_path()?.to_path_buf();
+        Some(if side == LEFT {
+            (path, (view.new_line_of(lines.0), view.new_line_of(lines.1)))
+        } else {
+            (path, lines)
+        })
     }
 
     /// 让全局搜索只搜索 `path` 所在的目录（`path` 是文件时取该文件所在的目录）。

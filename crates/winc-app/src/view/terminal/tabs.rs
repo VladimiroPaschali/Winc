@@ -45,7 +45,7 @@ fn draw_search_tab(
     let mut hits = Vec::new();
     let mut x = area.x;
     for tab in tabs {
-        let label = aux_label(tab);
+        let label = aux_label(app, tab);
         let w = tab_width(frame.measure(Font::ui(app.fonts.ui), label), TAB_PAD_X).min(most);
         let rect = Rect::new(x, y, w, TAB_H);
         let clip = rect.intersect(area);
@@ -81,14 +81,15 @@ fn draw_search_tab(
     )
 }
 
-/// 辅助标签上的名字。
-pub(super) fn aux_label(tab: AuxTab) -> &'static str {
+/// 辅助标签上的名字，停靠页面为清单中的页面标题。
+pub(super) fn aux_label(app: &App, tab: AuxTab) -> &str {
     match tab {
         AuxTab::Outline => winc_i18n::t!("workspace-outline-title"),
         AuxTab::Debug => winc_i18n::t!("debug-title"),
         AuxTab::Problems => winc_i18n::t!("lsp-problems-title"),
         AuxTab::Result(None) => winc_i18n::t!("workspace-search-dock-tab"),
         AuxTab::Result(Some(kind)) => kind.title(),
+        AuxTab::Page(doc) => app.dock_page_title(doc),
     }
 }
 

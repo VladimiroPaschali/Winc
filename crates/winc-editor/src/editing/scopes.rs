@@ -161,14 +161,14 @@ fn own_scope(
             last_row: None,
         }
     };
-    if starts_block(text, language, line, tab_width, quoted) {
+    if starts_code_block(text, language, line, tab_width, quoted) {
         return Some(header(line));
     }
     let next = line + 1;
     let brace_below = next < text.line_count()
         && head(text, next).slice().to_string().trim() == "{"
         && header_start(text, next, tab_width) == line
-        && starts_block(text, language, next, tab_width, quoted);
+        && starts_code_block(text, language, next, tab_width, quoted);
     brace_below.then(|| header(next))
 }
 
@@ -355,16 +355,31 @@ fn ancestry(
     }
 }
 
-/// 是否为注释或预处理指令；这类行不是块的开头。
+/// 是否为该语言的行注释。
+fn is_line_comment(trimmed: &str, language: &Language) -> bool {
+    language
+        .line_comments
+        .iter()
+        .any(|c| trimmed.starts_with(c))
+}
+
+/// 是否以该语言的块注释起始符开头。
+fn starts_block_comment(trimmed: &str, language: &Language) -> bool {
+    language
+        .block_comments
+        .iter()
+        .any(|(open, _)| trimmed.starts_with(open))
+}
+
+/// 是否为注释或预处理指令；这类行不是代码块的开头。
 ///
 /// 语言的行注释符，以及以 `#`、`*` 或块注释起始符开头的行都按注释处理。Python 的 `#` 注释、
 /// C 的 `#ifdef` 常顶格写在缩进的代码中间。
 fn is_comment(trimmed: &str, language: &Language) -> bool {
-    let line_comment = language
-        .line_comments
-        .iter()
-        .any(|c| trimmed.starts_with(c));
-    line_comment || trimmed.starts_with(['#', '*']) || trimmed.starts_with("/*")
+    is_line_comment(trimmed, language)
+        || starts_block_comment(trimmed, language)
+        || trimmed.starts_with(['#', '*'])
+        || trimmed.starts_with("/*")
 }
 
 /// 是否为紧接在块开头之后的续行：单独的 `{`，或以 `)`、`]` 开头（参数列表的收尾）。
@@ -450,7 +465,7 @@ fn scope_end(
         // 仅收尾的 `);` 不算，块到该行的上一行为止。
         let header = own == indent
             && continues_header(slice.to_string().trim())
-            && starts_block(text, language, line, tab_width, quoted);
+            && starts_code_block(text, language, line, tab_width, quoted);
         if own <= indent && !header {
             return Some(last);
         }
@@ -643,8 +658,16 @@ pub fn fold_ranges(
         return heading_ranges(text);
     }
 
+    struct Comment {
+        start: usize,
+        end: usize,
+        level: usize,
+    }
+
     let mut open: Vec<Open> = Vec::new();
     let mut found = Vec::new();
+    let mut line_comment: Option<(Comment, usize)> = None;
+    let mut block_comment: Option<Comment> = None;
     let close = |o: Open, level: usize, found: &mut Vec<FoldRange>| {
         if let Some(end) = o.end {
             found.push(FoldRange {
@@ -654,20 +677,79 @@ pub fn fold_ranges(
             });
         }
     };
+    let flush_comment = |comment: Option<Comment>, found: &mut Vec<FoldRange>| {
+        if let Some(c) = comment
+            && c.end > c.start
+        {
+            found.push(FoldRange {
+                start: c.start,
+                end: c.end,
+                level: c.level,
+            });
+        }
+    };
+    let comment_level =
+        |open: &[Open], indent: usize| open.iter().filter(|o| o.indent < indent).count() + 1;
+    let extend_open = |open: &mut [Open], indent: usize, line: usize| {
+        for o in open
+            .iter_mut()
+            .filter(|o| o.indent < indent && o.end.is_some())
+        {
+            o.end = Some(line);
+        }
+    };
     for line in 0..text.line_count() {
         let content = head(text, line);
         let slice = content.slice();
+        let is_quoted = quoted(line);
+        if let Some(comment) = &mut block_comment {
+            if is_quoted {
+                comment.end = line;
+                if !text::is_blank(slice) {
+                    extend_open(&mut open, text::indent_cells(slice, tab_width), line);
+                }
+                continue;
+            }
+            flush_comment(block_comment.take(), &mut found);
+        }
         if text::is_blank(slice) {
+            flush_comment(line_comment.take().map(|(c, _)| c), &mut found);
             continue;
         }
         let indent = text::indent_cells(slice, tab_width);
-        if is_comment(line_head(slice).as_str(), language) || quoted(line) {
-            for o in open
-                .iter_mut()
-                .filter(|o| o.indent < indent && o.end.is_some())
-            {
-                o.end = Some(line);
+        let head_buf = line_head(slice);
+        let head_str = head_buf.as_str();
+        if !is_quoted && starts_block_comment(head_str, language) {
+            flush_comment(line_comment.take().map(|(c, _)| c), &mut found);
+            extend_open(&mut open, indent, line);
+            block_comment = Some(Comment {
+                start: line,
+                end: line,
+                level: comment_level(&open, indent),
+            });
+            continue;
+        }
+        if !is_quoted && is_line_comment(head_str, language) {
+            extend_open(&mut open, indent, line);
+            match &mut line_comment {
+                Some((comment, c_indent)) if *c_indent == indent => comment.end = line,
+                _ => {
+                    flush_comment(line_comment.take().map(|(c, _)| c), &mut found);
+                    line_comment = Some((
+                        Comment {
+                            start: line,
+                            end: line,
+                            level: comment_level(&open, indent),
+                        },
+                        indent,
+                    ));
+                }
             }
+            continue;
+        }
+        flush_comment(line_comment.take().map(|(c, _)| c), &mut found);
+        if is_comment(head_str, language) || is_quoted {
+            extend_open(&mut open, indent, line);
             continue;
         }
         while open.last().is_some_and(|o| o.indent >= indent) {
@@ -684,6 +766,8 @@ pub fn fold_ranges(
             end: None,
         });
     }
+    flush_comment(block_comment.take(), &mut found);
+    flush_comment(line_comment.take().map(|(c, _)| c), &mut found);
     while let Some(o) = open.pop() {
         let level = open.len() + 1;
         close(o, level, &mut found);
@@ -764,10 +848,25 @@ fn add_component_blocks(text: &impl Lines, found: &mut Vec<FoldRange>) {
     }
 }
 
-/// 是否为块的开头：`line` 之下第一个有内容的行缩进更深。
+/// 是否为可折叠块的开头（代码块或注释块）。
 ///
-/// 只向下查看 `SCAN_DOWN`（64）行，用于绘制行号栏中的折叠箭头，无需找到块的末尾。
+/// 只向下查看有限行，用于绘制行号栏中的折叠箭头，无需找到块的末尾。
 pub fn starts_block(
+    text: &impl Lines,
+    language: &Language,
+    line: usize,
+    tab_width: usize,
+    quoted: &mut dyn FnMut(usize) -> bool,
+) -> bool {
+    if language.id == "markdown" {
+        return heading_starts_section(text, line, &mut Fences::default());
+    }
+    starts_code_block(text, language, line, tab_width, quoted)
+        || starts_comment_block(text, language, line, tab_width, quoted)
+}
+
+/// 是否为代码块的开头：`line` 之下第一个有内容的行缩进更深，或为单文件组件顶层标签。
+fn starts_code_block(
     text: &impl Lines,
     language: &Language,
     line: usize,
@@ -803,6 +902,46 @@ pub fn starts_block(
         return text::indent_cells(slice, tab_width) > indent;
     }
     false
+}
+
+/// 是否为可折叠注释块的开头：跨行块注释的第一行，或同缩进连续两行及以上行注释的第一行。
+fn starts_comment_block(
+    text: &impl Lines,
+    language: &Language,
+    line: usize,
+    tab_width: usize,
+    quoted: &mut dyn FnMut(usize) -> bool,
+) -> bool {
+    if quoted(line) {
+        return false;
+    }
+    let content = head(text, line);
+    let slice = content.slice();
+    if text::is_blank(slice) {
+        return false;
+    }
+    let head_buf = line_head(slice);
+    let head_str = head_buf.as_str();
+    let count = text.line_count();
+    if starts_block_comment(head_str, language) {
+        return line + 1 < count && quoted(line + 1);
+    }
+    if !is_line_comment(head_str, language) || line + 1 >= count {
+        return false;
+    }
+    let indent = text::indent_cells(slice, tab_width);
+    let same_line_comment = |at: usize, quoted: &mut dyn FnMut(usize) -> bool| {
+        if quoted(at) {
+            return false;
+        }
+        let content = head(text, at);
+        let slice = content.slice();
+        !text::is_blank(slice)
+            && text::indent_cells(slice, tab_width) == indent
+            && is_line_comment(line_head(slice).as_str(), language)
+    };
+    let prev_same = line > 0 && same_line_comment(line - 1, quoted);
+    !prev_same && same_line_comment(line + 1, quoted)
 }
 
 /// 返回 `lines`（升序）中是块的开头的行，结果与逐行调用 [`starts_block`] 相同。

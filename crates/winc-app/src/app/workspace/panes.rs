@@ -591,14 +591,19 @@ impl App {
             .collect()
     }
 
-    /// `(x, y)` 是否被浮在窗格上面的提示框、菜单、对话框、设置或 `⌘P` 面板遮住：遮住时点击、
-    /// 滚动和悬停都交给它们。
+    /// `(x, y)` 是否被浮在窗格上面的提示框、菜单、对话框、设置、`⌘P` 面板、取色器或引用弹窗
+    /// 遮住：遮住时点击、滚动和悬停都交给它们。
     pub(in crate::app) fn overlay_covers(&self, x: f32, y: f32) -> bool {
         self.overlays.alert.is_some()
             || self.popup().is_some()
             || self.overlays.has_dialog()
             || self.settings.open
             || (self.overlays.picker.open && self.layout.picker.contains(x, y))
+            || (self.overlays.color_picker.as_ref()).is_some_and(|picker| {
+                let window = self.layout.window;
+                picker.parts(window.w, window.h).panel.contains(x, y)
+            })
+            || (self.git.log.refs_popover.as_ref()).is_some_and(|p| p.rect.contains(x, y))
     }
 
     /// `(x, y)` 所在的前台以外的窗格；被浮层遮住时为 `None`。

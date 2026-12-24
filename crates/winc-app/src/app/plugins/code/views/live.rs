@@ -130,6 +130,7 @@ impl Failure {
                         message,
                         code: None,
                         tags: Default::default(),
+                        data: None,
                     },
                 })
             })

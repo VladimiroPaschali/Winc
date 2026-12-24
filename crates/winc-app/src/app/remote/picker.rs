@@ -1204,6 +1204,9 @@ impl App {
         }
         list.containers
             .insert(key.clone(), ContainerListing::Loading);
+        if let Some(host) = &key {
+            winc_backend::remote::set_identity(host, self.state.remote_key(host.as_str()));
+        }
         let results = Arc::clone(&self.remote.listed.containers);
         self.spawn_blocking_then(UserEvent::RemoteListed, move || {
             let options = match &key {

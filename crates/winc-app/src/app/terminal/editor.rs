@@ -163,15 +163,16 @@ impl App {
     /// `python` 为真时按 Python 交互式解释器的规则输入（见 [`statement::python_bytes`]）。
     ///
     /// 多行的在 shell 开着括号粘贴时整段粘进去再回车，不会一行一行地执行到一半。还没有终端时
-    /// 新建一个。焦点留在原处。
+    /// 新建一个，正在看的是已退出的运行标签时改用空闲的 shell 或新建一个。焦点留在原处。
     pub(in crate::app) fn run_in_terminal(&mut self, text: &str, python: bool) {
         self.send_code_to_terminal(text, python, false);
     }
 
     /// 把 Shell 命令 `text` 发到空闲的 shell 终端执行（如 Markdown 预览中代码块的运行按钮）。
     ///
-    /// 当前活动终端正在运行前台程序（如 Agent、TUI、任务终端）时，不向其输入，而是优先切换到
-    /// 同组中的空闲 shell 标签；没有空闲标签时新建一个终端标签来执行。
+    /// 当前活动终端正在运行前台程序（如 Agent、TUI、任务终端），或者没有显示且位于其他主机时，
+    /// 不向其输入，而是优先切换到同组中位于打开的目录所在主机的空闲 shell 标签，没有时新建一个
+    /// 终端标签来执行。
     pub(in crate::app) fn run_shell_in_terminal(&mut self, text: &str) {
         self.send_code_to_terminal(text, false, true);
     }
@@ -204,14 +205,20 @@ impl App {
         };
 
         let focus = self.focus;
-        let busy_active = need_idle_shell
-            && !self.terminal.crashed
-            && self
-                .terminal
-                .tab()
-                .is_some_and(|tab| tab.ended.is_none() && !tab_is_idle_shell(tab));
-        if busy_active {
-            if let Some(idle) = self.terminal.tabs.iter().position(tab_is_idle_shell) {
+        // 命令属于打开的目录，不切换到其他主机上的终端。
+        let host = self.open_folder_host();
+        let shown = self.terminal.group_shown(self.terminal.group_at);
+        let crashed = self.terminal.crashed;
+        let unusable = self.terminal.tab().is_some_and(|tab| {
+            // 已退出的运行标签重新启动的是它的程序，不是 shell。
+            let finished = !crashed && tab.ended.is_some() && tab.run.is_some();
+            let busy = !crashed && tab.ended.is_none() && !tab_is_idle_shell(tab);
+            finished || need_idle_shell && (busy || !shown && tab.remote_target != host)
+        });
+        if unusable {
+            let idle = (self.terminal.tabs.iter())
+                .position(|tab| tab.remote_target == host && tab_is_idle_shell(tab));
+            if let Some(idle) = idle {
                 self.activate_terminal_tab(idle);
             } else {
                 let (bytes, _) = encode(Modes::default());

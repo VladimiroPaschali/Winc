@@ -43,6 +43,9 @@ impl Document {
     /// 返回整个文件可折叠的块，按（版本号、词法版本、Tab 宽度）缓存，连续执行多次折叠命令时不必重算；
     /// 返回的是缓存的共享引用，不复制整张列表。
     pub fn fold_ranges(&mut self, tab_width: usize) -> Rc<[FoldRange]> {
+        if let Some(ranges) = self.lsp_fold_ranges() {
+            return ranges;
+        }
         let key = (self.revision, self.highlighter.syntax_revision(), tab_width);
         if let Some((cached, ranges)) = &self.fold_cache
             && *cached == key
@@ -71,6 +74,9 @@ impl Document {
     pub fn starts_block(&mut self, line: usize, tab_width: usize) -> bool {
         if !self.can_fold() || line >= self.text.line_count() {
             return false;
+        }
+        if let Some(ranges) = self.lsp_fold_ranges() {
+            return ranges.binary_search_by_key(&line, |r| r.start).is_ok();
         }
         let (text, highlighter) = (&self.text, &mut self.highlighter);
         if let Some(rule) = &mut self.import_rule
@@ -102,10 +108,14 @@ impl Document {
                 .collect();
         }
         let count = self.text.line_count();
+        let lines = lines.into_iter().take_while(|&line| line < count);
+        if let Some(ranges) = self.lsp_fold_ranges() {
+            let starts = |line: &usize| ranges.binary_search_by_key(line, |r| r.start).is_ok();
+            return lines.filter(starts).collect();
+        }
         let language = self.highlighter.language();
         let (text, highlighter) = (&self.text, &mut self.highlighter);
         let mut quoted = |line| crate::document::starts_quoted(highlighter, text, line);
-        let lines = lines.into_iter().take_while(|&line| line < count);
         scopes::block_starts(text, language, lines, tab_width, &mut quoted)
     }
 
@@ -179,16 +189,20 @@ impl Document {
     }
 
     /// 折叠 `saved` 中仍与文档里可折叠的块一致的块；文件改动后对不上的不折叠。
+    ///
+    /// 语言服务器给出的块与按缩进划分的块可能相差末尾的一行，此时折叠按缩进划分的块。
     pub fn restore_folds(&mut self, saved: &[(usize, usize)], tab_width: usize) {
         if !self.can_fold() {
             return;
         }
         let ranges = self.fold_ranges(tab_width);
-        let same = |&&(start, end): &&(usize, usize)| {
-            (ranges.iter()).any(|range| (range.start, range.end) == (start, end))
+        let found = |&(start, end): &(usize, usize)| {
+            (ranges.iter())
+                .filter(|range| range.start == start && range.end.abs_diff(end) <= 1)
+                .min_by_key(|range| range.end.abs_diff(end))
         };
-        let folds: Vec<Fold> = (saved.iter().filter(same))
-            .map(|&(start, end)| Fold::new(&self.text, start, end))
+        let folds: Vec<Fold> = (saved.iter().filter_map(found))
+            .map(|range| Fold::new(&self.text, range.start, range.end))
             .collect();
         self.folds.insert(folds);
         self.keep_selection_visible();
@@ -205,7 +219,7 @@ impl Document {
         self.folds.remove(|f| f.start < line && line <= f.end)
     }
 
-    /// 折叠的块里含有光标或选区的一端时，把这一端移到块开头那一行的行尾。
+    /// 折叠的块里含有光标或选区的一端时，把这一端移到块开头那一行的行尾，对每个选区都如此。
     fn keep_selection_visible(&mut self) {
         let visible = |pos: usize| {
             let line = self.text.line_of(pos);
@@ -214,8 +228,16 @@ impl Document {
                 _ => pos,
             }
         };
-        self.selection =
-            Selection::new(visible(self.selection.anchor), visible(self.selection.head));
+        let moved = |s: &Selection| Selection::new(visible(s.anchor), visible(s.head));
+        if !self.has_cursors() {
+            self.selection = moved(&self.selection);
+            return;
+        }
+        let (all, primary) = self.selections();
+        let shown: Vec<Selection> = all.iter().map(moved).collect();
+        if shown != all {
+            self.set_selections(shown, primary);
+        }
     }
 
     /// 光标移进折叠的行时修正位置：向后移动则跳到块之后一行的开头，向前移动则停在开头那一行的行尾。
@@ -283,10 +305,10 @@ impl Document {
 
     /// 只显示 `shown` 列出的行（「只显示匹配的行」），`None` 表示都显示；返回是否应用了筛选。
     ///
-    /// `searched` 是已搜索到的行号（从 0 起），其后尚未搜索的行仍然显示。不能折叠的文档（大文件等）
-    /// 不能筛选，返回 `false`。
+    /// `searched` 是已搜索到的行号（从 0 起），其后尚未搜索的行仍然显示。按匹配行直接构造
+    /// 隐藏区间（`O(|shown|)`），大文件同样可用；非文本文档（图片等）不能筛选，返回 `false`。
     pub fn filter_lines(&mut self, shown: Option<&[usize]>, searched: usize) -> bool {
-        if !self.can_fold() {
+        if !self.shows_text() {
             return false;
         }
         let line_count = self.text.line_count();

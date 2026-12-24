@@ -203,7 +203,7 @@ fn path_of(buffer: &[u16]) -> PathBuf {
 /// 在快捷方式 `link` 指向 `exe` 时同步它的 `System.AppUserModel.ID` 并保存；若图标仍指向旧版
 /// `file`，一并改回 `exe`（序号 0）。
 ///
-/// 确保 `System.AppUserModel.ID` 与进程显式声明的 [`super::APP_USER_MODEL_ID`] 一致，使任务栏在
+/// 确保 `System.AppUserModel.ID` 与进程显式声明的 [`super::app_user_model_id`] 一致，使任务栏在
 /// Scoop 联接目录或文件关联启动时正确归并图标。读不出的快捷方式不处理。
 ///
 /// # Safety
@@ -249,14 +249,12 @@ unsafe fn retarget(link: &Path, exe: &Path, file: &Path) -> Outcome {
         }
 
         // 按文本比较：已有的值可能是 `VT_LPWSTR`，与写入用的 `VT_BSTR` 类型不同。
+        let aumid = super::app_user_model_id();
         if let Ok(store) = shell.cast::<IPropertyStore>()
             && (store.GetValue(&APP_USER_MODEL_ID).ok())
-                .is_none_or(|value| value.to_string() != super::APP_USER_MODEL_ID)
+                .is_none_or(|value| value.to_string() != *aumid)
             && store
-                .SetValue(
-                    &APP_USER_MODEL_ID,
-                    &PROPVARIANT::from(super::APP_USER_MODEL_ID),
-                )
+                .SetValue(&APP_USER_MODEL_ID, &PROPVARIANT::from(aumid.as_ref()))
                 .is_ok()
             && store.Commit().is_ok()
         {

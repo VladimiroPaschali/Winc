@@ -130,6 +130,7 @@ impl CommitState {
 
     /// 从持久化数据恢复仓库 `root` 的勾选记录到当前 `picks`。
     pub(in crate::app::git) fn restore_picks_for(&mut self, root: &Path) {
+        self.restore_other_checks();
         if let Some(data) = self.changelists.get(root) {
             self.picks
                 .load_persisted(root, &data.unchecked, &data.checked_untracked);
@@ -138,11 +139,18 @@ impl CommitState {
         }
     }
 
-    /// 将仓库 `root` 中文件 `entry` 的勾选状态写入内存中的 `changelists` 映射。
-    pub(in crate::app::git) fn record_pick(&mut self, root: &Path, entry: &Entry, checked: bool) {
-        let rel = relative_path(root, &entry.path);
+    /// 将仓库 `root` 中 `entries` 各文件的勾选状态写入内存中的 `changelists` 映射。
+    pub(in crate::app::git) fn record_picks(
+        &mut self,
+        root: &Path,
+        entries: &[Entry],
+        checked: bool,
+    ) {
+        let files: Vec<(PathBuf, bool)> = (entries.iter())
+            .map(|e| (relative_path(root, &e.path), e.untracked()))
+            .collect();
         let data = self.changelists.entry(root.to_path_buf()).or_default();
-        data.set_checked(&rel, entry.untracked(), checked);
+        data.set_checked_all(&files, checked);
         if data.is_empty() {
             self.changelists.remove(root);
         }
@@ -217,17 +225,22 @@ impl CommitState {
 }
 
 impl App {
-    /// 启动时从 `self.state.changelists` 载入各仓库的自定义变更列表。
-    pub(in crate::app) fn load_changelists_from_state(&mut self) {
+    /// 新窗口读出状态之后，从 `self.state.changelists` 载入各仓库的自定义变更列表。
+    pub(crate) fn load_changelists_from_state(&mut self) {
+        self.sync_changelists();
+        if let Some(root) = self.git.root.clone() {
+            self.git.commit.restore_picks_for(&root);
+        }
+    }
+
+    /// 各仓库的变更列表换成 `self.state.changelists` 中的（其他窗口可能改过），当前的勾选不变。
+    pub(in crate::app) fn sync_changelists(&mut self) {
         self.git.commit.changelists = self
             .state
             .changelists
             .iter()
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
-        if let Some(root) = self.git.root.clone() {
-            self.git.commit.restore_picks_for(&root);
-        }
         self.git.commit.layout += 1;
     }
 
@@ -402,26 +415,14 @@ impl App {
         paths: Vec<PathBuf>,
         target: Option<u32>,
     ) {
-        let conflicted = |path: &Path| -> bool {
-            if self.git.root.as_deref() == Some(root.as_path()) {
-                self.git
-                    .status
-                    .as_ref()
-                    .and_then(|s| s.entries.iter().find(|e| e.path == path))
-                    .is_some_and(Entry::conflicted)
-            } else {
-                self.git
-                    .summaries
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .get(&root)
-                    .and_then(|s| s.entries.iter().find(|e| e.path == path))
-                    .is_some_and(Entry::conflicted)
-            }
+        let conflicted = |status: &Status| -> HashSet<PathBuf> {
+            let entries = status.entries.iter().filter(|e| e.conflicted());
+            entries.map(|e| e.path.clone()).collect()
         };
+        let conflicted = self.status_in(&root, conflicted).unwrap_or_default();
         let rels: Vec<PathBuf> = paths
             .iter()
-            .filter(|p| !conflicted(p))
+            .filter(|p| !conflicted.contains(*p))
             .map(|p| relative_path(&root, p))
             .collect();
         if rels.is_empty() {
@@ -673,7 +674,7 @@ mod tests {
             .unwrap()
             .move_files(&[PathBuf::from("src/local_config.rs")], Some(local_id));
         commit.set_checked(&cfg, false);
-        commit.record_pick(&root, &cfg, false);
+        commit.record_picks(&root, std::slice::from_ref(&cfg), false);
 
         // 冲突文件始终留在 Conflicts；各组勾选状态互不影响。
         assert!(commit.group_holds(Some(&root), CommitGroup::Conflicts, &conflict));

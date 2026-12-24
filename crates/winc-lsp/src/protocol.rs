@@ -24,6 +24,8 @@ pub struct Diagnostic {
     pub code: Option<DiagnosticCode>,
     /// 服务器附加的标记。
     pub tags: DiagnosticTags,
+    /// 服务器附带的数据，保留 JSON 原文，查询代码操作时原样回传。
+    pub data: Option<Arc<str>>,
 }
 
 /// 诊断编号，对应协议的 `integer | string`；回传 `codeAction` 时原样编码。
@@ -500,6 +502,9 @@ fn diagnostic(value: Value<'_>) -> Option<Diagnostic> {
                 .or_else(|| code.number::<i32>().map(DiagnosticCode::Number))
         }),
         tags,
+        data: (value.field("data"))
+            .filter(|data| !data.is_null())
+            .map(|data| data.0.into()),
     })
 }
 

@@ -690,20 +690,9 @@ fn pipe_name(role: &str) -> PathBuf {
     // 测试使用另一套名字，避免把目标交给本机正在运行的 winc 并使其切换到前台。
     let prefix = if cfg!(test) { "winc-test" } else { "winc" };
     let tag = (winc_config::files::portable_dir())
-        .map(|dir| format!("-{:016x}", path_tag(&dir)))
+        .map(|dir| format!("-{:016x}", crate::windows::path_tag(&dir)))
         .unwrap_or_default();
     PathBuf::from(format!(r"\\.\pipe\{prefix}-{user}{tag}-{role}"))
-}
-
-/// 返回目录 `dir` 的散列（64 位 FNV-1a），不区分大小写：Windows 上路径不区分大小写。
-///
-/// 用于命名管道名，同一目录在各次运行中得到相同的值。
-#[cfg(windows)]
-fn path_tag(dir: &Path) -> u64 {
-    let text = dir.to_string_lossy().to_lowercase();
-    text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
-        (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
-    })
 }
 
 #[cfg(windows)]

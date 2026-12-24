@@ -148,7 +148,7 @@ fn draw_rows(
         let cy = icon_center_y(app, row, app.fonts.ui);
         let name = doc.name().into_owned();
         let icon_x = list.x + TITLE + 1.5;
-        let x = draw_file_icon(frame, p, (icon_x, cy), &name, clip) + 6.0;
+        let x = draw_file_icon(frame, app, (icon_x, cy), &name, clip) + 6.0;
 
         // 右端区域：悬停显示关闭按钮，未悬停且有未保存修改时显示圆点。
         let close_rect = Rect::new(

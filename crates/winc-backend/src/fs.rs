@@ -15,8 +15,8 @@ mod save;
 mod tests;
 
 pub use bounded::{
-    FileAccess, path_inside, relative_touches_git, resolve_nested, same_path, save_bounded,
-    strip_root_relative, touches_git,
+    FileAccess, lexical_normalize, path_inside, relative_touches_git, resolve_nested, same_path,
+    save_bounded, strip_root_relative, touches_git,
 };
 pub use change::{
     Destination, copy, copy_symlink, copy_watched, create_dir, create_dir_all, create_new,

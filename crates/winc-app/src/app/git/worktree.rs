@@ -61,6 +61,16 @@ pub(crate) enum NameTarget {
     Current,
 }
 
+/// 新建好的工作树。
+pub(in crate::app) struct Created {
+    /// 工作树的目录。
+    pub(in crate::app) dir: PathBuf,
+    /// 签出的分支，游离地签出提交时为 `None`。
+    pub(in crate::app) branch: Option<String>,
+    /// 是否在新窗口打开，否则当前窗口换过去。
+    new_window: bool,
+}
+
 /// 检查完、等着确认移除的工作树。
 pub(crate) struct RemoveCheck {
     /// 工作树的目录。
@@ -373,7 +383,7 @@ impl App {
         let local = local_name(branch).to_owned();
         let exists =
             !branch.remote || (self.git.branches.iter()).any(|b| !b.remote && b.name == local);
-        let remote = branch.name.clone();
+        let remote = format!("remotes/{}", branch.name);
         let target = self.git_path_arg(&dir);
         self.add_worktree(
             t!("git-op-checkout-new-worktree", name = local.as_str()),
@@ -462,7 +472,13 @@ impl App {
                 // 工作树已经建好：仍然打开，只说明哪些文件没有复制成功。
                 Err(e) => e,
             };
-            Ok((summary, Then::Open(dir, new_window)))
+            let branch = git.current_branch(&dir, &cancel);
+            let created = Created {
+                dir,
+                branch,
+                new_window,
+            };
+            Ok((summary, Then::Created(created)))
         });
     }
 
@@ -481,6 +497,14 @@ impl App {
             Then::Refresh => {}
             Then::Open(path, true) => self.open_in_new_window(&path),
             Then::Open(path, false) => return self.switch_folder(&path),
+            Then::Created(created) => {
+                let repository = self.git.root.clone();
+                self.code_worktree_created(repository.as_deref(), &created);
+                if !created.new_window {
+                    return self.switch_folder(&created.dir);
+                }
+                self.open_in_new_window(&created.dir);
+            }
             Then::Rescan => return self.git_folder_changed(),
         }
         self.git_refresh();

@@ -194,6 +194,7 @@ impl Vim {
         let text = host.text();
         let cursor = self.caret(host);
         let line = text::line_of(text, cursor);
+        shared.by_line = Some((line, line));
         let count = times(command).max(2);
         let available = text::last_line(text) - line + 1;
         // 最后一行上不能合并：次数大于 2 时光标移到行首。次数超出时合并到最后一行。

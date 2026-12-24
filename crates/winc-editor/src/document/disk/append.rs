@@ -55,14 +55,18 @@ impl Append {
                 bom,
             } => read_rope(path, rope, disk_len, bom),
             Append::Large(mut text) => {
-                if text.grow().is_none() || text.has_overlong_lines() {
+                let (_, metadata) = text.grow()?;
+                // 路径上已换成另一个文件（日志轮转）时，追加的内容属于被改名的旧文件，要整个重读。
+                let inode = |m: &Metadata| m.unix.map(|unix| (unix.dev, unix.ino));
+                let replaced = winc_backend::fs::metadata(path)
+                    .is_ok_and(|now| inode(&now) != inode(&metadata));
+                if replaced || text.has_overlong_lines() {
                     return None;
                 }
-                let metadata = winc_backend::fs::metadata(path).ok();
                 Some(Appended::Large {
                     text,
-                    len: metadata.map_or(0, |m| m.len),
-                    mtime: metadata.and_then(|m| m.modified),
+                    len: metadata.len,
+                    mtime: metadata.modified,
                 })
             }
         }

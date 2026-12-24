@@ -63,7 +63,11 @@ fn running_opens_a_tab_and_replaces_it_after_exit() {
     let root = app.editor.root().unwrap();
     assert_eq!(cwd, root.to_str().unwrap().as_bytes());
 
-    app.terminal_message(FromHelper::Exited { tab: id, code: 3 });
+    app.terminal_message(FromHelper::Exited {
+        tab: id,
+        code: 3,
+        signal: None,
+    });
     assert!(!app.run_config_running());
     assert_eq!(app.terminal.tabs[0].ended, Some(TabEnd::Exited(3)));
 
@@ -159,6 +163,7 @@ fn switching_terminal_tabs_syncs_selected_run_config() {
     app.terminal_message(FromHelper::Exited {
         tab: web_id,
         code: 0,
+        signal: None,
     });
     assert_eq!(current(&app), "web");
     assert!(!app.run_config_running());

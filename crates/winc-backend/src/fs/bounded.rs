@@ -665,6 +665,21 @@ fn component_is_git(name: &OsStr) -> bool {
     }
 }
 
+/// 纯词法规范化路径（消除 `.` 与 `..`），不访问文件系统。
+pub fn lexical_normalize(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
 /// 判断 `path` 是否位于 `root` 内且不含 `..`，兼容 Windows 盘符大小写与 verbatim 前缀。
 pub fn path_inside(path: &Path, root: &Path) -> bool {
     !path.components().any(|part| part == Component::ParentDir)

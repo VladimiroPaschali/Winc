@@ -159,6 +159,22 @@ impl Default for Port {
 }
 
 impl Port {
+    /// 位置、缩放和排版尺寸相同的新视口，不带画面和可见页的记录。
+    pub(super) fn copied(&self) -> Self {
+        Self {
+            offset: self.offset,
+            area: self.area,
+            // 首次绘制前不命中指针，纵向位置仍按视口顶部计算。
+            clip: Rect::new(self.area.x, self.area.y, 0., 0.),
+            scale: self.scale,
+            x: self.x,
+            y: self.y,
+            max: self.max,
+            zoom: self.zoom,
+            ..Self::default()
+        }
+    }
+
     /// 页顶相对于整个视图内容的纵坐标。
     pub(super) fn top(&self, book: &Book, i: usize) -> f64 {
         PAD + book.pages[i].before * self.scale + i as f64 * f64::from(GAP)

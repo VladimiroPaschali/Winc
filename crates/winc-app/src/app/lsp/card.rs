@@ -207,9 +207,14 @@ pub(super) struct CardState {
 
 impl App {
     pub(in crate::app) fn plugin_diagnostics_changed(&mut self) {
+        self.plugin_diagnostics_reported();
+        self.close_lsp_problems();
+    }
+
+    /// 代码插件报告了新的诊断：更新显示，打开着的问题菜单按打开时的内容保留。
+    pub(in crate::app) fn plugin_diagnostics_reported(&mut self) {
         self.lsp.bump_diagnostics();
         self.lsp.card.hovered.borrow_mut().take();
-        self.close_lsp_problems();
         self.request_redraw();
     }
 
