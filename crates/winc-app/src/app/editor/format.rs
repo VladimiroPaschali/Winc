@@ -1,6 +1,7 @@
 //! 格式化和修复文档（`⇧⌥F`、右键菜单、保存时）：在后台运行外部工具，结果返回时作为一次修改应用。
 
 mod large;
+mod plugin;
 
 use std::collections::BTreeMap;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -24,11 +25,11 @@ use crate::app::scroll::set_scroll_line;
 ///
 /// 工具在后台运行，期间可以继续输入（输入后结果作废），因此上限放宽：新装的工具首次运行较慢
 /// （系统需要先完成检查，node 需要先生成编译缓存），实测可能超过 10 秒。
-const TIMEOUT: Duration = Duration::from_secs(30);
+pub(in crate::app) const TIMEOUT: Duration = Duration::from_secs(30);
 /// 保存前修复、格式化各自的最长等待时间。
 ///
 /// 取自调参：按下 `⌘S` 后等待过久会拖延保存。
-const SAVE_TIMEOUT: Duration = Duration::from_secs(3);
+pub(in crate::app) const SAVE_TIMEOUT: Duration = Duration::from_secs(3);
 /// 任务运行超过该时长才在状态栏显示「正在格式化…」或「正在修复…」。
 ///
 /// 取自调参：避免工具很快完成时，状态栏内容短暂出现又消失。
@@ -138,6 +139,8 @@ struct Running {
     shown: bool,
     /// 取消令牌，用于停止工具进程或流式任务。
     cancel: Cancel,
+    /// 由代码插件格式化时，等待应答的请求。
+    call: Option<plugin::PluginCall>,
 }
 
 impl FormatState {
@@ -376,6 +379,10 @@ impl App {
         }
         let (configured, project, plugin) =
             self.format_command_at(task, language.id, project, Some(path));
+        // 代码插件只格式化打开的文档，磁盘上的文件不做这一步。
+        if configured.is_none() && self.plugin_formatter(task, language.id).is_some() {
+            return None;
+        }
         let (configured, project) = (configured.cloned(), project.cloned());
         let bins = plugin.and_then(|_| self.plugin_bins_at(task, language.id, Some(path)));
         let needs = plugin.and_then(|_| self.plugin_tool_needs_at(task, language.id, Some(path)));
@@ -479,7 +486,7 @@ impl App {
         let host = self.workspace_host();
         let host = host.as_ref().map(winc_backend::Target::as_str);
         let explicit = project.or_else(|| host_command(&self.config, task, language, host));
-        let plugin = if explicit.is_none() {
+        let plugin = if explicit.is_none() && self.plugin_formatter(task, language).is_none() {
             self.plugin_tool_at(task, language, path)
                 .map(|(command, _)| command)
         } else {
@@ -613,6 +620,11 @@ impl App {
             project.as_ref(),
             doc.path.as_deref().or(root.as_deref()),
         );
+        if configured.is_none()
+            && let Some(plugin) = self.plugin_formatter(task, language.id)
+        {
+            return self.start_plugin_format(plugin.to_owned(), id, save, range.is_some());
+        }
         let place = doc.path.as_deref().or(root.as_deref());
         let bins = plugin.and_then(|_| self.plugin_bins_at(task, language.id, place));
         let needs = plugin.and_then(|_| self.plugin_tool_needs_at(task, language.id, place));
@@ -739,6 +751,7 @@ impl App {
                     started: Instant::now(),
                     shown: false,
                     cancel: cancel.clone(),
+                    call: None,
                 });
                 let job = Job {
                     plan,
@@ -771,6 +784,7 @@ impl App {
                     started: Instant::now(),
                     shown: false,
                     cancel: cancel.clone(),
+                    call: None,
                 });
                 let job = LargeJob {
                     plan,
@@ -1184,40 +1198,13 @@ impl App {
         true
     }
 
-    /// 用流式格式化生成的新 [`LargeText`] 替换大文档 `id` 的内容并回到顶部。
-    fn apply_formatted_large(
-        &mut self,
-        id: DocumentId,
-        expected_revision: u64,
-        formatted: LargeText,
-        line_ending: LineEnding,
-        use_indent: Option<bool>,
-    ) -> bool {
-        let tab_width = self.editor.tab_width;
-        let Some(doc) = self.editor.document_mut(id) else {
-            return false;
-        };
-        if !doc.apply_formatted_large(expected_revision, formatted, line_ending) {
-            return false;
-        }
-        if let Some(to_tabs) = use_indent {
-            doc.use_indent(to_tabs, tab_width);
-        }
-        set_scroll_line(doc, 0.0);
-        if self.editor.active().map(|d| d.id) == Some(id) {
-            self.relayout();
-            self.clamp_scroll();
-            self.reset_blink();
-        }
-        self.request_redraw();
-        true
-    }
-
     /// 标签关闭时停止该标签的格式化并丢弃结果；正在后台选择工具的，选好后也不运行。
     pub(in crate::app) fn cancel_format(&mut self, id: DocumentId) {
         self.plugin_command_save_done(id, false);
         if let Some(index) = self.format.running.iter().position(|r| r.id == id) {
-            self.format.running.remove(index).cancel.cancel();
+            let running = self.format.running.remove(index);
+            running.cancel.cancel();
+            self.cancel_plugin_call(running.call);
         }
         self.format.planning.retain(|(d, _)| *d != id);
         self.format.notes.retain(|(d, _)| *d != id);
@@ -1227,8 +1214,9 @@ impl App {
 
     /// 退出前停止所有格式化，避免工具进程残留。
     pub(in crate::app) fn cancel_all_formatting(&mut self) {
-        for running in self.format.running.drain(..) {
+        for running in std::mem::take(&mut self.format.running) {
             running.cancel.cancel();
+            self.cancel_plugin_call(running.call);
         }
         self.format.planning.clear();
         self.format.notes.clear();
@@ -1246,11 +1234,12 @@ impl App {
         self.format.running.iter().find(|r| r.shown).map(|r| r.task)
     }
 
-    /// 对运行超过 [`SHOW_PROGRESS`] 仍未结束的任务重绘一次，使状态栏显示「正在格式化…」。
+    /// 对运行超过 [`SHOW_PROGRESS`] 仍未结束的任务重绘一次，使状态栏显示「正在格式化…」，并发出
+    /// 进程已就绪的插件请求、结束超过时限的插件请求。
     ///
-    /// 返回下一次需要唤醒的时刻；没有待显示的任务时返回 `None`。
+    /// 返回下一次需要唤醒的时刻，没有待显示的任务和等待中的请求时返回 `None`。
     pub(in crate::app) fn format_progress_tick(&mut self, now: Instant) -> Option<Instant> {
-        let mut next: Option<Instant> = None;
+        let mut next = self.plugin_calls_tick(now);
         let mut show = false;
         for running in self.format.running.iter_mut().filter(|r| !r.shown) {
             let at = running.started + SHOW_PROGRESS;

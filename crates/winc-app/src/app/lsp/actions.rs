@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use winc_core::Selection;
+use winc_core::{Lines, Selection};
 use winc_lsp::{CodeAction, InteractiveRequest, Range, Request, ServerCommand};
 
 use super::features::{Feature, Lane};
@@ -38,6 +38,8 @@ pub(super) struct Actions {
     show: bool,
     /// 最近一次查询到的操作，已经查询但没有操作时列表为空。
     found: Option<Found>,
+    /// 最近一次查询时光标处是否有诊断。
+    diagnosed: bool,
 }
 
 /// 按菜单顺序排列的代码操作，每项带有给出它的服务器此次运行的唤醒标识。
@@ -62,9 +64,39 @@ impl App {
         if now < due {
             return Some(due);
         }
+        // 菜单按下标取用现有结果，关闭之后再查询。
+        if (self.overlays.context_menu.as_ref())
+            .is_some_and(|menu| menu.target == MenuTarget::LspActions)
+        {
+            return None;
+        }
         self.lsp.actions.due = None;
         self.request_actions();
         None
+    }
+
+    /// 文档 `id` 的诊断更新后，光标处现在或上次查询时有诊断时重新查询操作，新结果到达之前
+    /// 保留现有结果。
+    pub(super) fn refresh_lsp_actions(&mut self, id: DocumentId) {
+        let current = self.actions_anchor().filter(|anchor| anchor.doc == id);
+        if current.is_none() || self.lsp.actions.anchor != current {
+            return;
+        }
+        let touched = self.lsp.actions.diagnosed || self.caret_diagnosed();
+        if touched && self.lsp.actions.due.is_none() {
+            self.lsp.actions.due = Some(Instant::now() + ACTIONS_DELAY);
+        }
+    }
+
+    /// 光标或选区是否与诊断重叠。
+    fn caret_diagnosed(&self) -> bool {
+        self.editor.active().is_some_and(|doc| {
+            let span = doc.selection.range();
+            let first = doc.text().line_of(span.start);
+            let last = doc.text().line_of(span.end);
+            doc.lsp_diagnostics(first..last + 1)
+                .any(|(range, _)| range.start <= span.end && range.end >= span.start)
+        })
     }
 
     /// 当前文档是否关联了支持代码操作的已就绪服务器。
@@ -81,7 +113,13 @@ impl App {
         let Some(anchor) = self.actions_anchor() else {
             return;
         };
-        if self.lsp.actions.anchor == Some(anchor) && self.lsp.actions.found.is_some() {
+        let asked = (self.lsp.sessions.values())
+            .any(|session| session.requests.contains_key(&Lane::Actions));
+        if self.lsp.actions.anchor == Some(anchor)
+            && self.lsp.actions.found.is_some()
+            && self.lsp.actions.due.is_none()
+            && !asked
+        {
             self.open_action_menu();
             return;
         }
@@ -110,6 +148,7 @@ impl App {
 
     /// 查询光标或选区，附上和该位置重叠的诊断。
     fn request_actions(&mut self) -> bool {
+        self.lsp.actions.diagnosed = self.caret_diagnosed();
         if self.active_config_fix().is_some() {
             let mut action = CodeAction::default();
             action.title = t!("config-move-options").into();
@@ -141,11 +180,13 @@ impl App {
 
     /// 以已经查询到的操作作为光标处的结果，并打开代码操作菜单。
     pub(super) fn show_found_actions(&mut self, found: Found) {
+        self.cancel_lsp(Lane::Actions);
         self.lsp.actions = Actions {
             anchor: self.actions_anchor(),
             due: None,
             show: false,
             found: Some(found),
+            diagnosed: self.caret_diagnosed(),
         };
         self.open_action_menu();
     }

@@ -39,7 +39,8 @@ tempfile = "3"
 # 包，版本与它保持一致。
 sha2 = { version = "0.10", default-features = false }
 
-# 全局分配器（large_alloc.rs，仅 macOS）的 mmap、munmap，测量（bench.rs）的 getrusage。
+# 全局分配器（large_alloc.rs，仅 macOS）的 mmap、munmap，测量（bench.rs）的 getrusage，
+# 插件终端退出信号的名字。
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
 

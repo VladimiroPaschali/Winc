@@ -109,7 +109,14 @@ impl App {
                 _ => {}
             }
         }
-        if event.logical_key == Key::Named(NamedKey::Escape) && self.close_log_refs_popover() {
+        // 对话框、设置、命令面板和菜单盖着完整引用弹窗时，Escape 先交给它们。
+        if event.logical_key == Key::Named(NamedKey::Escape)
+            && !self.overlays.has_dialog()
+            && !self.overlays.picker.open
+            && !self.settings.open
+            && self.popup().is_none()
+            && self.close_log_refs_popover()
+        {
             return;
         }
         if self.preview.table_layout.filter_popover.is_some()
@@ -216,6 +223,7 @@ impl App {
         {
             return;
         }
+        self.code_editor_key(&event.logical_key, event.physical_key);
 
         // Vim 模式开启时，编辑区的按键先交给 Vim 层，列表中的移动按键换成方向键；Vim 层不处理
         // 的按键继续按原有的顺序处理。
@@ -285,6 +293,8 @@ impl App {
             Focus::PageField => self.on_key_page_field(event, &base, cmd),
             Focus::SidebarPage => self.on_key_sidebar_page(event),
             Focus::PanelPage => self.on_key_panel_page(event),
+            Focus::DockPage => self.on_key_dock_page(event),
+            Focus::SectionPage(doc) => self.on_key_section_page(doc, event),
             Focus::Debug => {}
         }
     }
@@ -367,7 +377,8 @@ impl App {
         location: KeyLocation,
     ) -> Option<Stroke> {
         let composing = !self.ime.preedit.is_empty() || !self.ime.field_preedit.is_empty();
-        if composing && *key == Key::Named(NamedKey::Process) {
+        let recording = self.settings.key_edit.is_some() || self.settings.recording;
+        if composing && !recording && *key == Key::Named(NamedKey::Process) {
             return None;
         }
         Stroke::from_event(key, base, physical, location, self.pointer.modifiers)

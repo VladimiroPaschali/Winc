@@ -326,5 +326,6 @@ fn diagnostic(problem: &ConfigProblem) -> Diagnostic {
         source: Some("Winc".into()),
         code: None,
         tags: Default::default(),
+        data: None,
     }
 }

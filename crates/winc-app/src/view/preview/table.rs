@@ -19,6 +19,7 @@ use winc_preview::table::{Area, Sheet, SortOrder, Table, column_name, parse_nume
 
 use crate::app::App;
 use crate::icons::{self, Direction};
+use crate::view::find_bar::draw_match;
 use crate::view::workspace::top_bar::TAB_FADE;
 use crate::view::{ScrollArea, fade, fit, ui_baseline};
 use winc_layout::drawn_scroll;
@@ -217,17 +218,14 @@ pub(in crate::view) fn draw(app: &mut App, frame: &mut Frame<'_>, index: usize, 
 
     // 表格查找的命中：直接在有序切片上二分，零堆分配且不遗漏顶行滚出视口的合并单元格。
     let table_find = app.table_find_active() && app.preview.table_search.is_for(id, sheet_index);
-    let find_color = |cell: (usize, usize)| {
+    // 命中的格子返回是否为当前一处。
+    let found = |cell: (usize, usize)| {
         if !table_find {
             return None;
         }
         let search = &app.preview.table_search;
         search.matches().binary_search(&cell).ok()?;
-        Some(if search.current_match() == Some(cell) {
-            p.search_current
-        } else {
-            p.search_match
-        })
+        Some(search.current_match() == Some(cell))
     };
 
     // 单元格和格线；合并区域中的格之后整个画。
@@ -244,9 +242,9 @@ pub(in crate::view) fn draw(app: &mut App, frame: &mut Frame<'_>, index: usize, 
         }
         for &(column, x, w) in &columns {
             let cell = Rect::new(x, y, w, row_h);
-            // 查找命中铺在文字下面，当前一处用更浓的底色。
-            if let Some(color) = find_color((row, column)) {
-                frame.rect_clipped(cell, 0.0, color, body);
+            // 查找命中铺在文字下面，当前一处加上描边。
+            if let Some(current) = found((row, column)) {
+                draw_match(frame, p, cell, 0.0, current, body);
             }
             let text = sheet.cell(raw_row, column);
             if text.is_empty() || merges.iter().any(|m| m.contains(row, column)) {
@@ -287,8 +285,8 @@ pub(in crate::view) fn draw(app: &mut App, frame: &mut Frame<'_>, index: usize, 
             frame.surface_clipped(inner, 0.0, p.editor_bg, body);
         }
         // 合并区域的文字在左上角那一格上，命中按这一格记。
-        if let Some(color) = find_color((merge.top, merge.left)) {
-            frame.rect_clipped(inner, 0.0, color, body);
+        if let Some(current) = found((merge.top, merge.left)) {
+            draw_match(frame, p, inner, 0.0, current, body);
         }
         let text = sheet.cell(merge.top, merge.left);
         if !text.is_empty() {

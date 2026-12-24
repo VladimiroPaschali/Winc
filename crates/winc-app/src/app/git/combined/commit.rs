@@ -84,7 +84,9 @@ impl App {
         let Some(root) = self.git.root.clone() else {
             return;
         };
-        if self.combined_commit().is_some_and(|c| c.oid == oid) {
+        // 上次读取失败、没有任何文件的标签重新读取。
+        let filled = self.combined_tab().is_some_and(|t| !t.sections.is_empty());
+        if (self.combined_commit()).is_some_and(|c| c.oid == oid && (c.loading || filled)) {
             if let Some(index) = self.combined_index() {
                 self.activate_tab(index);
             }

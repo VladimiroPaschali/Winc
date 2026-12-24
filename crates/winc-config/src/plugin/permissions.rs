@@ -54,10 +54,57 @@ const LOOKUP_ENV: &[&str] = &[
 /// 环境中导入的函数。
 const LOOKUP_ENV_PREFIXES: &[&str] = &["LD_", "DYLD_", "BASH_FUNC_"];
 
+/// 改变用户目录、默认程序或语言工具链配置的环境变量。清单中的命令可以设置，代码插件在运行时
+/// 为终端设置须有 `process` 权限。
+const TOOL_ENV: &[&str] = &[
+    "USERPROFILE",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "SHELL",
+    "EDITOR",
+    "VISUAL",
+    "PAGER",
+    "BROWSER",
+    "SSH_ASKPASS",
+    "MAKEFLAGS",
+    "GNUMAKEFLAGS",
+    "GOENV",
+    "CC",
+    "CXX",
+    "RUSTC",
+    "RUSTC_WRAPPER",
+    "PYTHONUSERBASE",
+    "PERL5DB",
+];
+
+/// 与 [`TOOL_ENV`] 作用相同的环境变量的前缀。
+const TOOL_ENV_PREFIXES: &[&str] = &[
+    "GIT_",
+    "CARGO_",
+    "RUSTC_",
+    "LUA_",
+    "NPM_CONFIG_",
+    "CORECLR_",
+    "COR_",
+    "DOTNET_",
+    "PHP",
+];
+
 /// 环境变量 `name` 是否会改变启动的程序或程序加载的代码，设置它须有 `process` 权限。
 pub fn changes_program_lookup(name: &str) -> bool {
-    LOOKUP_ENV.iter().any(|key| key.eq_ignore_ascii_case(name))
-        || LOOKUP_ENV_PREFIXES.iter().any(|prefix| {
+    listed_env(name, LOOKUP_ENV, LOOKUP_ENV_PREFIXES)
+}
+
+/// 环境变量 `name` 是否会改变启动的程序、加载的代码或工具的配置，代码插件在运行时设置它须有
+/// `process` 权限。
+pub fn changes_tool_setup(name: &str) -> bool {
+    changes_program_lookup(name) || listed_env(name, TOOL_ENV, TOOL_ENV_PREFIXES)
+}
+
+/// 环境变量 `name` 是否在 `names` 中或以 `prefixes` 之一开头，不区分大小写。
+fn listed_env(name: &str, names: &[&str], prefixes: &[&str]) -> bool {
+    names.iter().any(|key| key.eq_ignore_ascii_case(name))
+        || prefixes.iter().any(|prefix| {
             name.get(..prefix.len())
                 .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
         })
@@ -72,6 +119,12 @@ pub enum Permission {
     AllFiles,
     /// 经编辑器缓冲区修改工作区内的文本文件。
     Edit,
+    /// 读取在编辑区中键入的按键。
+    Keys,
+    /// 执行编辑器命令，向编辑区输入按键。
+    Commands,
+    /// 读取最近的项目和各窗口开着的项目，并打开它们。
+    Projects,
     /// 可以启动任意程序。
     Process,
     /// 只允许启动指定名称、按 `PATH` 查找的程序。
@@ -108,6 +161,9 @@ impl Permission {
             return Ok(match value.as_str() {
                 Some("file") => Self::WorkspaceFiles,
                 Some("edit") => Self::Edit,
+                Some("keys") => Self::Keys,
+                Some("commands") => Self::Commands,
+                Some("projects") => Self::Projects,
                 _ => Self::Process,
             });
         }
@@ -197,6 +253,9 @@ impl Permission {
                 ("scope", Json::String("all".into())),
             ]),
             Self::Edit => Json::String("edit".into()),
+            Self::Keys => Json::String("keys".into()),
+            Self::Commands => Json::String("commands".into()),
+            Self::Projects => Json::String("projects".into()),
             Self::Process => Json::String("process".into()),
             Self::Program(command) => Json::object([
                 ("kind", Json::String("process".into())),
@@ -220,6 +279,9 @@ impl Permission {
             Self::WorkspaceFiles => t!("settings-plugin-permission-workspace").to_owned(),
             Self::AllFiles => t!("settings-plugin-permission-all-files").to_owned(),
             Self::Edit => t!("settings-plugin-permission-edit").to_owned(),
+            Self::Keys => t!("settings-plugin-permission-keys").to_owned(),
+            Self::Commands => t!("settings-plugin-permission-commands").to_owned(),
+            Self::Projects => t!("settings-plugin-permission-projects").to_owned(),
             Self::Process => t!("settings-plugin-permission-process").to_owned(),
             Self::Program(name) => t!("settings-plugin-permission-program", name = name.as_str()),
             Self::Invocation { .. } => {
@@ -233,9 +295,13 @@ impl Permission {
     /// 权限写出整个命令行。
     pub fn program(&self) -> String {
         match self {
-            Self::WorkspaceFiles | Self::AllFiles | Self::Edit | Self::CodeActivation(_) => {
-                self.label()
-            }
+            Self::WorkspaceFiles
+            | Self::AllFiles
+            | Self::Edit
+            | Self::Keys
+            | Self::Commands
+            | Self::Projects
+            | Self::CodeActivation(_) => self.label(),
             Self::Process => t!("settings-plugin-permission-any-program").to_owned(),
             Self::Program(name) => name.clone(),
             Self::Invocation { command, args } => {

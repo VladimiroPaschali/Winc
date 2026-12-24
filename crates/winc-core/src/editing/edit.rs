@@ -813,6 +813,7 @@ fn toggle_block_comment(
     let changes = if inner.starts_with(open)
         && inner.ends_with(close)
         && length(&inner) >= length(open) + length(close)
+        && !splits_comment(&inner[open.len()..inner.len() - close.len()], open, close)
     {
         // 去掉注释符，以及紧挨着的一个空格（两个空格不重叠时）。
         let body = &inner[open.len()..inner.len() - close.len()];
@@ -851,6 +852,28 @@ fn toggle_block_comment(
     };
     let after = shift_selection(selection, &changes);
     Some(Transaction::new(changes, selection, after, EditKind::Other))
+}
+
+/// 两端的注释符 `(open, close)` 是否分属两段注释：`body` 是两者之间的文字，按嵌套配对时开头的
+/// `open` 在其中已经结束，之后又有新的 `open`。
+fn splits_comment(body: &str, open: &str, close: &str) -> bool {
+    let (mut depth, mut skip) = (1, 0);
+    for (at, _) in body.char_indices().filter(|_| open != close) {
+        if at < skip {
+            continue;
+        }
+        if body[at..].starts_with(open) {
+            depth += 1;
+            skip = at + open.len();
+        } else if body[at..].starts_with(close) {
+            depth -= 1;
+            skip = at + close.len();
+            if depth == 0 {
+                return body[skip..].contains(open);
+            }
+        }
+    }
+    false
 }
 
 /// 返回切换选区块注释 `(open, close)` 的事务，`block_comment` 为 `None` 时返回 `None`。

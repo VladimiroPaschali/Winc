@@ -94,7 +94,7 @@ pub(crate) enum Direction {
 }
 
 /// 推送或拉取对话框打开时的内容。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct TransferForm {
     /// 推送还是拉取。
     pub direction: Direction,
@@ -114,7 +114,11 @@ pub(crate) struct TransferForm {
     pub source: PushSource,
     /// 多仓库「推送提交」对话框中的全部仓库列表（非空时使用统一的多仓库批量推送版式）。
     pub repos: Vec<PushRepoEntry>,
+    /// 多仓库推送列表的滚动量（逻辑像素），使用时按内容的高度收紧。
+    pub scroll: f32,
 }
+
+impl Eq for TransferForm {}
 
 /// 多仓库推送列表中每个仓库最多展开展示的提交标题行数。
 pub(crate) const MULTI_PUSH_SUBJECTS: usize = 3;
@@ -208,6 +212,8 @@ pub(crate) struct FormDialog {
     /// `Tab` 在名称、基于、选择目录、各个选项和两个按钮之间循环，空格、回车激活该部件；
     /// 焦点在名称（[`DialogPart::Branch`]）上时，键入的文字进入输入框。
     pub focus: DialogPart,
+    /// 当前是否由键盘导航触发焦点；仅在键盘导航时绘制按钮与控件外的焦点环。
+    pub keyboard: bool,
     /// 按下「创建」后仍在执行的 git 操作的编号（`BranchState::started`）。
     ///
     /// 操作完成后才关闭对话框；失败时保留对话框，并将原因写入 `error`。
@@ -396,6 +402,7 @@ impl App {
             read_for,
             source,
             repos,
+            scroll: 0.0,
         };
         self.show_form_dialog(
             FormKind::Transfer(Box::new(form)),
@@ -465,6 +472,7 @@ impl App {
             track: true,
             hover: None,
             focus,
+            keyboard: false,
             running: None,
             error: None,
             confirm_width: None,
@@ -567,7 +575,7 @@ impl App {
                     .iter()
                     .map(TransferForm::repo_commit_lines)
                     .collect();
-                DialogLayout::multi_push(window, &commit_lines)
+                DialogLayout::multi_push(window, &commit_lines, form.scroll)
             }
             Some(FormKind::Transfer(form)) => {
                 let options: &[DialogPart] = match form.direction {
@@ -1128,8 +1136,41 @@ impl App {
             None => 0,
         };
         dialog.focus = order[next];
+        dialog.keyboard = true;
         self.ime.field_preedit.clear();
+        self.reveal_push_repo(order[next]);
         self.request_redraw();
+    }
+
+    /// 键盘焦点移到多仓库推送列表的 `part` 行时，滚动列表使该行完整可见。
+    fn reveal_push_repo(&mut self, part: DialogPart) {
+        if !matches!(part, DialogPart::PushRepo(_)) {
+            return;
+        }
+        let layout = self.dialog_layout();
+        let Some(&(_, row)) = layout.options.iter().find(|(p, _)| *p == part) else {
+            return;
+        };
+        let view = layout.list.inset(0.0, 10.0);
+        if row.y < view.y {
+            self.scroll_push_list(row.y - view.y);
+        } else if row.bottom() > view.bottom() {
+            self.scroll_push_list(row.bottom() - view.bottom());
+        }
+    }
+
+    /// 多仓库推送的列表滚动 `dy`（逻辑像素，向下为正），其他对话框不处理。
+    pub(in crate::app) fn scroll_push_list(&mut self, dy: f32) {
+        let max = self.dialog_layout().list_overflow;
+        if let Some(dialog) = &mut self.overlays.form_dialog
+            && let FormKind::Transfer(form) = &mut dialog.kind
+            && form.is_multi_push()
+        {
+            form.scroll = (form.scroll.min(max) + dy).clamp(0.0, max);
+            let (x, y) = self.mouse();
+            self.hover_form_dialog(x, y);
+            self.request_redraw();
+        }
     }
 
     /// 以空格、回车激活键盘焦点所在的部件（名称除外）。
@@ -1147,7 +1188,7 @@ impl App {
         };
         let name = dialog.name.text().trim().to_owned();
         let (base, folder, new_window) = (
-            dialog.base.clone(),
+            dialog.base.clone().map(|base| self.git.branch_rev(base)),
             dialog.folder.clone(),
             dialog.new_window,
         );
@@ -1231,12 +1272,15 @@ impl App {
             }
             return;
         }
+        if let Some(dialog) = &mut self.overlays.form_dialog {
+            dialog.keyboard = false;
+        }
         match self.dialog_part_at(x, y) {
             Some(part @ (DialogPart::Branch | DialogPart::Second | DialogPart::Third)) => {
-                self.set_focus(Focus::Dialog);
                 if let Some(dialog) = &mut self.overlays.form_dialog {
                     dialog.focus = part;
                 }
+                self.set_focus(Focus::Dialog);
                 self.click_field(x, y);
             }
             Some(part) => self.press_form_part(part),

@@ -74,6 +74,32 @@ impl Workspace {
         std::iter::once(self.root.as_path()).chain(self.extra.iter().map(PathBuf::as_path))
     }
 
+    /// 返回写入项目文件或会话的文件夹：工作区的全部文件夹，以及原先列出而无法打开的文件夹
+    /// （[`Self::set_unavailable`]），后者留在原来的位置。
+    pub fn listed_folders(&self) -> Vec<PathBuf> {
+        let mut listed: Vec<PathBuf> = self.folders().map(Path::to_path_buf).collect();
+        for (index, folder) in &self.unavailable {
+            listed.insert((*index).min(listed.len()), folder.clone());
+        }
+        listed
+    }
+
+    /// 记下项目文件或会话列出而无法打开的文件夹 `folders` 和它们的序号，根目录的序号为 0，按序号
+    /// 从小到大排列。
+    pub fn set_unavailable(&mut self, folders: Vec<(usize, PathBuf)>) {
+        self.unavailable = folders;
+    }
+
+    /// 是否记有无法打开的文件夹，见 [`Self::set_unavailable`]。
+    pub fn has_unavailable(&self) -> bool {
+        !self.unavailable.is_empty()
+    }
+
+    /// 只保留 `keep` 返回 `true` 的无法打开的文件夹。
+    pub fn retain_unavailable(&mut self, keep: impl Fn(&Path) -> bool) {
+        self.unavailable.retain(|(_, folder)| keep(folder));
+    }
+
     /// 返回写法与真实路径不同的文件夹，见 [`FolderLinks`]。
     pub fn links(&self) -> &FolderLinks {
         &self.links
@@ -158,6 +184,7 @@ impl Workspace {
         if self.overlaps(real.as_deref().unwrap_or(&path)) || place(&path) != place(&self.root) {
             return Err(io::ErrorKind::InvalidInput.into());
         }
+        (self.unavailable).retain(|(_, folder)| !crate::same_folder(folder, &path));
         self.expanded.insert(path.clone());
         self.extra.push(path.clone());
         self.links.0.extend(real.map(|real| (real, path.clone())));
@@ -229,6 +256,9 @@ impl Workspace {
         let stem = file.as_deref().and_then(Path::file_stem);
         let name = stem.map(|stem| stem.to_string_lossy().into_owned());
         self.set_alias(name.as_deref());
+        if file.is_none() {
+            self.unavailable.clear();
+        }
         self.project = file;
     }
 

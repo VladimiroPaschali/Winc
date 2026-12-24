@@ -140,6 +140,8 @@ format-tool-turned-off = { $task ->
        *[other] Formatting
     } is disabled for { $language } in Settings
 format-command-empty = The command is empty
+format-command-winc-dir-remote = { "{winc-dir}" } is only available for tools that run on this computer
+format-command-winc-dir-failed = Couldn’t find the folder that contains Winc
 format-command-unclosed-single-quote = Unclosed single quote in the command
 format-command-unclosed-double-quote = Unclosed double quote in the command
 format-no-formatter-installed = No { $language } formatter installed ({ $names })
@@ -148,6 +150,8 @@ format-range-reads-file = “{ $tool }” works on the whole file and can’t fo
 format-preset-tool-not-found = The project uses { $preset } ({ $reason }), but “{ $tool }” wasn’t found
 format-no-permission = “{ $tool }” isn’t executable
 format-spawn-failed = “{ $tool }” failed to start ({ $error })
+format-plugin-not-ready = “{ $name }” stopped before it could format the document
+format-plugin-no-access = “{ $name }” isn’t allowed to read this file, so it can’t format it
 format-timeout = “{ $tool }” didn’t finish within { $count ->
         [one] { $count } second
        *[other] { $count } seconds

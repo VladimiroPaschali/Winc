@@ -548,7 +548,9 @@ impl App {
                 });
             }
         }
-        for (path, item) in self.plugin_problem_items() {
+        let commands = (self.plugin_problem_items()).map(|found| (found, PositionEncoding::Utf8));
+        let processes = (self.code_problem_items()).map(|found| (found, PositionEncoding::Utf32));
+        for ((path, item), encoding) in commands.chain(processes) {
             if !open_paths.contains(path) {
                 visit(item.severity, &|| Problem {
                     source: None,
@@ -556,7 +558,7 @@ impl App {
                     position: item.range.start,
                     offset: None,
                     revision: None,
-                    encoding: PositionEncoding::Utf8,
+                    encoding,
                     message: item.message.clone(),
                     severity: item.severity,
                 });

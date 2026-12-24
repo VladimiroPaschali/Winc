@@ -15,7 +15,6 @@ use winc_editor::shell::PLUGIN_TEXT_LIMIT;
 pub(super) use changes::Changes;
 use write::Kind;
 pub(super) use write::Writing;
-pub(in crate::app::plugins::code) use write::unify;
 
 use super::editor::text_document;
 use super::host::{self, HostRequest};
@@ -117,7 +116,7 @@ fn read_paths(params: &Json, method: &'static str) -> Result<Option<Vec<FileRef>
         Some(_) => return Err(bad),
     };
     let path = |item: &Json| match item {
-        Json::String(path) if !path.is_empty() && !path.contains('\0') => {
+        Json::String(path) if super::place::valid_local_path(path) => {
             Some(FileRef::Local(path.clone()))
         }
         _ => None,
@@ -147,7 +146,7 @@ fn no_baseline(path: &std::path::Path) -> (i32, String) {
 }
 
 /// 空对象。
-fn empty() -> Json {
+pub(super) fn empty() -> Json {
     Json::object(std::iter::empty::<(&str, Json)>())
 }
 
@@ -186,12 +185,6 @@ impl App {
             .map(|doc| doc.id)
     }
 
-    /// 插件 `plugin` 是否有 `edit` 权限。
-    fn code_may_edit(&self, plugin: &str) -> bool {
-        (self.contributions().and_then(|all| all.code.get(plugin)))
-            .is_some_and(|code| code.grants.contains(&Permission::Edit))
-    }
-
     /// 远端（SSH/WSL）文件且插件有文件权限时交由宿主写入。
     fn code_remote_file_write(&self, plugin: &str, file: &FileRef) -> bool {
         self.code_reach(file)
@@ -224,7 +217,8 @@ impl App {
                 self.code_read_unsaved(plugin, id, method, file, received, receipt);
             }
             BufferRequest::Write { file, text }
-                if !self.code_may_edit(plugin) || self.code_remote_file_write(plugin, &file) =>
+                if !self.code_has_permission(plugin, &Permission::Edit)
+                    || self.code_remote_file_write(plugin, &file) =>
             {
                 let write = HostRequest::Write(file, text.into_bytes(), None, None);
                 self.code_host(plugin, id, method, write, received, receipt);
@@ -232,7 +226,7 @@ impl App {
             BufferRequest::Write { file, text } => {
                 self.code_queue(plugin, (id, method), Kind::Write { file, text }, receipt);
             }
-            _ if !self.code_may_edit(plugin) => {
+            _ if !self.code_has_permission(plugin, &Permission::Edit) => {
                 self.code_answer(plugin, id, method, Err(host::denied()));
             }
             BufferRequest::Baseline(file) => self.code_baseline(plugin, id, method, &file, receipt),

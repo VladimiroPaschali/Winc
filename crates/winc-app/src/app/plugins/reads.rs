@@ -147,6 +147,7 @@ fn referenced(plugin: &Plugin) -> impl Iterator<Item = &Path> {
             .chain(&plugin.grammar_fragments)
             .chain(plugin.snippets.iter().map(|file| &file.path))
             .chain(icons.clone())
+            .chain(plugin.file_icons.iter().map(|entry| &entry.icon))
             .map(PathBuf::as_path)
     })
 }

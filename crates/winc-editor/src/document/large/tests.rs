@@ -188,7 +188,7 @@ fn growing_files_extend_the_index() {
     let more = format!(" 接着写\n{}", sample(500));
     append(more.as_bytes());
     append(&"末".as_bytes()[..2]);
-    let added = large.grow().unwrap();
+    let (added, _) = large.grow().unwrap();
     expected.push_str(&more);
     assert_eq!(added as usize, more.chars().count());
     let rope = Rope::from_str(&expected);
@@ -199,7 +199,7 @@ fn growing_files_extend_the_index() {
 
     // 补全被截断的字「末」：接入索引。
     append(&"末".as_bytes()[2..]);
-    assert_eq!(large.grow(), Some(1));
+    assert_eq!(large.grow().map(|(added, _)| added), Some(1));
     expected.push('末');
     assert_eq!(whole(&large), expected);
     assert!(!large.original_changed());
@@ -238,7 +238,7 @@ fn rewritten_files_are_not_taken_for_appends() {
     let (mut large, path) = open("append", sample(2000).as_bytes());
     let mut file = File::options().append(true).open(&path).unwrap();
     file.write_all(b"tail\n").unwrap();
-    assert_eq!(large.grow(), Some(5));
+    assert_eq!(large.grow().map(|(added, _)| added), Some(5));
     assert!(whole(&large).ends_with("tail\n"));
 
     // 修改之后原文件又在末尾追加内容：不再接入索引，但片段引用的部分没有变化，仍然可以写出。

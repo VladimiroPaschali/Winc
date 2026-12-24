@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use winc_config::Json;
-use winc_config::plugin::{self, Input, InputType};
+use winc_config::plugin::{self, ContextVariable, Input, InputType};
 use winc_i18n::t;
 use winit::event::KeyEvent;
 use winit::keyboard::{Key, NamedKey};
@@ -54,6 +54,8 @@ pub(crate) enum PluginInputMode {
         command: Box<PluginCommand>,
         /// 触发命令时的目标对象。
         target: OwnedPluginTarget,
+        /// 预览代入的当前文件与项目变量，打开对话框时取得。
+        context: Vec<(ContextVariable, String)>,
     },
     /// 仅编辑并保存当前项目的记住值。
     Save,
@@ -94,6 +96,8 @@ pub(crate) struct PluginInputDialog {
     pub(crate) scroll: f32,
     /// 当前键盘焦点所在的部件。
     pub(crate) focus: PluginInputPart,
+    /// 当前是否由键盘导航触发焦点；仅在键盘导航时绘制焦点环。
+    pub(crate) keyboard: bool,
     /// 最近聚焦的字段行。选择插件时焦点离开各行后，Tab 回到这一行。
     pub(crate) row: usize,
     /// 当前鼠标悬停的部件。
@@ -242,7 +246,8 @@ impl App {
         let plugin_id = command.plugin_id.clone();
         let plugin_name = command.source.to_string();
         let mode = PluginInputMode::Run {
-            command: Box::new(command.with_context(&context)),
+            context: command.preview_values(&context),
+            command: Box::new(command),
             target: owned_target,
         };
         self.show_plugin_input_dialog(
@@ -393,7 +398,9 @@ impl App {
             | Focus::Terminal
             | Focus::Settings
             | Focus::SidebarPage
-            | Focus::PanelPage) => focus,
+            | Focus::PanelPage
+            | Focus::DockPage
+            | Focus::SectionPage(_)) => focus,
             _ if self.settings.open => Focus::Settings,
             _ => Focus::Editor,
         };
@@ -421,6 +428,7 @@ impl App {
             remember,
             scroll: 0.0,
             focus,
+            keyboard: false,
             row: 0,
             hover: None,
             back,
@@ -579,7 +587,9 @@ impl App {
                     self.settings.scroll_base = None;
                 }
             }
-            PluginInputMode::Run { command, target } => {
+            PluginInputMode::Run {
+                command, target, ..
+            } => {
                 if dialog.remember {
                     let save_project = project.clone();
                     let save_plugin = plugin_id.clone();
@@ -639,7 +649,9 @@ impl App {
             return false;
         }
         match &dialog.mode {
-            PluginInputMode::Run { command, target } => {
+            PluginInputMode::Run {
+                command, target, ..
+            } => {
                 let context = self.plugin_command_context_at(target.as_target());
                 let active = self.contributions();
                 context.root() == dialog.project.as_deref()
@@ -891,6 +903,9 @@ impl App {
         let Some(part) = layout.part_at(x, y) else {
             return;
         };
+        if let Some(dialog) = self.overlays.plugin_input.as_mut() {
+            dialog.keyboard = false;
+        }
         match part {
             PluginInputPart::Close | PluginInputPart::Cancel => self.close_plugin_input(),
             PluginInputPart::Confirm => self.submit_plugin_input(),

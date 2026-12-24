@@ -308,7 +308,18 @@ impl PushPreview {
                 },
             ),
         };
-        let outgoing = Self::outgoing(&intent, destination.as_ref());
+        // 发布到的同名分支已存在时按它的位置计算，强制推送据此检查远程分支有没有变化。
+        let published = match (&intent, &destination) {
+            (commit::PushIntent::Publish(remote), None) => git
+                .current_branch(root, &Cancel::default())
+                .filter(|branch| {
+                    let tip = git.tracking_tip(root, remote, branch);
+                    tip.is_ok_and(|tip| !tip.is_empty())
+                })
+                .map(|branch| (remote.clone(), branch)),
+            _ => None,
+        };
+        let outgoing = Self::outgoing(&intent, destination.as_ref().or(published.as_ref()));
         let commits = git.outgoing(root, outgoing, &source.rev(), commit::PUSH_PREVIEW)?;
         Ok(Self {
             intent,
@@ -379,6 +390,8 @@ pub(crate) struct GitState {
     summaries_running: Option<Cancel>,
     /// 正在运行的读取尚未读到的仓库，读取结束后为 `None`。
     summaries_queue: Arc<Mutex<Option<VecDeque<PathBuf>>>>,
+    /// 上次读取全部仓库之后，仓库列表不变时各仓库的状态是否仍可能已变化。
+    summaries_stale: bool,
     /// 当前仓库的状态刷新后是否重读其他仓库：变化可能不只发生在当前仓库时为 `true`。
     pub(in crate::app) others_wanted: bool,
     /// 后台深层查找（[`App::git_scan_repositories`]）的结果。
@@ -387,6 +400,8 @@ pub(crate) struct GitState {
     scan_running: Option<Cancel>,
     /// 查找期间收到的新仓库变化通知：`Some(true)` 表示需要完整重扫，`Some(false)` 表示仅核对已知仓库。
     scan_again: Option<bool>,
+    /// 各工作区目录生效的 `git.ignoredRepositories` 规则（用户配置与项目配置合并）。
+    pub(in crate::app) ignored_repositories: HashMap<PathBuf, repo_list::IgnoredRepositories>,
     /// 共用的 `git`（[`SharedGit`]），第一次使用时在后台查找。
     pub(super) tool: SharedGit,
     /// 最近一次成功的 `git status`。
@@ -541,10 +556,12 @@ impl Default for GitState {
             summary_divergence: Arc::default(),
             summaries_running: None,
             summaries_queue: Arc::default(),
+            summaries_stale: false,
             others_wanted: false,
             scanned: Arc::default(),
             scan_running: None,
             scan_again: None,
+            ignored_repositories: HashMap::new(),
             tool: SharedGit::default(),
             status: None,
             branches: Vec::new(),
@@ -619,6 +636,20 @@ impl GitState {
     pub(crate) fn summaries_version(&self) -> u64 {
         self.summaries_version
             .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// 返回在 `git` 命令中指代分支 `name` 的写法：与标签同名时加上 `heads/` 或 `remotes/`，否则
+    /// `git` 取标签，新建分支、工作树时则拒绝。不是分支名时原样返回。
+    pub(super) fn branch_rev(&self, name: String) -> String {
+        if !self.tags.contains(&name) {
+            return name;
+        }
+        let known = |remote| (self.branches.iter()).any(|b| b.remote == remote && b.name == name);
+        match (known(false), known(true)) {
+            (true, _) => format!("heads/{name}"),
+            (false, true) => format!("remotes/{name}"),
+            (false, false) => name,
+        }
     }
 
     /// 切换到仓库 `next` 之前清空状态。
@@ -734,6 +765,7 @@ impl App {
         let overlaps = |repo: &Path, dir: &Path| repo.starts_with(dir) || dir.starts_with(repo);
         let mut others = self.git.other_repositories_of(paths, root);
         let refresh = if rescan || git {
+            self.git.summaries_stale = true;
             if let Some(dir) = origin {
                 for repo in &self.git.repositories {
                     if repo != root && overlaps(repo, dir) && !others.contains(repo) {
@@ -1308,25 +1340,44 @@ impl App {
     /// 合并、拣选或还原中断时，将 `git` 生成的提交信息（`MERGE_MSG`）填入提交信息框。
     ///
     /// 每次中断只填入一次；提交信息框已有内容时不修改。
+    /// 填入后没有改动过的信息随中断更新：停在下一个提交时换成该提交的信息，操作结束后清空。
     fn prefill_merge_message(&mut self) {
         use winc_editor::git::Operation;
-        let operation = self.git.status.as_ref().and_then(|s| s.operation);
+        let status = self.git.status.as_ref();
+        let operation = status.and_then(|s| s.operation);
+        let stopped_at = status.map(|s| (s.operation, s.stopped_at.clone()));
+        let untouched = self.git.commit.prefill_untouched();
         if !matches!(
             operation,
             Some(Operation::Merge | Operation::CherryPick | Operation::Revert)
         ) {
-            self.git.commit.prefilled = false;
+            // 正在提交时信息由提交的结果清空。
+            if self.git.commit.busy {
+                return;
+            }
+            self.git.commit.prefilled = None;
+            if untouched {
+                self.git.commit.message.set_text("");
+                self.git.commit.template_used();
+            }
             return;
         }
-        if self.git.commit.prefilled || !self.git.commit.message_unwritten() {
+        let wanted = match self.git.commit.prefilled {
+            Some(_) => untouched && self.git.commit.prefilled_at != stopped_at,
+            None => self.git.commit.message_unwritten(),
+        };
+        if !wanted {
             return;
         }
         let (Some(root), Some(git)) = (self.git.root.as_deref(), self.git.tool.get()) else {
             return;
         };
-        if let Some(message) = git.merge_message(root) {
-            self.git.commit.message.set_text(&message);
-            self.git.commit.prefilled = true;
+        let message = git.merge_message(root);
+        self.git.commit.prefilled_at = stopped_at;
+        if message != self.git.commit.prefilled {
+            let text = message.as_deref().unwrap_or_default();
+            self.git.commit.message.set_text(text);
+            self.git.commit.prefilled = message;
         }
     }
 

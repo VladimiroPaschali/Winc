@@ -41,6 +41,8 @@ pub(crate) struct ColorPicker {
     ink: Option<(u64, usize)>,
     /// 当前颜色字面量在文档中的字符范围；实时修改后随之更新。
     pub range: Range<usize>,
+    /// `range` 对应的文档版本。
+    revision: u64,
     /// 当前输出格式。
     pub format: ColorFormat,
     /// 色相（0.0..360.0）。
@@ -253,10 +255,12 @@ impl App {
         ink: Option<(u64, usize)>,
     ) {
         let (h, s, v, alpha) = rgba_to_hsva(rgba);
+        let revision = self.editor.document(doc).map_or(0, |doc| doc.revision);
         self.overlays.color_picker = Some(ColorPicker {
             doc,
             ink,
             range,
+            revision,
             format,
             h,
             s,
@@ -268,6 +272,12 @@ impl App {
             undo_grouped: false,
         });
         self.request_redraw();
+    }
+
+    /// 文档是否在取色器之外被修改过，此时 `range` 不再可靠。
+    fn color_picker_stale(&self, picker: &ColorPicker) -> bool {
+        picker.ink.is_none()
+            && (self.editor.document(picker.doc)).is_none_or(|doc| doc.revision != picker.revision)
     }
 
     /// 关闭取色器浮窗；`revert` 为 `true` 且已改动时恢复打开前的原始色值与格式。
@@ -282,6 +292,7 @@ impl App {
         }
         if revert
             && picker.undo_grouped
+            && !self.color_picker_stale(&picker)
             && self.editor.active().is_some_and(|doc| doc.id == picker.doc)
         {
             self.run(winc_editor::Command::Undo);
@@ -298,6 +309,10 @@ impl App {
         if !parts.panel.contains(x, y) {
             self.close_color_picker(false);
             return false;
+        }
+        if self.color_picker_stale(picker) {
+            self.close_color_picker(false);
+            return true;
         }
         let mut picker = self.overlays.color_picker.take().unwrap();
         let drag = [
@@ -330,6 +345,12 @@ impl App {
 
     /// 处理取色器浮窗内的鼠标拖动；返回是否正在拖动取色器。
     pub(in crate::app) fn drag_color_picker(&mut self, x: f32, y: f32) -> bool {
+        if (self.overlays.color_picker.as_ref())
+            .is_some_and(|picker| picker.drag.is_some() && self.color_picker_stale(picker))
+        {
+            self.close_color_picker(false);
+            return true;
+        }
         let Some(mut picker) = self.overlays.color_picker.take() else {
             return false;
         };
@@ -403,6 +424,7 @@ impl App {
         picker.range = start..new_end;
         if let Some(doc) = self.editor.document_mut(picker.doc) {
             doc.selection = winc_core::Selection::new(new_end, new_end);
+            picker.revision = doc.revision;
         }
     }
 }
@@ -485,5 +507,47 @@ mod tests {
                 .to_string(),
             "a { color: #ff0000; }"
         );
+    }
+
+    /// 取色期间撤销后不再按旧范围写回，按 `Esc` 也不撤销之前的修改。
+    #[test]
+    fn color_picker_stops_writing_after_the_text_changed_elsewhere() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("style.css");
+        std::fs::write(&file, "a { color: #f00; }").unwrap();
+        let mut app = App::for_test(
+            winc_editor::Editor::default(),
+            winc_config::Config::default(),
+        );
+        app.open_path(&file);
+        app.run(winc_editor::Command::Insert(" ".into()));
+        let hit = SwatchHit {
+            doc: app.editor.active().unwrap().id,
+            line: 0,
+            col: 12,
+            rect: Rect::new(0.0, 0.0, 12.0, 12.0),
+        };
+        let text = |app: &App| app.editor.active().unwrap().text_range(0, usize::MAX);
+        let before = text(&app);
+        for revert in [false, true] {
+            let doc = app.editor.active_mut().unwrap();
+            doc.update_swatches(std::slice::from_ref(&(0..1)), true);
+            app.open_color_picker(hit);
+            let picker = app.overlays.color_picker.as_ref().unwrap();
+            let bar = picker
+                .parts(app.layout.window.w, app.layout.window.h)
+                .sv_box;
+            assert!(app.press_color_picker(bar.x + 9.0, bar.y + 9.0));
+            assert_ne!(text(&app), before);
+            app.run(winc_editor::Command::Undo);
+            assert_eq!(text(&app), before);
+            if revert {
+                app.close_color_picker(true);
+            } else {
+                assert!(app.drag_color_picker(bar.x + 30.0, bar.y + 30.0));
+            }
+            assert_eq!(text(&app), before);
+            assert!(app.overlays.color_picker.is_none());
+        }
     }
 }

@@ -137,8 +137,33 @@ pub(super) enum NumberFormat {
         time: bool,
         seconds: bool,
     },
+    /// 经过的时间（`[h]:mm`）：从单位 `first` 写到 `last`，满一天也不进位。
+    Elapsed { first: TimeUnit, last: TimeUnit },
     /// 百分比，括号中是小数位数。
     Percent(usize),
+}
+
+/// 时间的单位。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum TimeUnit {
+    Hours,
+    Minutes,
+    Seconds,
+}
+
+impl TimeUnit {
+    /// 方括号中的文字 `inner` 全是同一个 `h`、`m` 或 `s` 时返回对应的单位。
+    fn of(inner: &str) -> Option<Self> {
+        let first = inner.chars().next()?;
+        let unit = match first.to_ascii_lowercase() {
+            'h' => Self::Hours,
+            'm' => Self::Minutes,
+            's' => Self::Seconds,
+            _ => return None,
+        };
+        let same = inner.chars().all(|c| c.eq_ignore_ascii_case(&first));
+        same.then_some(unit)
+    }
 }
 
 /// 共享字符串表：每项是一段文字，由 `<si>` 中各段 `<t>` 连成，不含注音 `<rPh>`。
@@ -221,7 +246,11 @@ fn builtin(id: u32) -> NumberFormat {
         // 14–17 是日期；27–36、50–58 是东亚语言版本中的日期。
         14..=17 | 27..=36 | 50..=58 => date(true, false, false),
         18 | 20 => date(false, true, false),
-        19 | 21 | 45..=47 => date(false, true, true),
+        19 | 21 | 45 | 47 => date(false, true, true),
+        46 => NumberFormat::Elapsed {
+            first: TimeUnit::Hours,
+            last: TimeUnit::Seconds,
+        },
         22 => date(true, true, false),
         _ => NumberFormat::General,
     }
@@ -251,11 +280,15 @@ const MAX_MERGES: usize = 10_000;
 /// 还会失败。30 位是电子表格软件的数字格式允许的最大小数位数。
 const MAX_DECIMALS: usize = 30;
 
+/// 日期序列号的上限（天，不含）：最后一天 9999-12-31 是 2958465。
+const SERIAL_END: f64 = 2_958_466.0;
+
 /// 自定义格式代码 `code` 对应的格式：去掉引号中的文字、方括号中的条件和颜色、转义的字符后，
-/// 有年、日或月是日期，有时、秒是时间，有 `%` 是百分比。
+/// 有年、日或月是日期，有时、秒是时间，有 `%` 是百分比。方括号中只有时、分或秒的是经过的时间。
 pub(super) fn classify(code: &str) -> NumberFormat {
     // 正数、负数、零各一段时只看第一段。
     let mut plain = String::new();
+    let mut elapsed = None;
     let mut chars = code.chars();
     while let Some(c) = chars.next() {
         match c {
@@ -267,11 +300,8 @@ pub(super) fn classify(code: &str) -> NumberFormat {
                 }
             }
             '[' => {
-                for c in chars.by_ref() {
-                    if c == ']' {
-                        break;
-                    }
-                }
+                let inner: String = chars.by_ref().take_while(|&c| c != ']').collect();
+                elapsed = TimeUnit::of(&inner).or(elapsed);
             }
             '\\' | '_' | '*' => {
                 chars.next();
@@ -281,6 +311,16 @@ pub(super) fn classify(code: &str) -> NumberFormat {
         }
     }
     let has = |c: char| plain.contains(c);
+    if let Some(first) = elapsed {
+        let last = if has('s') {
+            TimeUnit::Seconds
+        } else if has('m') {
+            TimeUnit::Minutes
+        } else {
+            first
+        };
+        return NumberFormat::Elapsed { first, last };
+    }
     let time = has('h') || has('s');
     let date = has('y') || has('d') || (has('m') && !time);
     if date || time {
@@ -550,7 +590,29 @@ pub(super) fn format_number(number: f64, format: NumberFormat, date1904: bool) -
             time,
             seconds,
         } => date_time(number, date1904, date, time, seconds).unwrap_or_else(|| general(number)),
+        NumberFormat::Elapsed { first, last } => {
+            elapsed(number, first, last).unwrap_or_else(|| general(number))
+        }
     }
+}
+
+/// 把天数 `days` 写成经过的时间：从 `first` 写到 `last`，`first` 不进位。超出范围时返回 `None`。
+fn elapsed(days: f64, first: TimeUnit, last: TimeUnit) -> Option<String> {
+    if !(-SERIAL_END..SERIAL_END).contains(&days) {
+        return None;
+    }
+    let total = (days * 86_400.0).round() as i64;
+    let sign = if total < 0 { "-" } else { "" };
+    let total = total.abs();
+    let (h, m, s) = (total / 3600, total / 60, total % 60);
+    Some(match (first, last) {
+        (TimeUnit::Hours, TimeUnit::Hours) => format!("{sign}{h}"),
+        (TimeUnit::Hours, TimeUnit::Minutes) => format!("{sign}{h}:{:02}", m % 60),
+        (TimeUnit::Hours, TimeUnit::Seconds) => format!("{sign}{h}:{:02}:{s:02}", m % 60),
+        (TimeUnit::Minutes, TimeUnit::Seconds) => format!("{sign}{m}:{s:02}"),
+        (TimeUnit::Minutes, _) => format!("{sign}{m}"),
+        (TimeUnit::Seconds, _) => format!("{sign}{total}"),
+    })
 }
 
 /// 按常规格式写出 `number`：最多 15 位有效数字，去掉末尾的 0，`0.1 + 0.2` 写成 `0.3`。
@@ -572,8 +634,8 @@ pub(super) fn date_time(
     time: bool,
     seconds: bool,
 ) -> Option<String> {
-    // 序列号的范围是 0 到 9999-12-31（2958465 天）；超出时按常规数字显示。
-    if !(0.0..2_958_466.0).contains(&serial) {
+    // 超出范围时按常规数字显示。
+    if !(0.0..SERIAL_END).contains(&serial) {
         return None;
     }
     let mut total = (serial * 86_400.0).round() as i64;

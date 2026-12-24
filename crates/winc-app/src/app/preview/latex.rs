@@ -245,7 +245,7 @@ impl App {
                 let _ = proxy.send_event(UserEvent::Latex);
             }
         };
-        winc_editor::background::spawn(move || {
+        winc_editor::background::spawn_blocking(move || {
             let text = rope.to_string();
             let tool = tool.map_or_else(|| latex::find(&shell, setting.as_deref()), Ok);
             let mut built = Built {
@@ -790,6 +790,10 @@ fn compile(
     let _turn = turn
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    // 等待期间已被更新的编译取代。
+    if cancel.is_cancelled() {
+        return None;
+    }
     let run = |text: &String| {
         approved
             .iter()

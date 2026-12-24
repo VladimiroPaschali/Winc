@@ -150,24 +150,11 @@ impl App {
                 | Drag::TerminalGroupSplit { .. }
                 | Drag::TerminalListEdge { .. }
                 | Drag::OutlineDivider { .. }
+                | Drag::SectionDivider { .. }
                 | Drag::CommitDrawerDivider { .. }
-        );
-        let persist_layout = matches!(
-            self.pointer.drag,
-            Drag::TerminalDivider { .. }
-                | Drag::TerminalListEdge { .. }
-                | Drag::OutlineDivider { .. }
         );
         if matches!(self.pointer.drag, Drag::TerminalDivider { .. }) {
             self.terminal_dragging(false);
-        }
-        if matches!(self.pointer.drag, Drag::Splitter { .. }) {
-            self.remember_panel_width();
-        }
-        if matches!(self.pointer.drag, Drag::PluginPanelDivider { .. }) {
-            self.remember_plugin_panel_width();
-        }
-        if persist_layout {
             self.remember_session();
         }
         if matches!(self.pointer.drag, Drag::ImageResize) {
@@ -221,6 +208,10 @@ impl App {
             self.page_interaction(None);
         }
         let (continuous, fresh) = self.note_wheel_gesture(delta, phase);
+        // 按住修饰键转动滚轮不算单按修饰键。触控板的惯性事件在手指离开后仍会到达，不计入。
+        if !continuous {
+            self.input.taps = Default::default();
+        }
         let (x, y) = self.pointer.mouse;
         // 可以滚动的语言提示卡片在鼠标下：滚动卡片，卡片保持显示。触控板的手势只在开始于卡片上时
         // 滚动卡片：开始于别处的手势（含惯性滚动）途中，卡片可能出现在指针下。
@@ -293,6 +284,7 @@ impl App {
             self.with_pane(pane, wheel);
             self.refresh_pointer_hover();
             self.request_redraw();
+            self.pace_wheel_frame();
         } else if let Some(group) = self.terminal_group_at(x, y) {
             self.with_terminal_group(group, |app| {
                 if let Some(at) = app.terminal_pane_at(x, y) {
@@ -302,6 +294,7 @@ impl App {
                 }
             });
             self.request_redraw();
+            self.pace_wheel_frame();
         } else {
             wheel(self);
         }
@@ -457,12 +450,14 @@ impl App {
 
     /// 同时结束指针和页面上的滑钮拖动。
     pub(in crate::app) fn end_pointer_drag(&mut self) {
+        self.remember_dragged_size();
         if let Drag::PageSlider { doc, .. } = self.pointer.drag
             && let Some(page) = self.plugin_page_mut(doc)
         {
             page.controls.drag = None;
         }
         self.pointer.drag = Drag::None;
+        self.apply_due_panel_sizes();
     }
 }
 

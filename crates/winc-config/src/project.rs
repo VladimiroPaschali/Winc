@@ -193,11 +193,23 @@ pub fn write_project(path: &Path, folders: &[PathBuf]) -> io::Result<bool> {
     Ok(true)
 }
 
-/// `a` 和 `b` 是否为同一个目录：都能规范化时比较规范化后的路径。
+/// `a` 和 `b` 是否为同一个目录：都能规范化时比较规范化后的路径，否则按字面消去 `.` 和 `..`
+/// 后比较。
 fn same_dir(a: &Path, b: &Path) -> bool {
+    let lexical = |path: &Path| {
+        let mut out = PathBuf::new();
+        for part in path.components() {
+            match part {
+                Component::CurDir => {}
+                Component::ParentDir => _ = out.pop(),
+                other => out.push(other),
+            }
+        }
+        out
+    };
     match (crate::files::canonicalize(a), crate::files::canonicalize(b)) {
         (Ok(a), Ok(b)) => a == b,
-        _ => a == b,
+        _ => lexical(a) == lexical(b),
     }
 }
 

@@ -3,8 +3,8 @@
 //! 请求由 [`crate::askpass`] 从后台线程送达，通过表单对话框（[`FormKind::Question`]）答复。操作结束
 //! 时关闭未答复的对话框；用户关闭对话框表示取消，该操作随后的失败不按错误提示。
 
-use std::mem;
 use std::path::Path;
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::Sender;
 
 use winc_i18n::t;
@@ -394,7 +394,7 @@ impl App {
     /// 接受主机密钥必须由用户明确选择。
     pub(in crate::app) fn open_git_question(&mut self, id: u64, question: Question) {
         // 用户已取消过这个操作的询问：之后的询问同样按取消答复，不再弹出。
-        if self.git.branch.declined {
+        if self.git.branch.declined.load(Ordering::Relaxed) {
             return;
         }
         self.open_question(Asker::Git(id), question);
@@ -420,6 +420,12 @@ impl App {
             self.connect_dialog_steps_aside();
             // 同一张卡片换了一页：旧的一页淡出，询问淡入。
             self.turn_card(crate::app::animation::Card::Dialog);
+        }
+        // 克隆的表单让位给询问，克隆继续进行：关闭正在等待的表单会取消它。
+        if let Some(dialog) = &mut self.overlays.form_dialog
+            && matches!(dialog.kind, FormKind::Clone(_))
+        {
+            dialog.running = None;
         }
         self.close_form_dialog();
         let (name, focus) = match &prompt {
@@ -495,7 +501,7 @@ impl App {
         };
         let chosen = self.git.branch.remember.is_some() && dialog.checkout;
         if let Some(flag) = self.git.branch.remember.take() {
-            flag.store(dialog.checkout, std::sync::atomic::Ordering::Relaxed);
+            flag.store(dialog.checkout, Ordering::Relaxed);
         }
         if let Some(login) = login {
             self.keep_remote_password(login, &answer, chosen);
@@ -518,7 +524,7 @@ impl App {
     pub(super) fn decline_git_question(&mut self) {
         self.git.branch.remember = None;
         match self.git.branch.asking.take() {
-            Some((Asker::Git(_), _)) => self.git.branch.declined = true,
+            Some((Asker::Git(_), _)) => self.git.branch.declined.store(true, Ordering::Relaxed),
             Some((Asker::Remote, _)) => self.cancel_remote(),
             None => {}
         }
@@ -552,15 +558,17 @@ impl App {
         }
     }
 
-    /// 报告在仓库 `root` 中的操作失败：用户取消输入时提示已取消，否则显示 `message` 并提供查看
-    /// 完整输出的按钮；因仓库的配置不可信而被拒绝时改为提供信任的按钮。
+    /// 报告第 `id` 个操作在仓库 `root` 中失败：用户取消输入时提示已取消，否则显示 `message` 并
+    /// 提供查看完整输出的按钮，因仓库的配置不可信而被拒绝时改为提供信任的按钮。
     pub(in crate::app) fn report_git_failure(
         &mut self,
+        id: u64,
         root: Option<&Path>,
         what: &str,
         message: String,
     ) {
-        if mem::take(&mut self.git.branch.declined) {
+        let branch = &self.git.branch;
+        if branch.started == id && branch.declined.swap(false, Ordering::Relaxed) {
             self.flash(t!("git-op-canceled", what = what));
         } else {
             let action = self

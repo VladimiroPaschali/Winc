@@ -8,7 +8,7 @@ use winc_editor::scopes::Scope;
 use winc_editor::symbols::{Symbol, SymbolKind};
 use winc_lsp::{DocumentSymbol, InteractiveRequest, PositionEncoding, Request};
 
-use super::features::Feature;
+use super::features::{Failures, Feature, Lane, Pending};
 use super::*;
 
 /// 编辑后重新查询符号的等待时间（毫秒，240）。
@@ -29,8 +29,8 @@ struct Block {
 
 /// 某一文档版本的符号结果。
 struct Entry {
-    /// 最近一次请求的版本。
-    requested: u64,
+    /// 最近一次请求的版本，请求未得到应答时为 `None`。
+    requested: Option<u64>,
     /// 下列结果所属的版本；新结果到达之前保留上一版本的结果。
     revision: u64,
     /// 结果所属版本的行数，用于按编辑平移范围。
@@ -96,6 +96,8 @@ pub(super) struct Symbols {
     source: Option<(DocumentId, u64)>,
     /// 重新查询的时间。
     due: Option<Instant>,
+    /// 最近一次失败的查询。
+    failures: Failures,
     /// 当前版本或等待替换的旧版本缓存。
     cache: HashMap<DocumentId, Entry>,
 }
@@ -113,6 +115,8 @@ impl App {
             self.lsp.symbols.due = Some(now + SYMBOL_DELAY);
         }
         let due = self.lsp.symbols.due?;
+        let retry = self.lsp.symbols.failures.until(source.0, source.1);
+        let due = retry.map_or(due, |until| until.max(due));
         if now < due {
             return Some(due);
         }
@@ -135,9 +139,19 @@ impl App {
             .symbols
             .cache
             .get(&id)
-            .is_some_and(|entry| entry.requested == revision)
+            .is_some_and(|entry| entry.requested == Some(revision))
+            || (self.lsp.symbols.failures.until(id, revision))
+                .is_some_and(|until| Instant::now() < until)
         {
             return;
+        }
+        // 新查询取消其他文档尚未应答的查询，该文档再次显示时重新查询。
+        for session in self.lsp.sessions.values() {
+            if let Some(pending) = session.requests.get(&Lane::Symbols)
+                && let Some(entry) = self.lsp.symbols.cache.get_mut(&pending.doc)
+            {
+                entry.requested = None;
+            }
         }
         if self.request_lsp(Feature::Symbols, |_, caps| {
             (caps.interactive.symbols).then_some(Request::Interactive(InteractiveRequest::Symbols))
@@ -149,13 +163,29 @@ impl App {
             self.lsp.symbols.source = Some((id, revision));
             self.lsp.symbols.due = None;
             let entry = self.lsp.symbols.cache.entry(id).or_insert(Entry {
-                requested: revision,
+                requested: None,
                 revision,
                 lines: 0,
                 symbols: Vec::new(),
                 blocks: Vec::new(),
             });
-            entry.requested = revision;
+            entry.requested = Some(revision);
+        }
+    }
+
+    /// 查询被服务器拒绝或超时后，安排稍后重新查询。
+    pub(super) fn lsp_symbols_failed(&mut self, pending: &Pending) {
+        let state = &mut self.lsp.symbols;
+        let Some(entry) = (state.cache.get_mut(&pending.doc))
+            .filter(|entry| entry.requested == Some(pending.revision))
+        else {
+            return;
+        };
+        if state.failures.retry(pending) {
+            entry.requested = None;
+            if state.source == Some((pending.doc, pending.revision)) {
+                state.due = state.failures.until(pending.doc, pending.revision);
+            }
         }
     }
 
@@ -186,7 +216,7 @@ impl App {
             return;
         };
         let mut entry = Entry {
-            requested: revision,
+            requested: Some(revision),
             revision,
             lines: rope.len_lines(),
             symbols: Vec::new(),
@@ -260,6 +290,7 @@ impl App {
     /// 文档离开服务器后清除缓存和查询条件。
     pub(super) fn forget_symbols(&mut self, id: DocumentId) {
         self.lsp.symbols.cache.remove(&id);
+        self.lsp.symbols.failures.forget(id);
         if self.lsp.symbols.source.is_some_and(|source| source.0 == id) {
             self.lsp.symbols.source = None;
         }

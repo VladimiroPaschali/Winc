@@ -35,7 +35,11 @@ fn a_shell_exiting_in_another_group_closes_it_there() {
     let (mut app, dir, _log) = grouped("terminal-groups-exit");
     move_to_group(&mut app);
     app.focus_terminal_group(0);
-    app.terminal_message(FromHelper::Exited { tab: 2, code: 0 });
+    app.terminal_message(FromHelper::Exited {
+        tab: 2,
+        code: 0,
+        signal: None,
+    });
     assert_eq!(tab_ids(&app), [vec![1]]);
     assert_eq!(app.terminal.tab().map(|t| t.id), Some(1));
     assert!(app.terminal.primary.open);
@@ -48,11 +52,19 @@ fn a_shell_exiting_in_another_group_closes_it_there() {
 fn typed_shell_closes_on_nonzero_exit_while_untyped_crash_stays_open() {
     let (mut app, dir, _log) = grouped("terminal-nonzero-exit");
     app.terminal.tabs[1].typed = true;
-    app.terminal_message(FromHelper::Exited { tab: 2, code: 1 });
+    app.terminal_message(FromHelper::Exited {
+        tab: 2,
+        code: 1,
+        signal: None,
+    });
     assert_eq!(tab_ids(&app), [vec![1]]);
 
     app.terminal.tabs[0].typed = false;
-    app.terminal_message(FromHelper::Exited { tab: 1, code: 1 });
+    app.terminal_message(FromHelper::Exited {
+        tab: 1,
+        code: 1,
+        signal: None,
+    });
     assert_eq!(tab_ids(&app), [vec![1]]);
     assert_eq!(
         app.terminal.tabs[0].ended,

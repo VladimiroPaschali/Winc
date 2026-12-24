@@ -106,32 +106,37 @@ impl ModalPattern {
         })
     }
 
-    /// 返回第 `line` 行上的全部匹配（字符偏移），按起点排序。
+    /// 返回第 `line` 行上的匹配（字符偏移），按起点排序，到第一处起点不小于 `until` 的为止。
+    /// 从 `started` 起超过时间上限时返回 `None`。
     ///
     /// 从行首起依次查找：非空的匹配之后从其终点继续，空的匹配之后前进一个字符；跨行的模式
     /// 可以延伸到之后的行，起点仍在该行之内。
-    fn in_line(&self, text: &Content, line: usize) -> Vec<(usize, usize)> {
+    fn in_line(
+        &self,
+        text: &Content,
+        line: usize,
+        until: usize,
+        started: Instant,
+    ) -> Option<Vec<(usize, usize)>> {
         let start = text.line_start(line);
-        let content = text.line_content(line);
-        let mut haystack = content.slice().to_string();
-        let len = haystack.len();
-        if self.multiline {
-            let last = (line + FIND_LINES).min(text.line_count().saturating_sub(1));
-            for next in line + 1..=last {
-                haystack.push('\n');
-                haystack.push_str(&text.line_content(next).slice().to_string());
-            }
-        }
-        let chars = |byte: usize| haystack[..byte.min(haystack.len())].chars().count();
+        let (haystack, len) = self.haystack(text, line);
+        let mut chars = CharCursor::default();
         let mut found = Vec::new();
         let mut from = 0;
         while let Ok(Some((s, e))) = self.pattern.find_at(&haystack, from) {
             if s > len {
                 break;
             }
-            found.push((start + chars(s), start + chars(e)));
-            if e > len || s == len {
+            let hit = (
+                start + chars.at_byte(&haystack, s),
+                start + chars.at_byte(&haystack, e),
+            );
+            found.push(hit);
+            if e > len || s == len || hit.0 >= until {
                 break;
+            }
+            if found.len().is_multiple_of(256) && started.elapsed() > FIND_BUDGET {
+                return None;
             }
             from = if e > s {
                 e
@@ -139,13 +144,11 @@ impl ModalPattern {
                 s + haystack[s..].chars().next().map_or(1, char::len_utf8)
             };
         }
-        found
+        Some(found)
     }
 
-    /// 返回第 `line` 行上起点不小于字符偏移 `from` 的第一处匹配及其各分组的位置区间。
-    fn groups_at(&self, text: &Content, from: usize) -> Option<Vec<Option<(usize, usize)>>> {
-        let line = text.line_of(from);
-        let start = text.line_start(line);
+    /// 返回匹配第 `line` 行时查找的文字与该行自身的字节数：跨行的模式连同之后的若干行。
+    fn haystack(&self, text: &Content, line: usize) -> (String, usize) {
         let content = text.line_content(line);
         let mut haystack = content.slice().to_string();
         let len = haystack.len();
@@ -156,22 +159,96 @@ impl ModalPattern {
                 haystack.push_str(&text.line_content(next).slice().to_string());
             }
         }
-        let offset = (haystack.char_indices())
-            .nth(from - start)
-            .map_or(len, |(byte, _)| byte);
-        let groups = self.pattern.captures_at(&haystack, offset).ok()??;
+        (haystack, len)
+    }
+
+    /// 返回 `from` 所在的行上起点不小于字符偏移 `from` 的第一处匹配及其各分组的位置区间。
+    /// `held` 是文本 `revision` 上一次匹配的行，仍是同一行时沿用。
+    fn groups_at(
+        &self,
+        text: &Content,
+        from: usize,
+        revision: u64,
+        held: &mut Option<ModalLine>,
+    ) -> Option<Vec<Option<(usize, usize)>>> {
+        let line = text.line_of(from);
+        let start = text.line_start(line);
+        let key = (revision, line, self.multiline);
+        if held.as_ref().is_none_or(|held| held.key != key) {
+            let (haystack, len) = self.haystack(text, line);
+            *held = Some(ModalLine {
+                key,
+                haystack,
+                len,
+                chars: CharCursor::default(),
+            });
+        }
+        let ModalLine {
+            haystack,
+            len,
+            chars,
+            ..
+        } = held.as_mut()?;
+        let offset = chars.at_char(haystack, from - start);
+        let groups = self.pattern.captures_at(haystack, offset).ok()??;
         let (whole, _) = groups.first().copied().flatten()?;
-        if whole > len {
+        if whole > *len {
             return None;
         }
-        let chars = |byte: usize| start + haystack[..byte.min(haystack.len())].chars().count();
+        let mut at = |byte: usize| start + chars.at_byte(haystack, byte);
         Some(
             groups
                 .into_iter()
-                .map(|group| group.map(|(a, b)| (chars(a), chars(b))))
+                .map(|group| group.map(|(a, b)| (at(a), at(b))))
                 .collect(),
         )
     }
+}
+
+/// 一段文字中字节偏移与字符偏移的一组对应：换算只计上一次位置与新位置之间的字符。
+#[derive(Debug, Clone, Copy, Default)]
+struct CharCursor {
+    byte: usize,
+    char: usize,
+}
+
+impl CharCursor {
+    /// 移到 `text` 的字节偏移 `byte`，返回其字符偏移，超出时取文字的末尾。
+    fn at_byte(&mut self, text: &str, byte: usize) -> usize {
+        let byte = byte.min(text.len());
+        if byte >= self.byte {
+            self.char += text[self.byte..byte].chars().count();
+        } else {
+            self.char -= text[byte..self.byte].chars().count();
+        }
+        self.byte = byte;
+        self.char
+    }
+
+    /// 移到 `text` 的字符偏移 `char`，返回其字节偏移，超出时取文字的末尾。
+    fn at_char(&mut self, text: &str, char: usize) -> usize {
+        if char < self.char {
+            *self = Self::default();
+        }
+        let rest = &text[self.byte..];
+        let ahead = rest.char_indices().nth(char - self.char);
+        let byte = self.byte + ahead.map_or(rest.len(), |(byte, _)| byte);
+        self.at_byte(text, byte);
+        byte
+    }
+}
+
+/// [`Document::match_modal`] 上一次匹配的行，供在同一行上继续匹配时沿用。
+#[derive(Debug)]
+pub struct ModalLine {
+    /// 文本的版本、行号与是否连同之后的行。
+    key: (u64, usize, bool),
+    /// 查找的文字。
+    haystack: String,
+    /// 该行自身的字节数。
+    len: usize,
+    /// 上一次换算的位置。
+    chars: CharCursor,
 }
 
 impl Document {
@@ -329,7 +406,7 @@ impl Document {
         let expired = |scanned: usize| scanned % 256 == 255 && started.elapsed() > FIND_BUDGET;
         if forward {
             for (scanned, line) in (at..lines).enumerate() {
-                let found = pattern.in_line(text, line);
+                let found = pattern.in_line(text, line, from, started)?;
                 if let Some(hit) = found.into_iter().find(|hit| hit.0 >= from) {
                     return Some(hit);
                 }
@@ -340,7 +417,7 @@ impl Document {
             return None;
         }
         for (scanned, line) in (0..=at).rev().enumerate() {
-            let found = pattern.in_line(text, line);
+            let found = pattern.in_line(text, line, from, started)?;
             if let Some(hit) = found.into_iter().rev().find(|hit| hit.0 < from) {
                 return Some(hit);
             }
@@ -353,13 +430,16 @@ impl Document {
 
     /// 返回 `pattern` 在 `from` 所在的行上起点不小于 `from` 的第一处匹配及其各分组的位置区间。
     ///
-    /// 第 0 项是整个匹配，没有参与匹配的分组为 `None`；跨行的模式可以延伸到之后的行。
+    /// 第 0 项是整个匹配，没有参与匹配的分组为 `None`，跨行的模式可以延伸到之后的行。`held`
+    /// 保存匹配过的行，只能用于同一个文档。
     pub fn match_modal(
         &self,
         pattern: &ModalPattern,
         from: usize,
+        held: &mut Option<ModalLine>,
     ) -> Option<Vec<Option<(usize, usize)>>> {
-        pattern.groups_at(&self.text, from.min(self.text.end_pos()))
+        let from = from.min(self.text.end_pos());
+        pattern.groups_at(&self.text, from, self.revision, held)
     }
 
     /// 开始跟踪 `positions`（从小到大），替换已在跟踪的位置：之后的修改使这些位置随文本移动，

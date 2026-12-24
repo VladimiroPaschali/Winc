@@ -315,10 +315,10 @@ impl Pty {
         signal_group(self.pid, signal);
     }
 
-    /// 返回 shell 的退出码并回收子进程；还在运行时返回 `None`。
+    /// 返回 shell 的退出码和终止它的信号并回收子进程。还在运行时返回 `None`。
     ///
-    /// 被信号杀掉时退出码是 128 加信号编号。
-    pub fn try_wait(&self) -> Option<i32> {
+    /// 被信号杀掉时退出码是 128 加信号编号，信号编号同时单独给出。
+    pub fn try_wait(&self) -> Option<(i32, Option<u8>)> {
         let mut status = 0;
         // SAFETY: 只回收 `fork` 返回的这一个子进程，`status` 指向本地变量。
         let pid = unsafe { libc::waitpid(self.pid, &mut status, libc::WNOHANG) };
@@ -326,11 +326,12 @@ impl Pty {
             return None;
         }
         Some(if libc::WIFEXITED(status) {
-            libc::WEXITSTATUS(status)
+            (libc::WEXITSTATUS(status), None)
         } else if libc::WIFSIGNALED(status) {
-            128 + libc::WTERMSIG(status)
+            let signal = libc::WTERMSIG(status);
+            (128 + signal, u8::try_from(signal).ok())
         } else {
-            0
+            (0, None)
         })
     }
 

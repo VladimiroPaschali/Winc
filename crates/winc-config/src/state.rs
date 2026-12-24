@@ -9,10 +9,10 @@ use std::path::{Path, PathBuf};
 use crate::json::Json;
 
 /// 最近打开的目录的最大数量（个），全部列在「打开最近的项目」中。
-pub const MAX_RECENT: usize = 50;
+pub const MAX_RECENT: usize = 150;
 
-/// 最近打开的文件的最大数量（个），与最近目录相同，列在「打开最近的项目」的目录之后。
-pub const MAX_RECENT_FILES: usize = MAX_RECENT;
+/// 最近打开的文件的最大数量（个），列在「打开最近的项目」的目录之后。
+pub const MAX_RECENT_FILES: usize = 50;
 
 /// 项目名菜单列出的最近目录数（个），与徽章颜色数相同：菜单中的目录颜色互不相同。
 pub const RECENT_IN_MENU: usize = BADGE_COLORS;
@@ -188,6 +188,10 @@ pub struct State {
     pub panel_width: Option<f32>,
     /// 插件面板的宽度（逻辑像素），`None` 表示没有调整过。所有窗口共用，下次启动沿用。
     pub plugin_panel_width: Option<f32>,
+    /// 调整过的插件收缩栏高度（逻辑像素）。所有窗口和目录共用，下次启动沿用。
+    pub section_heights: BTreeMap<SessionSection, f32>,
+    /// 大纲和终端面板的大小。
+    pub panel_sizes: PanelSizes,
     /// 各类能预览的文件打开时的显示方式：键为种类（`markdown`、`svg`、`table`），值为
     /// `"split"`（分栏）或 `"preview"`（只看预览），没有记录的种类显示源代码。记录用户最近一次
     /// 在标签栏右端为该类文件选择的方式，下次启动沿用。
@@ -328,10 +332,10 @@ pub struct Session {
     pub sidebar_hidden: bool,
     /// 左侧文件树下方的大纲是否展开；没有记录过的目录为 `false`。
     pub outline_open: bool,
+    /// 文件树下方展开着的插件收缩栏。
+    pub sections: Vec<SessionSection>,
     /// 左侧文件树上方的「已打开的编辑器」面板是否显示；默认关闭。
     pub open_editors: bool,
-    /// 左侧大纲展开时的高度（逻辑像素）；0 表示默认值。
-    pub outline_height: f32,
     /// 开着这个目录的窗口关闭时的大小和位置；没有记录时用 [`State::window`]。
     pub window: Option<WindowFrame>,
     /// 编辑区拆分成的窗格；没有拆分时为 `None`。
@@ -348,7 +352,7 @@ pub struct Session {
     pub recent_files: Vec<PathBuf>,
 }
 
-/// 现场里的终端面板：各标签的工作目录（按标签栏中的顺序）、正在看的标签、面板开着没有、大小。
+/// 现场里的终端面板：各标签的工作目录（按标签栏中的顺序）、正在看的标签、面板开着没有。
 ///
 /// 恢复标签、目录和最近的输出，里面的程序不恢复。
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -367,12 +371,6 @@ pub struct TerminalSession {
     pub active: usize,
     /// 面板是否展开。
     pub open: bool,
-    /// 面板在编辑区下面时的高度（逻辑像素），0 表示默认值。
-    pub height: f32,
-    /// 面板在编辑区右边时的宽度（逻辑像素），0 表示默认值。
-    pub width: f32,
-    /// 终端标签排在右侧时竖向列表的宽度（逻辑像素），0 表示默认值。
-    pub list_width: f32,
     /// 面板是否最大化（铺满编辑区）。
     pub maximized: bool,
     /// 另一侧面板的展开状态。
@@ -675,6 +673,8 @@ impl State {
             .unwrap_or(false);
         state.panel_width = widths::read(root, "panelWidth");
         state.plugin_panel_width = widths::read(root, "pluginPanelWidth");
+        state.section_heights = sections::read_heights(root.get("sectionHeights"));
+        state.panel_sizes = PanelSizes::read(root);
         state.window = root
             .get("window")
             .and_then(Json::as_object)
@@ -918,6 +918,11 @@ impl State {
         }
         fields.extend(widths::json("panelWidth", self.panel_width));
         fields.extend(widths::json("pluginPanelWidth", self.plugin_panel_width));
+        if !self.section_heights.is_empty() {
+            let heights = sections::heights_json(&self.section_heights);
+            fields.push(("sectionHeights", heights));
+        }
+        fields.extend((self.panel_sizes.json()).map(|sizes| ("panelSizes", sizes)));
         if !self.preview_modes.is_empty() {
             let modes = self.preview_modes.iter();
             let modes = modes.map(|(kind, mode)| (kind.clone(), Json::String(mode.clone())));
@@ -1440,7 +1445,9 @@ mod plugins;
 mod recent;
 mod rename;
 mod repositories;
+mod sections;
 mod session;
+mod sizes;
 mod terminal;
 mod widths;
 pub mod writer;
@@ -1457,7 +1464,9 @@ pub use plugin_updates::PluginUpdate;
 pub use plugins::{ApprovalKey, PluginSource, RegistrySource, RegistryStatus};
 pub use repositories::SessionRepositories;
 use repositories::repositories_json;
+pub use sections::SessionSection;
 use session::read_session;
+pub use sizes::PanelSizes;
 use terminal::terminal_groups_json;
 pub use terminal::{TerminalEditor, TerminalGroup};
 

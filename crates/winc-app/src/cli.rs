@@ -310,7 +310,7 @@ pub const LINK_SCHEME: &str = "winc";
 ///
 /// 路径按百分号编码解码；查询（`?`）忽略，路径末尾没有位置时片段可以是行号锚点（`#L10-L20`）。
 /// Windows 路径写作 `winc://file/C:/目录/文件`。不是这种链接、路径不是绝对路径、是网络路径或
-/// 解码后不是 UTF-8 时返回 `None`。
+/// 远端主机的虚拟路径，或解码后不是 UTF-8 时返回 `None`。
 pub fn link(url: &str) -> Option<Target> {
     let (scheme, rest) = url.split_once("://")?;
     let rest = rest.strip_prefix("file")?;
@@ -331,6 +331,10 @@ pub fn link(url: &str) -> Option<Target> {
     }
     let mut target = target(OsString::from(path));
     target.pos = target.pos.or_else(|| goto::parse_anchor(fragment));
+    // 虚拟路径指定连接的主机，网页同样不能指定。打开时会消去 `..`，按消去之后的路径判断。
+    if winc_backend::is_remote(&winc_editor::given_path(&target.path)) {
+        return None;
+    }
     target.path.is_absolute().then_some(target)
 }
 

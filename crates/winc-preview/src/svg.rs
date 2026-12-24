@@ -511,7 +511,8 @@ impl Drawing {
     ) -> Result<Drawing, String> {
         // 先展开 DOCTYPE 中的实体，之后的 XML 解析不支持 DTD（见 `dtd`）。
         let text = dtd::expand(text)?;
-        if crate::xml::nesting_exceeds(&text, crate::xml::MAX_NESTING) {
+        // 格式错误的 DOCTYPE 由解析器在读到时报错，其后的元素不会解析。
+        if crate::xml::checked_nesting_exceeds(&text, crate::xml::MAX_NESTING) == Some(true) {
             return Err(winc_i18n::t!(
                 "preview-svg-nesting-too-deep",
                 max = crate::xml::MAX_NESTING

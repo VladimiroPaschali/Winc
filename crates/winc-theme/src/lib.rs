@@ -139,8 +139,10 @@ pub struct Palette {
     pub indent_guide_active: Color,
     /// 查找结果中非当前匹配的底色。
     pub search_match: Color,
-    /// 查找结果中当前匹配的底色，比 `search_match` 浓。
+    /// 查找结果中当前匹配的底色，比 `search_match` 更醒目。
     pub search_current: Color,
+    /// 滚动条标尺上查找结果的颜色。
+    pub search_ruler: Color,
     /// 配对括号的底色。
     pub match_brace: Color,
     /// 光标所在的词在其他位置的出现；比选区淡得多，并与括号匹配的灰色区分开。
@@ -373,6 +375,8 @@ struct Tokens {
     diff: [Option<Color>; 3],
     /// 当前标签是否带强调色；为 `false` 时是凸起的一块灰。
     tinted_tab: bool,
+    /// 文件树、搜索结果和 Git 列表的选中行是否带强调色；为 `false` 时使用中性灰。
+    tinted_rows: bool,
     /// 语法色：正文、关键字、类型、字符串、数字、注释、函数、装饰器、属性名、变量展开的起止符。
     ///
     /// 浅色主题的语法色按色相压暗：在卡片底色上对比度至少 6:1，注释至少 4.5:1，否则细笔画
@@ -410,9 +414,9 @@ const DELETED_LIGHT: Color = palettes::hex(0x70737D);
 
 const fn shade(mark: Color, card: Color, dark: bool) -> DiffShade {
     let t = if dark {
-        [0.21, 0.36, 0.36, 0.46, 0.75]
+        [0.16, 0.31, 0.30, 0.38, 0.72]
     } else {
-        [0.16, 0.40, 0.30, 0.48, 0.62]
+        [0.13, 0.29, 0.25, 0.34, 0.62]
     };
     DiffShade {
         line: mix(mark, card, t[0]),
@@ -525,16 +529,18 @@ impl Palette {
             warning: t.warning,
             status_message: t.text,
             hover: ink.alpha(if dark { 0.05 } else { 0.045 }),
-            selected: if dark {
-                mix(t.accent_fill, t.card, 0.32)
-            } else {
-                mix(t.accent_fill, t.card, 0.16)
+            selected: match (t.tinted_rows, dark) {
+                (true, true) => mix(t.accent_fill, t.card, 0.32),
+                (true, false) => mix(t.accent_fill, t.card, 0.16),
+                (false, true) => mix(ink, t.card, 0.18),
+                (false, false) => mix(ink, t.card, 0.15),
             },
             selected_inactive: mix(ink, t.card, if dark { 0.12 } else { 0.07 }),
-            selected_unfocused: if dark {
-                mix(t.accent_fill, t.card, 0.16)
-            } else {
-                mix(t.accent_fill, t.card, 0.08)
+            selected_unfocused: match (t.tinted_rows, dark) {
+                (true, true) => mix(t.accent_fill, t.card, 0.16),
+                (true, false) => mix(t.accent_fill, t.card, 0.08),
+                (false, true) => mix(ink, t.card, 0.12),
+                (false, false) => mix(ink, t.card, 0.105),
             },
             current_file: ink.alpha(if dark { 0.08 } else { 0.07 }),
             switch_off: ink.alpha(if dark { 0.16 } else { 0.14 }),
@@ -553,10 +559,23 @@ impl Palette {
             caret: if dark { mix(WHITE, t.text, 0.4) } else { BLACK },
             indent_guide: ink.alpha(if dark { 0.07 } else { 0.08 }),
             indent_guide_active: ink.alpha(if dark { 0.2 } else { 0.24 }),
-            // 查找结果取主题的 Git 新增色（绿）：黄色压低浓度叠在深色卡片上偏褐，蓝色又与选区、
-            // 选中行撞色，只有绿色既能看清又不与已有的标记混淆。
-            search_match: t.git[1].alpha(if dark { 0.34 } else { 0.24 }),
-            search_current: t.git[1].alpha(if dark { 0.62 } else { 0.46 }),
+            // 查找结果采用「淡黄（其余）+ 亮橙琥珀（当前）」双层对比：与蓝色选区/相同词、
+            // 绿色 Git 标记和红色错误都清晰区分，无需描边即可一眼定位当前匹配。
+            search_match: if dark {
+                Color::hex(0xE8B34A).alpha(0.18)
+            } else {
+                Color::hex(0xF5C542).alpha(0.24)
+            },
+            search_current: if dark {
+                Color::hex(0xFF9F1C).alpha(0.50)
+            } else {
+                Color::hex(0xFF9F1C).alpha(0.62)
+            },
+            search_ruler: if dark {
+                Color::hex(0xFFA726).alpha(0.88)
+            } else {
+                Color::hex(0xF08C00).alpha(0.85)
+            },
             match_brace: ink.alpha(if dark { 0.12 } else { 0.1 }),
             occurrence: t.accent.alpha(if dark { 0.14 } else { 0.1 }),
             scrollbar: ink.alpha(if dark { 0.16 } else { 0.18 }),
@@ -932,8 +951,6 @@ pub const TOOLTIP_DELAY: Duration = Duration::from_millis(500);
 ///
 /// 取常见代码编辑器的默认悬停延迟 300 ms：比按钮提示短，说明在鼠标停稳后更快出现。
 pub const LSP_HOVER_DELAY: Duration = Duration::from_millis(300);
-/// 行尾 Git Blame 悬停卡片的延迟（900 ms）：卡片较大、带 diff 预览，比普通按钮提示更克制，避免扫过或点行尾时误触。
-pub const BLAME_HOVER_DELAY: Duration = Duration::from_millis(900);
 /// 鼠标在 Markdown 预览的标题指示条上停留至标题列表展开的时长（毫秒）。
 ///
 /// 取自调参：短于 [`TOOLTIP_DELAY`]，展开前的等待几乎不可察觉；长于鼠标横向移过指示条（宽约 34

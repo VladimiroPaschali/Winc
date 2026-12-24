@@ -84,6 +84,7 @@ pub(super) fn command_label(command: MenuCommand) -> &'static str {
         | MenuCommand::PluginPick(_) => "",
         MenuCommand::PickPluginFolder => t!("settings-plugin-pick-folder"),
         MenuCommand::PickPluginArchive => t!("settings-plugin-pick-archive"),
+        MenuCommand::PluginCategory(category) => winc_layout::plugin_category_label(category),
         MenuCommand::InstallPluginGit => t!("settings-plugin-install-git"),
         MenuCommand::PickDevelopmentPluginFolder => t!("settings-plugin-install-development"),
         MenuCommand::NewPlugin => t!("settings-plugin-new"),
@@ -153,6 +154,7 @@ pub(super) fn command_label(command: MenuCommand) -> &'static str {
         }
         MenuCommand::OutlinePosition(position) => winc_layout::outline_position_label(position),
         MenuCommand::MoveOutline(position) => winc_layout::outline_move_label(position),
+        MenuCommand::ToggleOutline => t!("workspace-outline-show"),
         MenuCommand::MoveAuxTabs(true) => t!("workspace-aux-move-right"),
         MenuCommand::MoveAuxTabs(false) => t!("workspace-aux-move-bottom"),
         MenuCommand::TerminalPosition(false) => t!("settings-terminal-position-bottom"),

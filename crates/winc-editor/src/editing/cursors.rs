@@ -642,8 +642,21 @@ impl Document {
         tab_width: usize,
         auto_pairs: winc_config::AutoPairs,
     ) {
+        self.execute_each_with(command, page_lines, tab_width, auto_pairs, true);
+    }
+
+    /// 同 [`Self::execute_each`]；`record_extra` 为假时不在撤销事务中记录其余选区（联动编辑
+    /// 撤销后不残留多光标）。
+    pub(super) fn execute_each_with(
+        &mut self,
+        command: Command,
+        page_lines: usize,
+        tab_width: usize,
+        auto_pairs: winc_config::AutoPairs,
+        record_extra: bool,
+    ) {
         if command.is_edit() {
-            self.edit_each(command, tab_width, auto_pairs);
+            self.edit_each(command, tab_width, auto_pairs, record_extra);
             return;
         }
 
@@ -670,6 +683,7 @@ impl Document {
         command: Command,
         tab_width: usize,
         auto_pairs: winc_config::AutoPairs,
+        record_extra: bool,
     ) {
         self.keep_provisional_for_command();
         let (all, primary) = self.selections();
@@ -680,7 +694,11 @@ impl Document {
             command => command,
         };
         let units = self.units(&all, primary, scope, &command);
-        let pieces = self.pieces(&command, all.len());
+        let pieces = if record_extra {
+            self.pieces(&command, all.len())
+        } else {
+            None
+        };
 
         let before = all[primary];
         let extra_before: Vec<Selection> = others(&all, primary);
@@ -701,7 +719,10 @@ impl Document {
         for unit in order {
             let members = unit.members.clone();
             let selections = &current.selections;
-            self.selection = if members.len() == 1 {
+            // 合并行时同一行的几个光标等同于一个光标。
+            let joined = matches!(command, Command::JoinLines)
+                && selections[members.clone()].iter().all(Selection::is_empty);
+            self.selection = if members.len() == 1 || joined {
                 selections[members.start]
             } else {
                 self.line_span(selections[members.clone()].iter().copied())
@@ -764,8 +785,10 @@ impl Document {
                 EditKind::Other
             },
         );
-        transaction.extra_before = extra_before;
-        transaction.extra_after = others(&merged, primary);
+        if record_extra {
+            transaction.extra_before = extra_before;
+            transaction.extra_after = others(&merged, primary);
+        }
         self.history.push(transaction);
         self.after_change(first);
         self.set_selections(merged, primary);
@@ -944,7 +967,8 @@ impl Document {
     /// 不在词上时返回 `None`。
     fn word_around(&self, pos: usize) -> Option<(usize, usize)> {
         let (a, b) = movement::word_at(&self.text, pos);
-        let word = a < b && self.text.substring(a, b).chars().all(is_word_char);
+        let part = |c| is_word_char(c) || movement::is_attached(c);
+        let word = a < b && self.text.substring(a, b).chars().all(part);
         word.then_some((a, b))
     }
 
@@ -987,9 +1011,11 @@ impl Document {
         each_byte_match(rope, needle.as_bytes(), rope.char_to_byte(from), |at| {
             let start = rope.byte_to_char(at);
             if whole_word {
-                let before = start.checked_sub(1).and_then(|c| rope.get_char(c));
+                let before = (rope.chars_at(start).reversed()).find(|&c| !movement::is_attached(c));
                 let after = rope.get_char(start + len);
-                if before.is_some_and(is_word_char) || after.is_some_and(is_word_char) {
+                if before.is_some_and(is_word_char)
+                    || after.is_some_and(|c| is_word_char(c) || movement::is_attached(c))
+                {
                     return true;
                 }
             }

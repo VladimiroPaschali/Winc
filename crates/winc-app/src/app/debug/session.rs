@@ -833,6 +833,10 @@ impl App {
             return;
         }
         for doc in &self.editor.documents {
+            // 这些标签的断点还在 `Editor::bookmarks` 中，文档里没有。
+            if doc.is_pending() || doc.unsupported.is_some() {
+                continue;
+            }
             let Some(path) = &doc.path else {
                 continue;
             };

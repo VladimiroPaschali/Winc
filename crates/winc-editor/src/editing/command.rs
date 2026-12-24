@@ -264,6 +264,11 @@ impl Document {
             self.record_cursors();
         }
 
+        if self.linked.is_some() && self.execute_linked(&command, page_lines, tab_width, auto_pairs)
+        {
+            return;
+        }
+
         // `Command::Duplicate` 的事务已包含全部选区。
         let whole = matches!(command, Command::Undo | Command::Redo | Command::Duplicate);
         if self.has_cursors() && !whole {
@@ -631,7 +636,7 @@ impl Document {
 }
 
 /// 把外部文本中的换行统一为 `line_ending`；一致时直接借用原文。
-pub(crate) fn normalize_newlines<'a>(s: &'a str, line_ending: &str) -> Cow<'a, str> {
+pub fn normalize_newlines<'a>(s: &'a str, line_ending: &str) -> Cow<'a, str> {
     if !s.contains('\r') && line_ending == "\n" {
         return Cow::Borrowed(s);
     }

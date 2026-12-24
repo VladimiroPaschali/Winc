@@ -34,7 +34,7 @@ pub(crate) use git_menus::{GitMenuTarget, GitObject};
 pub(crate) use icons::ICON_EDGE;
 pub(crate) use icons::Icon;
 pub(crate) use icons::IconResult;
-pub(super) use icons::{load_icons, load_page_icons};
+pub(super) use icons::{load_file_icons, load_icons, load_page_icons};
 pub(crate) use overflow::MORE_BUTTON;
 pub(super) use root::Listings;
 pub(crate) use root::RootEntries;
@@ -479,7 +479,9 @@ impl App {
         let (name, language, directory) = match target {
             PluginTarget::Active => self.editor.active().map_or((None, None, false), |doc| {
                 (
-                    doc.path.as_deref().and_then(winc_editor::file_name),
+                    (doc.path.as_deref())
+                        .or_else(|| self.plugin_page_file(doc.id))
+                        .and_then(winc_editor::file_name),
                     Some(doc.highlighter.language().id),
                     false,
                 )
@@ -549,7 +551,7 @@ impl App {
 
     /// 在第 `index` 个命令及同一标识的其他条目中找出在 `at` 处可以运行的一个。都不能运行时
     /// 返回其中一个条目的序号和原因：优先取支持运行主机系统的条目。命令不存在时为 `None`。
-    fn interface_command_or_need(
+    pub(super) fn interface_command_or_need(
         &self,
         index: usize,
         at: PluginTarget<'_>,

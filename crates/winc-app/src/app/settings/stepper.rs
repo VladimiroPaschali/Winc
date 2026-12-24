@@ -17,6 +17,9 @@ const LINE_HEIGHT_DIVISIONS: f32 = 10.0;
 /// 设置页中等待模型响应的时间每次调整的量（秒）：取自调参，逐秒调整过细。
 const AI_TIMEOUT_STEP: u64 = 10;
 
+/// 设置页中行尾追溯悬浮延迟每次调整的量（毫秒）。
+const BLAME_HOVER_DELAY_STEP: u64 = 100;
+
 /// 把 `value` 加 1（`up` 为 `true`）或减 1，结果限制在 `range` 之内。
 pub(super) fn step(value: f32, up: bool, range: RangeInclusive<f32>) -> f32 {
     let next = if up { value + 1.0 } else { value - 1.0 };
@@ -118,6 +121,12 @@ impl App {
             Setting::GitScanDepth => (
                 self.repository_scan_depth() as f32,
                 Config::REPOSITORY_SCAN_DEPTH_RANGE,
+            ),
+            Setting::GitInlineBlameHoverDelay => (
+                self.config
+                    .git_inline_blame_hover_delay
+                    .unwrap_or(Config::GIT_INLINE_BLAME_HOVER_DELAY) as f32,
+                Config::GIT_INLINE_BLAME_HOVER_DELAY_RANGE,
             ),
             Setting::LspInitializeTimeout => (
                 self.config
@@ -243,6 +252,16 @@ impl App {
                     self.config.ai_timeout.unwrap_or(Config::AI_TIMEOUT),
                     AI_TIMEOUT_STEP,
                     Config::AI_TIMEOUT_RANGE,
+                    up,
+                ));
+            }
+            Setting::GitInlineBlameHoverDelay => {
+                self.config.git_inline_blame_hover_delay = Some(step_u64(
+                    self.config
+                        .git_inline_blame_hover_delay
+                        .unwrap_or(Config::GIT_INLINE_BLAME_HOVER_DELAY),
+                    BLAME_HOVER_DELAY_STEP,
+                    Config::GIT_INLINE_BLAME_HOVER_DELAY_RANGE,
                     up,
                 ));
             }

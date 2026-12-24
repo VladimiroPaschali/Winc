@@ -56,6 +56,7 @@ fn draw_card(app: &mut App, frame: &mut Frame<'_>, layout: &PluginInputLayout) {
     let subtitle = dialog.plugin_name.clone();
     let hover = dialog.hover;
     let focus = dialog.focus;
+    let keyboard = dialog.keyboard;
     let remember = dialog.remember;
     let chosen = matches!(dialog.mode, PluginInputMode::Choose(_)).then(|| dialog.chosen_state());
     let choose_description = dialog.choose_description();
@@ -407,7 +408,7 @@ fn draw_card(app: &mut App, frame: &mut Frame<'_>, layout: &PluginInputLayout) {
         ),
         PluginInputPart::Close => (None, card, RADIUS_ROW + 2.0),
     };
-    if let Some(rect) = ring {
+    if keyboard && let Some(rect) = ring {
         super::dialog::focus_outline(frame, rect.inset(-2.0, -2.0), radius, p.accent, clip);
     }
 }

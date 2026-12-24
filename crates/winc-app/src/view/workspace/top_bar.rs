@@ -22,7 +22,7 @@ impl App {
             }
             PageTabIcon::File(name) => {
                 let pos = (center.0 - icons::FILE_WIDTH / 2.0, center.1);
-                draw_file_icon(frame, &self.palette, pos, name, clip);
+                draw_file_icon(frame, self, pos, name, clip);
             }
         }
     }
@@ -439,7 +439,7 @@ fn draw_tabs(app: &mut App, frame: &mut Frame<'_>) {
                 app.draw_page_tab_symbol(frame, symbol, c, p.text_muted, clip);
                 icon.0 + icons::FILE_WIDTH + 7.0
             } else {
-                draw_file_icon(frame, p, icon, &ghost.icon, clip) + 7.0
+                draw_file_icon(frame, app, icon, &ghost.icon, clip) + 7.0
             };
             let color = if ghost.active { p.text } else { p.text_muted };
             ui_text(frame, app, text_x, tab, &ghost.name, color, clip);
@@ -721,7 +721,7 @@ fn draw_tab(
         app.draw_page_tab_icon(frame, doc, c, p.text_muted, view);
         icon.0 + icons::FILE_WIDTH + 7.0
     } else {
-        draw_file_icon(frame, p, icon, &tab_icon_name(doc), view) + 7.0
+        draw_file_icon(frame, app, icon, &tab_icon_name(doc), view) + 7.0
     };
     let plain = if (active && !behind) || marked {
         p.text

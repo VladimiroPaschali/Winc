@@ -103,10 +103,19 @@ pub fn create_dir_all(path: impl AsRef<Path>) -> io::Result<()> {
 /// # Errors
 ///
 /// `path` 已存在时返回 [`io::ErrorKind::AlreadyExists`]；其余与创建和写入文件相同。
+/// 文件位于 Windows 而名字含冒号时返回 [`io::ErrorKind::InvalidInput`]。
 pub fn create_new(path: impl AsRef<Path>, contents: &[u8]) -> io::Result<()> {
     let path = path.as_ref();
     if let Some(at) = locate(path) {
         return remote::connection(&at.target)?.create_new(&at.path, contents);
+    }
+    // Windows 把冒号后的部分当作备用数据流的名字，内容不会写进看得见的文件。
+    let name = path.file_name().unwrap_or_default();
+    if cfg!(windows) && name.as_encoded_bytes().contains(&b':') {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "a file name cannot contain a colon",
+        ));
     }
     let mut file = std::fs::OpenOptions::new()
         .write(true)

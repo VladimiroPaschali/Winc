@@ -347,7 +347,7 @@ pub(in crate::view) fn draw_rows(
             Rect::new(label_x, row.y, (right - label_x).max(0.0), row.h).intersect(clip);
 
         let cy = icon_center_y(app, row, app.fonts.ui);
-        draw_file_icon(frame, p, (label_x, cy), file_name(place), label_clip);
+        draw_file_icon(frame, app, (label_x, cy), file_name(place), label_clip);
         let color = if selected { p.text } else { p.text_muted };
         ui_text(
             frame,

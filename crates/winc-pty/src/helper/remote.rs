@@ -116,7 +116,11 @@ impl Helper {
             messages.push(match end {
                 Some(code) => {
                     tab.exited(code);
-                    FromHelper::Exited { tab: id, code }
+                    FromHelper::Exited {
+                        tab: id,
+                        code,
+                        signal: None,
+                    }
                 }
                 None => {
                     tab.input.clear();

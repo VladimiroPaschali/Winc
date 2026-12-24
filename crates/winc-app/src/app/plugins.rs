@@ -24,8 +24,10 @@ mod contributions;
 pub(in crate::app) use contributions::LoadedLocalization;
 pub(crate) mod dialogs;
 pub(in crate::app) mod discover;
+mod dock_pages;
 mod docs;
 mod editor_defaults;
+mod file_icons;
 pub(crate) mod file_pages;
 mod git;
 mod grants;
@@ -62,6 +64,7 @@ pub(crate) mod running;
 pub(crate) mod save_commands;
 mod scaffold;
 pub(crate) mod secrets;
+pub(crate) mod section_pages;
 mod settings;
 mod shortcuts;
 pub(crate) mod sidebar_pages;
@@ -126,6 +129,8 @@ struct CatalogAssets {
     icons: Vec<Option<interface::Icon>>,
     /// 各页面的 SVG 图标，顺序同清单中的页面。
     page_icons: Vec<Option<interface::Icon>>,
+    /// 各文件图标条目的 SVG 图标，顺序同清单中的条目。
+    file_icons: Vec<Option<interface::Icon>>,
 }
 
 /// 一个安装目录及其清单读取结果。
@@ -547,6 +552,8 @@ pub(crate) struct Plugins {
     docs: docs::DocTabs,
     /// 本窗口打开的插件页面。
     pages: pages::PluginPages,
+    /// 终端停靠栏中的页面标签。
+    dock: dock_pages::DockPages,
     previews: preview_pages::Previews,
     /// 本窗口运行着的代码插件进程。
     code: code::CodeProcesses,
@@ -934,6 +941,7 @@ impl App {
             | Setting::PluginEditInputs(index)
             | Setting::PluginForgetInputs(index) => !self.settings.listed.plugin_has_inputs(index),
             Setting::PluginUpdateAll => self.settings.listed.plugin_update_count() == 0,
+            Setting::PluginCategory => !self.settings.listed.has_plugin_categories(),
             Setting::PluginRun(index, run) => self.settings.listed.plugin_run(index, run).is_none(),
             setting if setting.page() == SettingsPage::Plugins => !self.plugins_enabled(),
             _ => false,
@@ -1047,13 +1055,6 @@ impl App {
         self.plugins.as_ref()?.catalog.as_ref()?.plugins.get(index)
     }
 
-    pub(super) fn plugin_on(&self, index: usize) -> bool {
-        self.plugins
-            .as_ref()
-            .and_then(|plugins| plugins.on.get(index))
-            == Some(&PluginStatus::On)
-    }
-
     fn plugin_details(&self, index: usize) -> Option<(String, String, winc_layout::PluginPageRow)> {
         let plugin = self.plugin_at(index)?;
         let current = *self.plugins.as_ref()?.on.get(index)?;
@@ -1088,6 +1089,7 @@ impl App {
                 summary.extend([version.clone(), manifest.id.clone()]);
                 page.version = Some(version);
                 page.id = Some(manifest.id.clone());
+                page.categories.clone_from(&manifest.categories);
                 if !plugin.development
                     && let Some(notice) = self
                         .state

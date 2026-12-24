@@ -32,6 +32,8 @@ pub(in crate::view) fn draw_combined(app: &mut App, frame: &mut Frame<'_>, index
     let starts = app.combined_starts();
     let mut hits: Vec<(Rect, CombinedHit)> = Vec::new();
     let mut section_hits = Vec::new();
+    let mut caret = None;
+    let mut animated = false;
     let count = app.combined_tab().map_or(0, |t| t.sections.len());
     let y_of = |row: f64| parts.body.y + ((row - scroll) * f64::from(lh)) as f32;
     app.note_combined_hover();
@@ -46,9 +48,13 @@ pub(in crate::view) fn draw_combined(app: &mut App, frame: &mut Frame<'_>, index
         let mut diff_hits = Vec::new();
         if app.combined_section_area(i).is_some() {
             app.update_combined_blame(i);
-            app.draw_combined_section(i, |app| {
+            let sliding = app.draw_combined_section(i, |app| {
                 draw_section_body(app, frame, (index, i), &mut diff_hits)
             });
+            if let Some((section_caret, section_animated)) = sliding {
+                caret = section_caret.or(caret);
+                animated |= section_animated;
+            }
         }
         section_hits.push((i, diff_hits));
         let Some(section) = app.combined_tab().and_then(|t| t.sections.get(i)) else {
@@ -75,6 +81,9 @@ pub(in crate::view) fn draw_combined(app: &mut App, frame: &mut Frame<'_>, index
         let header = Rect::new(parts.body.x, top, parts.body.w, app.combined_header(i));
         draw_section_header(app, frame, i, header, parts.body, false, &mut hits);
     }
+
+    let id = app.editor.documents[index].id;
+    super::caret::draw_sliding(app, frame, id, caret, animated);
 
     // 视口顶边所在那一段的段头已经滚出去时，贴在顶边，看得出正在看哪个文件。段头的那一行
     // 还没滚过顶边（顶边落在它上面的间隔里）时不贴：贴上的一份会和它本身叠在一起。
@@ -114,14 +123,15 @@ pub(in crate::view) fn draw_combined(app: &mut App, frame: &mut Frame<'_>, index
 /// [`draw_diff`]，不含标题栏、滚动条和吸顶的行）。
 ///
 /// 悬停在这一段的部件上时临时换成差异自己的悬停目标，展开按钮、追溯一格的高亮照常绘制。
+/// 返回这一段中播放移动动画的光标，以及这一段是否启用光标移动动画，由调用方在各段画完之后绘制。
 fn draw_section_body(
     app: &mut App,
     frame: &mut Frame<'_>,
     (index, section): (usize, usize),
     hits: &mut Vec<(Rect, DiffTarget)>,
-) {
+) -> (Option<super::caret::Sliding>, bool) {
     let Some(mut view) = app.editor.documents[index].diff.take() else {
-        return;
+        return (None, false);
     };
     let hovered = app.combined_tab().and_then(|t| t.hovered) == Some(section);
     let hover = app.pointer.hover;
@@ -140,7 +150,7 @@ fn draw_section_body(
         image::draw(app, frame, image, &parts, band, hits);
         app.pointer.hover = hover;
         app.editor.documents[index].diff = Some(view);
-        return;
+        return (None, false);
     }
     let visible = f64::from(parts.body.h / app.fonts.line_height);
     let scroll = Scroll {
@@ -164,6 +174,7 @@ fn draw_section_body(
     } else {
         edit.searched = None;
     }
+    edit.slide = super::caret::slide_key(app, &view, &edit);
     let id = app.editor.documents[index].id;
     let key = app
         .combined_tab()
@@ -179,14 +190,18 @@ fn draw_section_body(
             line_height: app.fonts.line_height,
         });
     let scroll = (scroll, shift.as_ref());
-    let drawn = draw_body(app, frame, &mut view, &parts, scroll, pos, &edit, hits);
+    let (drawn, caret) = draw_body(app, frame, &mut view, &parts, scroll, pos, &edit, hits);
     if let Some(key) = key {
         let blame = |side| crate::app::git::blame::BlameKey::Section(id, key, side);
         blame::draw(app, frame, (blame, &view), &parts, &drawn, hits);
     }
     hits.extend(split::hit(&parts));
     app.pointer.hover = hover;
+    let group = key.unwrap_or_default() as usize;
+    let animated = edit.slide.is_some();
+    let caret = super::caret::Sliding::new(&view, &parts, group, edit.slide, caret);
     app.editor.documents[index].diff = Some(view);
+    (caret, animated)
 }
 
 /// 绘制第 `i` 段的段头（在 `rect`，裁到 `clip`），排法同提交视图的文件行：左边是折叠箭头、
@@ -240,7 +255,7 @@ fn draw_section_header(
     let name = (section.path.file_name())
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let x = draw_file_icon(frame, p, (rect.x + ICON_X, cy), &name, clip) + 8.0;
+    let x = draw_file_icon(frame, app, (rect.x + ICON_X, cy), &name, clip) + 8.0;
 
     // 右端自右向左：状态字母、删除和新增的行数（为 0 的不写），不显示内容时是原因。
     let small = app.fonts.ui_small;

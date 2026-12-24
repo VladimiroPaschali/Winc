@@ -42,7 +42,11 @@ fn quoted(argument: String) -> String {
 impl PluginCommand {
     /// 取得命令引用的当前文件与项目变量的值，供输入对话框的预览代入。选中的文字与多个文件的
     /// 变量可能很长或含有换行，不代入。
-    pub(in crate::app) fn with_context(mut self, context: &PluginCommandContext<'_>) -> Self {
+    pub(super) fn preview_values(
+        &self,
+        context: &PluginCommandContext<'_>,
+    ) -> Vec<(ContextVariable, String)> {
+        let mut values = Vec::new();
         for reference in command_references(&self.command) {
             let Reference::Context(variable) = reference else {
                 continue;
@@ -53,14 +57,14 @@ impl PluginCommand {
                     | ContextVariable::FilesPaths
                     | ContextVariable::FilesNames
             );
-            if long || self.context.iter().any(|(seen, _)| *seen == variable) {
+            if long || values.iter().any(|(seen, _)| *seen == variable) {
                 continue;
             }
             if let Some(value) = context.value(variable) {
-                self.context.push((variable, value));
+                values.push((variable, value));
             }
         }
-        self
+        values
     }
 }
 
@@ -112,9 +116,14 @@ impl PluginInputDialog {
             Reference::Context(ContextVariable::PluginDir) => {
                 (command.plugin_dir.as_deref()).map(|dir| dir.display().to_string())
             }
-            Reference::Context(variable) => (command.context.iter())
-                .find(|(seen, _)| *seen == variable)
-                .map(|(_, value)| value.clone()),
+            Reference::Context(variable) => {
+                let PluginInputMode::Run { context, .. } = &self.mode else {
+                    return None;
+                };
+                (context.iter())
+                    .find(|(seen, _)| *seen == variable)
+                    .map(|(_, value)| value.clone())
+            }
             Reference::Nearest(_) | Reference::Unknown(_) => None,
         }
     }

@@ -10,7 +10,7 @@ use super::*;
 use crate::app::preview::markdown::slash::QUICK_COUNT;
 use crate::app::preview::markdown::suggest::Hit;
 use crate::app::preview::markdown::suggest::SUGGEST_VISIBLE;
-use crate::app::{GRID_COLS, MenuIcon, POPUP_PAD, ScrollArea};
+use crate::app::{GRID_COLS, POPUP_PAD, ScrollArea};
 
 mod doc;
 
@@ -222,8 +222,7 @@ pub(super) fn draw_suggest(app: &mut App, frame: &mut Frame<'_>) {
             }
             // 标题使用 Markdown 文件的图标。
             _ => {
-                let (glyph, colors) = winc_theme::file_kind(if headings { "a.md" } else { &name });
-                let icon = MenuIcon::File(glyph, colors);
+                let icon = app_ref.file_menu_icon(if headings { "a.md" } else { &name });
                 let (iw, ih) = icon.size();
                 let at = (column + (ICON - iw) / 2.0, cy - ih / 2.0);
                 app_ref.draw_menu_icon(frame, icon, at, clip);

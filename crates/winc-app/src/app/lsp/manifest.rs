@@ -284,5 +284,6 @@ fn diagnostic(problem: &Problem) -> Diagnostic {
         source: Some(SOURCE_NAME.to_owned()),
         code: None,
         tags: Default::default(),
+        data: None,
     }
 }

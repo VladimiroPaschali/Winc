@@ -182,10 +182,8 @@ impl App {
             "right" => Change::Align(Align::Right),
             "none" => Change::Align(Align::None),
             "delete" => {
-                // 删除表格后面的换行，避免留下空行。
-                let end = text.trim_end().len();
-                let (new, at) = (text[end..].trim_start_matches('\n').to_owned(), 0);
-                return self.replace_live_text(leaf.start, &text, &new, leaf.start + at);
+                let rest = replace::after_table_removal(rope, &leaf, &text);
+                return self.replace_live_text(leaf.start, &text, rest, leaf.start);
             }
             _ => return false,
         };
@@ -507,7 +505,9 @@ impl App {
         } else {
             from - edit.before
         };
-        let b = (to + edit.after).min(rope.len_bytes());
+        // 修改包含行末的换行时换到下一行的行首，`\r\n` 整个替换。
+        let joined = (edit.after > after.len()).then(|| rope.line_to_byte(to_line + 1));
+        let b = joined.unwrap_or(to + edit.after);
         // 有序列表中续出一项：其后同一层各项的序号顺延，与新增的一项在同一次修改中完成，
         // 撤销一步即可恢复。
         let item = edit.text.rsplit('\n').next().unwrap_or_default();
@@ -773,7 +773,7 @@ impl App {
                     let from = if above > 0 && ["```", "~~~", "$$"].contains(&last.trim_start()) {
                         rope.line_end(above - 1)
                     } else if let Some(cell) = last.strip_suffix('|') {
-                        from - (last.chars().count() - cell.trim_end().chars().count())
+                        rope.line_to_char(above) + cell.trim_end().chars().count()
                     } else {
                         from
                     };

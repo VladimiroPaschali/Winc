@@ -332,7 +332,7 @@ impl Backup {
     /// 同 [`Backup::text`]；这时不读对应的文件。
     pub fn read(&self) -> io::Result<BackupRead> {
         let text = self.text()?;
-        let file = self.path.as_deref().filter(|path| path.exists());
+        let file = (self.path.as_deref()).filter(|path| winc_backend::fs::exists(path));
         let file = file.map(|path| {
             let path = crate::canonical_path(path);
             let opened = Document::read(&path, false, None, None);
@@ -368,10 +368,12 @@ impl Snapshot {
             .with_extension(format!("{:x}-{n:x}.tmp", std::process::id()));
 
         let result = (|| {
-            let file = fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&tmp)?;
+            let mut options = fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            // 备份可能来自只有本人可读的文件，不让其他用户读到。
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+            let file = options.open(&tmp)?;
             let mut out = io::BufWriter::with_capacity(1 << 20, file);
             out.write_all(MAGIC.as_bytes())?;
             out.write_all(self.header.as_bytes())?;
@@ -509,7 +511,11 @@ fn restore_format(
     associations: Option<&winc_syntax::FileAssociations>,
 ) {
     if let Some(encoding) = backup.encoding {
+        // 只看预览期间文档暂时只读，设置编码时临时解除。
+        let editable = doc.text_editable();
+        let readonly = std::mem::replace(&mut doc.readonly, !editable);
         doc.set_save_encoding(encoding);
+        doc.readonly = readonly;
     }
     if let Some(line_ending) = backup.line_ending {
         doc.line_ending = line_ending;

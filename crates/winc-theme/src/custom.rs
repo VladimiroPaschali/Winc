@@ -102,6 +102,7 @@ pub(super) fn parse_theme(id: &str, text: &str) -> Result<(UserTheme, Vec<String
     let mut base = None;
     let mut dark = None;
     let mut tinted_tab = None;
+    let mut tinted_rows = None;
 
     for (key, value) in fields {
         match key.as_str() {
@@ -118,9 +119,10 @@ pub(super) fn parse_theme(id: &str, text: &str) -> Result<(UserTheme, Vec<String
                 }
                 None => problems.push(t!("config-not-string", name = key.as_str())),
             },
-            "dark" | "tintedTab" => match value.as_bool() {
+            "dark" | "tintedTab" | "tintedRows" => match value.as_bool() {
                 Some(value) if key == "dark" => dark = Some(value),
-                Some(value) => tinted_tab = Some(value),
+                Some(value) if key == "tintedTab" => tinted_tab = Some(value),
+                Some(value) => tinted_rows = Some(value),
                 None => problems.push(t!("config-not-bool", name = key.as_str())),
             },
             "colors" => {}
@@ -134,6 +136,9 @@ pub(super) fn parse_theme(id: &str, text: &str) -> Result<(UserTheme, Vec<String
     tokens.dark = dark;
     if let Some(tinted_tab) = tinted_tab {
         tokens.tinted_tab = tinted_tab;
+    }
+    if let Some(tinted_rows) = tinted_rows {
+        tokens.tinted_rows = tinted_rows;
     }
     if let Some(colors) = fields.get("colors") {
         apply_colors(&mut tokens, colors, &mut problems);
@@ -272,6 +277,7 @@ pub(super) fn theme_file(name: &str, base: &str, tokens: &Tokens) -> String {
         format!("  \"base\": \"{base}\","),
         format!("  \"dark\": {},", tokens.dark),
         format!("  \"tintedTab\": {},", tokens.tinted_tab),
+        format!("  \"tintedRows\": {},", tokens.tinted_rows),
         format!("  \"colors\": {{\n{}\n  }}", colors.join(",\n")),
         "}\n".to_owned(),
     ];

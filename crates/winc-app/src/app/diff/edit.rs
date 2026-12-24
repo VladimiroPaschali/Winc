@@ -288,8 +288,9 @@ impl App {
                 .editing
                 .or_else(|| view.read_caret().map(|(side, _)| side));
             let path = match side {
+                // 只有比较两个文件时左侧才可编辑，其余差异总是保存右侧的文件。
+                _ if view.file_pair.is_none() => view.editable_path(RIGHT),
                 Some(side) => view.editable_path(side),
-                None if view.file_pair.is_none() => view.editable_path(RIGHT),
                 None => None,
             };
             if let Some(id) = path

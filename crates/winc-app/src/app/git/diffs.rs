@@ -41,7 +41,7 @@ pub(super) fn optional_worktree_text(
 }
 
 /// 提交视图打开的差异比较哪两份内容。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub(crate) enum DiffKind {
     /// 上次提交 ↔ 工作区：勾选式，以及暂存区视图中未跟踪、有冲突的文件。
     #[default]
@@ -379,6 +379,13 @@ impl App {
 
     /// 以工作区路径找到持有文件正文的文档，跳过同路径的差异等视图。
     pub(super) fn worktree_document(&self, path: &Path) -> Option<&winc_editor::Document> {
+        // 换成文档路径要访问磁盘：没有同名的文档时不换。
+        if !(self.editor.documents.iter())
+            .filter_map(|d| d.path.as_deref())
+            .any(|at| may_share_name(path, at))
+        {
+            return None;
+        }
         let canonical = self.editor.document_path(path);
         self.editor
             .documents
@@ -689,6 +696,12 @@ impl App {
             let combined = self.combined_tab().map(|tab| tab.doc);
             let index = match prepared.target {
                 Target::Refresh(id) => {
+                    // 标签在读取期间换成了别的差异：结果不再属于它。
+                    if (self.git.diff_tabs.get(&id))
+                        .is_none_or(|shown| shown.path != tab.path || shown.kind != tab.kind)
+                    {
+                        continue;
+                    }
                     // 替换内容，保留滚动位置。
                     if let Some(index) = self.editor.replace_diff(id, &title, view) {
                         self.git.diff_tabs.insert(id, tab);
@@ -740,6 +753,13 @@ impl App {
             self.request_redraw();
         }
     }
+}
+
+/// 两个路径的文件名是否可能指同一个文件。不区分大小写的文件系统上写法可以不同，非 ASCII 的
+/// 名字还可能是另一种规范化形式，后者不按名字排除。
+pub(super) fn may_share_name(a: &Path, b: &Path) -> bool {
+    (a.file_name().zip(b.file_name()))
+        .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b) || !(a.is_ascii() || b.is_ascii()))
 }
 
 // 仅在 Unix 上编译测试：Git 的测试只在该平台上运行。

@@ -25,6 +25,8 @@ pub(crate) enum ScrollTarget {
     TerminalFind(bool),
     /// `⌘P` 面板的列表。
     Picker,
+    /// 在文件中查找的结果列表和预览，在对话框或辅助栏的「搜索」标签中。
+    Search,
     /// 编辑区的标签栏。
     Tabs,
     /// 提交视图的提交信息框。
@@ -112,7 +114,10 @@ impl App {
     /// 处理。
     pub(crate) fn scroll_target_at(&self, x: f32, y: f32) -> ScrollTarget {
         let l = self.layout;
-        if self.overlays.alert.is_some() || self.overlays.project_icon_dialog.is_some() {
+        if self.overlays.alert.is_some() {
+            return ScrollTarget::Dialog;
+        }
+        if self.overlays.project_icon_dialog.is_some() {
             return ScrollTarget::Blocked;
         }
         if self.popup().is_some() {
@@ -133,6 +138,7 @@ impl App {
             };
         }
         let on_picker = self.overlays.picker.open && l.picker.contains(x, y);
+        let on_search = self.search_dialog_part_at(x, y).is_some();
         let x = if self.in_merge_pane(x, y) {
             l.text.x
         } else {
@@ -151,6 +157,9 @@ impl App {
         // 快速打开面板浮在 Git 面板、编辑区和侧栏之上：先于它们判断。
         if on_picker {
             return ScrollTarget::Picker;
+        }
+        if on_search {
+            return ScrollTarget::Search;
         }
         if !self.overlays.picker.open
             && self
@@ -173,6 +182,9 @@ impl App {
             } else {
                 ScrollTarget::Nothing
             };
+        }
+        if self.docked_part_at(x, y).is_some() {
+            return ScrollTarget::Search;
         }
         let in_list =
             |app: &App| app.commit_parts().list.contains(x, y) || app.in_commit_overflow(x, y);
@@ -306,10 +318,13 @@ impl App {
                 self.pointer.mouse = mouse;
             }
             ScrollTarget::Dialog => {
-                if self.overlays.plugin_input.is_some() {
+                if self.overlays.alert.is_some() {
+                    self.alert_wheel(dy);
+                } else if self.overlays.plugin_input.is_some() {
                     self.wheel_plugin_input(dy);
                 } else {
                     self.rebase_wheel(dy);
+                    self.scroll_push_list(-dy);
                 }
             }
             ScrollTarget::Settings => self.settings_scroll_by(dy),
@@ -322,6 +337,13 @@ impl App {
             ScrollTarget::Picker if self.overlays.picker.places().is_some() => {
                 if !(sx.abs() > sy.abs() && self.scroll_places_preview(origin, sx)) {
                     self.step_places(dy);
+                }
+            }
+            ScrollTarget::Search => {
+                // 预览的代码上横向滚动时滚动代码，其余滚动结果列表。
+                let on_code = (self.hits.search_preview).is_some_and(|p| p.area.contains(x, y));
+                if !(on_code && sx.abs() > sy.abs() && self.scroll_search_preview(sx)) {
+                    self.scroll_search_dialog(-sy);
                 }
             }
             ScrollTarget::Tabs => self.scroll_pane_by(target, along),

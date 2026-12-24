@@ -110,9 +110,6 @@ impl App {
                 .collect(),
             open: t.primary.open,
             other_open: t.other.open && groups.iter().any(|g| g.other_dock),
-            height: t.height,
-            width: t.width,
-            list_width: t.list_width,
             maximized: t.primary.maximized,
             other_maximized: t.other.maximized && groups.iter().any(|g| g.other_dock),
             right: groups
@@ -242,14 +239,6 @@ impl App {
             let panel = t.panel_groups().next().unwrap_or(0);
             t.panel_at = panel;
         }
-        if session.height > 0.0 {
-            t.height = session.height;
-        }
-        if session.width > 0.0 {
-            t.width = session.width;
-        }
-        // 竖向列表的宽度按目录记：没有拖过的目录回到默认宽度。
-        t.list_width = session.list_width;
         let other = session
             .groups
             .iter()

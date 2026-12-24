@@ -13,11 +13,14 @@ impl App {
     /// 处理右键点击（macOS 上也包括 `⌃` 单击）：点在标签上弹出标签菜单，点在文件树里弹出
     /// 文件树菜单，点在编辑区里弹出编辑区菜单。
     ///
-    /// 文件树中点中的那一行先被选中，点在空白处表示根目录。其他位置没有菜单。设置浮层或
+    /// 文件树中点中的那一行先被选中，点在空白处表示根目录。其他位置没有菜单。对话框、设置浮层或
     /// 快速打开面板打开时不处理，点在卡片、补全列表等遮挡下方的部件上时也不处理。
     pub(in crate::app) fn context_click(&mut self, x: f32, y: f32) {
         // 审阅三栏：右键在哪一栏，菜单里就只给那一栏的「逐行追溯」；其他位置一律清掉。
         self.git.merge.menu_part = self.merge_review_part_at(x, y);
+        if self.overlays.has_dialog() {
+            return;
+        }
         if self.settings.open
             && let Some(SettingsPart::KeyRow(row)) = self.key_menu_part_at(x, y)
         {
@@ -34,17 +37,12 @@ impl App {
             return;
         }
         if !self.settings.open
-            && self.overlays.form_dialog.is_none()
             && let Some(target) = self.recent_context_target(x, y)
         {
             self.open_context_menu(target, (x, y));
             return;
         }
-        if self.settings.open
-            || self.overlays.form_dialog.is_some()
-            || self.overlays.picker.open
-            || self.blocks_context_menu(x, y)
-        {
+        if self.settings.open || self.overlays.picker.open || self.blocks_context_menu(x, y) {
             return;
         }
 
@@ -170,14 +168,16 @@ impl App {
             MenuTarget::AuxTab(tab)
         } else if self.outline_header_context_target(x, y) {
             MenuTarget::OutlineHeader
+        } else if self.section_header_at(x, y).is_some() {
+            MenuTarget::SectionHeader
         } else if self.layout.open_editors.contains(x, y)
             && let Some(
                 crate::app::OpenEditorTarget::Row(id) | crate::app::OpenEditorTarget::Close(id),
             ) = winc_layout::hit(&self.hits.open_editors, x, y)
         {
             MenuTarget::Tab(id)
-        } else if let Some(id) = self.terminal_tab_context_target(x, y) {
-            MenuTarget::TerminalTab(id)
+        } else if let Some((id, pane)) = self.terminal_tab_context_target(x, y) {
+            MenuTarget::TerminalTab(id, pane)
         } else if let Some((id, block)) = self.terminal_context_target(x, y) {
             if self.terminal_right_click_edits() {
                 return self.terminal_right_click();
@@ -215,7 +215,7 @@ impl App {
         if matches!(target, MenuTarget::LogCommit(_) | MenuTarget::LogCommits(_)) {
             self.follow_log_root();
         }
-        if let MenuTarget::Terminal(id, _) | MenuTarget::TerminalTab(id) = &target
+        if let MenuTarget::Terminal(id, _) | MenuTarget::TerminalTab(id, _) = &target
             && self.activate_terminal_menu_target(*id).is_none()
         {
             return;
@@ -241,6 +241,7 @@ impl App {
             MenuTarget::PluginChoice(_)
             | MenuTarget::PluginInputChoice(_)
             | MenuTarget::PluginOverflow
+            | MenuTarget::PluginCategory
             | MenuTarget::Snippet(_) => self.plugin_choice_menu_entries(&target),
             MenuTarget::ImportTheme => import_theme_menu(&self.settings.theme_sources),
             MenuTarget::SkipOnSave => {
@@ -682,10 +683,15 @@ impl App {
             ]
             .into_iter()
             .map(|position| MenuEntry::Item(MenuCommand::MoveOutline(position), true))
+            .chain([
+                MenuEntry::Separator,
+                MenuEntry::Item(MenuCommand::ToggleOutline, true),
+            ])
             .collect(),
+            MenuTarget::SectionHeader => vec![MenuEntry::Item(MenuCommand::ToggleOutline, true)],
             // 块把手菜单：作用在被点击把手的那个单元上。
             MenuTarget::MarkdownBlock(element, _) => block_menu(self, *element),
-            MenuTarget::TerminalTab(id) => vec![
+            MenuTarget::TerminalTab(id, _) => vec![
                 MenuEntry::Item(MenuCommand::RenameTerminal, true),
                 MenuEntry::Item(
                     MenuCommand::SplitTerminal(None),
@@ -1169,7 +1175,7 @@ impl App {
                     } else {
                         f.change != winc_editor::git::Change::Deleted
                     }
-                }) && self.log_file_revision().is_some();
+                }) && self.log_file_revision(path).is_some();
                 log_file_menu(
                     self.may_exist(path),
                     self.relative_path(path).is_some(),
@@ -1292,7 +1298,7 @@ impl App {
             | MenuTarget::MarkdownBlock(..)
             | MenuTarget::LogCommit(_)
             | MenuTarget::LogCommits(_) => Context::Editor,
-            MenuTarget::Terminal(..) | MenuTarget::TerminalTab(_) => Context::Terminal,
+            MenuTarget::Terminal(..) | MenuTarget::TerminalTab(..) => Context::Terminal,
             MenuTarget::SearchResult(..) | MenuTarget::SearchDock(_) => Context::Panel,
             MenuTarget::CommitFile(..)
             | MenuTarget::CommitGroup(..)
@@ -1482,8 +1488,7 @@ impl App {
                     let _ = proxy.send_event(UserEvent::NativeMenuClosed(id));
                 }
             });
-            if !shown && self.overlays.native_menu == Some(id) {
-                self.overlays.native_menu = None;
+            if !shown && self.overlays.end_native_menu(id) {
                 self.end_pane_hold_after_press();
             }
         }

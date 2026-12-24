@@ -20,13 +20,14 @@ mod state;
 mod version;
 
 pub use config::{
-    AiProtocol, AutoPair, AutoPairs, AutoSave, BackgroundFit, Backup, BracketGuides, Config,
-    ConfigFile, CursorStyle, ENVIRONMENT_SELECT, FolderDrop, ForwardPort, Imported, LogPlacement,
-    LspServer, NO_TOOL, OptionAsMeta, OutlinePosition, PathSeparator, PullMode, RemoteHost,
-    RenderWhitespace, Saved, SearchStyle, SmoothCaret, SplitPosition, StartupView,
-    TerminalRightClick, TextWidth, ThemeChoice, TreeSortOrder, VimClipboard, VimMapMode,
-    VimMapping, WorktreeOpen, config_path, export_config, import_config, move_server_options,
-    plugins_dir, project_config_path, server_settings_span, set_settings_sections, themes_dir,
+    AiProtocol, AutoPair, AutoPairs, AutoSave, BackgroundFit, Backup, BracketGuides,
+    CommandConflict, Config, ConfigFile, CursorStyle, ENVIRONMENT_SELECT, FolderDrop, ForwardPort,
+    Imported, LogPlacement, LspServer, NO_TOOL, OptionAsMeta, OutlinePosition, PathSeparator,
+    PullMode, RemoteHost, RenderWhitespace, Saved, SearchStyle, SmoothCaret, SplitPosition,
+    StartupView, TerminalRightClick, TextWidth, ThemeChoice, TreeSortOrder, VimClipboard,
+    VimMapMode, VimMapping, WorktreeOpen, config_path, export_config, import_config,
+    move_server_options, plugins_dir, project_config_path, server_settings_span,
+    set_settings_sections, themes_dir,
 };
 pub use font::{FontRequest, font_list, parse_font_features, resolve_font, resolve_font_list};
 pub use json::Json;
@@ -45,8 +46,9 @@ pub use state::{
     ApprovalKey, AuxKind, AuxPanel, AuxSearch, AuxSession, BADGE_COLORS, Changelist,
     ChangelistNameError, FilePlace, LspState, MAX_COMMIT_MESSAGES, MAX_PLACES,
     MAX_PLUGIN_INPUT_PROJECTS, MAX_RECENT, MAX_RECENT_FILES, MAX_SESSIONS, PageTab, PaneNode,
-    PluginSource, PluginUpdate, RECENT_IN_MENU, RegistrySource, RegistryStatus, RepoChangelists,
-    Session, SessionPane, SessionPanes, SessionRepositories, State, Tab, TerminalEditor,
-    TerminalGroup, TerminalSession, WindowFrame, state_path, terminal_outputs_dir,
+    PanelSizes, PluginSource, PluginUpdate, RECENT_IN_MENU, RegistrySource, RegistryStatus,
+    RepoChangelists, Session, SessionPane, SessionPanes, SessionRepositories, SessionSection,
+    State, Tab, TerminalEditor, TerminalGroup, TerminalSession, WindowFrame, state_path,
+    terminal_outputs_dir,
 };
 pub use version::compare_versions;

@@ -225,7 +225,11 @@ pub fn join_lines(text: &impl Lines, selection: Selection) -> Option<Transaction
     let mut seam = length;
     // 第一行去掉行尾空白后的长度：选区起点落在被去掉的空白里时退到这里。
     let kept = length;
+    // 修改只覆盖首行与末行之间的部分，两端不变的文字留在原处，其中的位置随之保持。
+    let head = joined.len();
+    let mut tail = (0, 0);
     for line in first + 1..=last {
+        tail = (0, 0);
         let content = text.line_content(line).slice().to_string();
         let rest = content.trim_start();
         if rest.is_empty() {
@@ -241,10 +245,12 @@ pub fn join_lines(text: &impl Lines, selection: Selection) -> Option<Transaction
             length += 1;
         }
         joined.push_str(rest);
-        length += rest.chars().count();
+        tail = (rest.len(), rest.chars().count());
+        length += tail.1;
     }
 
     let (start, end) = (text.line_start(first), text.line_end(last));
+    joined.truncate(joined.len() - tail.0);
     let after = if selection.is_empty() {
         Selection::point(start + seam)
     } else {
@@ -252,9 +258,9 @@ pub fn join_lines(text: &impl Lines, selection: Selection) -> Option<Transaction
     };
     Some(Transaction::new(
         vec![Change {
-            start,
-            removed: text.substring(start, end),
-            inserted: joined,
+            start: start + kept,
+            removed: text.substring(start + kept, end - tail.1),
+            inserted: joined.split_off(head),
         }],
         selection,
         after,

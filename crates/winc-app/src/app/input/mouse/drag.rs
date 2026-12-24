@@ -61,7 +61,9 @@ impl App {
             }
         }
         // 完整引用弹窗的悬停行与复制按钮随指针变化重绘；指针位于弹窗内时不穿透到下方列表行。
-        if let Some(popover) = &self.git.log.refs_popover {
+        if let Some(popover) = &self.git.log.refs_popover
+            && !self.covered_by_overlay(x, y)
+        {
             let hit_at = |px, py| {
                 popover
                     .hits
@@ -269,6 +271,9 @@ impl App {
                 }
             }
             Drag::OutlineDivider { start, size } => self.drag_outline_divider(start, size, y),
+            Drag::SectionDivider { index, start, size } => {
+                self.drag_section_divider(index, (start, size), y);
+            }
             Drag::CommitDrawerDivider {
                 drawer,
                 start,

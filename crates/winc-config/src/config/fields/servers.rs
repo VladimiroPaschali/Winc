@@ -186,7 +186,7 @@ fn unknown_key(server: &str, entry: &str, item: &str) -> String {
     }
 }
 
-/// 值都是字符串的对象转成映射；不是这样的对象时返回 `None`。
+/// 把值为字符串的对象转成映射。值不是字符串的项略过，记入 `problems`。不是对象时返回 `None`。
 pub(super) fn string_map(
     value: &Json,
     name: &str,
@@ -206,7 +206,7 @@ pub(super) fn string_map(
                 .push(t!("config-not-string", name = format!("{name}.{key}")));
         }
     }
-    (map.len() == object.len()).then_some(map)
+    Some(map)
 }
 
 /// 返回 `lsp.servers` 要写出的值；没有任何一项时不写出。

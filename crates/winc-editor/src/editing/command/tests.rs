@@ -113,3 +113,23 @@ fn import_folds_stop_at_the_last_complete_declaration() {
         );
     }
 }
+
+#[test]
+fn fold_ranges_include_block_and_consecutive_line_comments() {
+    let source = concat!(
+        "/*\n",
+        " * header\n",
+        " */\n",
+        "// single\n",
+        "fn main() {\n",
+        "    // a\n",
+        "    // b\n",
+        "    let x = 1;\n",
+        "}\n",
+    );
+    let mut doc = doc("x.rs", source, 0);
+    let ranges = doc.fold_ranges(4);
+    let pairs: Vec<(usize, usize)> = ranges.iter().map(|r| (r.start, r.end)).collect();
+    assert_eq!(pairs, vec![(0, 2), (4, 7), (5, 6)]);
+    assert_eq!(doc.block_starts(0..source.lines().count(), 4), [0, 4, 5]);
+}

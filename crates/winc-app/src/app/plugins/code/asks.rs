@@ -225,11 +225,7 @@ pub(super) fn choose_file(params: &Json) -> Result<Request, Reason> {
             .collect::<Result<_, _>>()?,
         Some(_) => return Err(bad("extensions")),
     };
-    let multiple = match params.get("multiple") {
-        None | Some(Json::Null) => false,
-        Some(Json::Bool(multiple)) => *multiple,
-        Some(_) => return Err(bad("multiple")),
-    };
+    let multiple = messages::optional_bool(params, method, "multiple")?.unwrap_or(false);
     Ok(Request::Ask(Ask::Files(FilesRequest {
         title: title.trim().to_owned(),
         extensions,
@@ -252,16 +248,7 @@ pub(super) fn show_input(params: &Json) -> Result<Request, Reason> {
         }
     };
     let placeholder = optional_text(params, "placeholder", MAX_LABEL, method)?;
-    let password = match params.get("password") {
-        None | Some(Json::Null) => false,
-        Some(Json::Bool(password)) => *password,
-        Some(_) => {
-            return Err(Reason::BadParams {
-                method,
-                field: "password",
-            });
-        }
-    };
+    let password = messages::optional_bool(params, method, "password")?.unwrap_or(false);
     Ok(Request::Ask(Ask::Input(InputRequest {
         title,
         value,
@@ -313,12 +300,11 @@ impl App {
             return;
         };
         if !process.take_interaction(received) {
-            let text = t!("plugin-log-code-no-interaction", method = method);
             return self.code_answer(
                 plugin,
                 id,
                 method,
-                Err((super::editor::NO_INTERACTION, text)),
+                Err(super::editor::no_interaction(method)),
             );
         }
         process.tokens += 1;

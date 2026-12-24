@@ -210,6 +210,23 @@ impl App {
         self.request_redraw();
     }
 
+    /// 切到正在用的一栏中编号是 `id` 的终端，可以是拆分出的，返回它所在标签的序号。
+    pub(in crate::app) fn select_terminal_id(&mut self, id: u16) -> Option<usize> {
+        let index = self
+            .terminal
+            .tabs
+            .iter()
+            .position(|tab| tab.panes().any(|pane| pane.id == id))?;
+        let tab = &self.terminal.tabs[index];
+        let offset = tab.panes().position(|pane| pane.id == id)?;
+        let pane = match offset {
+            0 => tab.pane_at(),
+            n => n - 1 + usize::from(n > tab.pane_at()),
+        };
+        self.select_terminal_pane(index, pane);
+        Some(index)
+    }
+
     /// 关掉第 `index` 个标签中排在第 `at` 个的终端（竖向列表里那一行的关闭按钮、中键），其余的
     /// 终端留在标签里；还在运行程序时按设置先确认。
     pub(in crate::app) fn close_terminal_pane_at(&mut self, index: usize, at: usize) {
