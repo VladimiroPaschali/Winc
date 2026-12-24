@@ -87,6 +87,14 @@ pub(super) fn place(path: Option<&Path>) -> Json {
     }
 }
 
+/// 本机路径字符串的长度上限（字节）。
+const MAX_PATH_BYTES: usize = 4096;
+
+/// 路径字符串是否非空、长度合规且不含空字符。
+pub(super) fn valid_local_path(path: &str) -> bool {
+    !path.is_empty() && path.len() <= MAX_PATH_BYTES && !path.contains('\0')
+}
+
 /// 读取对象 `object` 中的位置：非空的 `path` 字符串，或 `remote` 对象（`host` 与以 `/` 开头的
 /// `path`），恰好给出其中一个，`null` 视为没有给出。`field` 为出错时报告的字段，为 `None` 时
 /// 报告出错的那个字段。
@@ -101,7 +109,7 @@ pub(super) fn read_file_ref(
     };
     let path = match object.get("path") {
         None | Some(Json::Null) => None,
-        Some(Json::String(path)) if !path.is_empty() && !path.contains('\0') => Some(path.clone()),
+        Some(Json::String(path)) if valid_local_path(path) => Some(path.clone()),
         Some(_) => return Err(bad("path")),
     };
     let remote = match object.get("remote") {
@@ -111,7 +119,7 @@ pub(super) fn read_file_ref(
             let host = text("host").filter(|host| Target::new(host).is_some());
             let at = text("path").filter(|path| {
                 path.starts_with('/')
-                    && !path.contains('\0')
+                    && valid_local_path(path)
                     && !path.split('/').any(|part| part == "..")
             });
             let (host, at) = host.zip(at).ok_or_else(|| bad("remote"))?;

@@ -283,6 +283,7 @@ impl App {
             detected: false,
             plugin: None,
             debug: false,
+            code: false,
             install: Some(index),
         });
     }

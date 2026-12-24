@@ -84,6 +84,7 @@ cmd-tab-6 = Go to Tab 6
 cmd-tab-7 = Go to Tab 7
 cmd-tab-8 = Go to Tab 8
 cmd-tab-9 = Go to Tab 9
+cmd-tab-last = Go to Last Tab
 cmd-switch-tab = Switch to Recent Tab
 cmd-switch-tab-back = Switch to Recent Tab in Reverse
 cmd-close-folder = Close Folder

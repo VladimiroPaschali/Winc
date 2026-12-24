@@ -279,6 +279,7 @@ impl App {
     /// 立即打开目录 `path` 并恢复该目录上次的标签，启动时新建的文件尚未修改时先关掉。
     ///
     /// 不处理当前已打开的目录和其他标签，调用方须先完成这些处理。`path` 为项目文件时打开项目。
+    /// 目录所在的远端主机没有连接时先在后台连接。
     pub(crate) fn open_folder_now(&mut self, path: &Path) {
         if let Some((target, folder, virtual_root)) = self.wsl_remote_folder(path) {
             if winc_backend::remote::is_connected(&target) {
@@ -291,11 +292,12 @@ impl App {
         let Some((folder, project)) = self.folder_target(path) else {
             return;
         };
-        if let Some(project) = &project
-            && let Some(at) = winc_backend::locate(&folder)
+        if let Some(at) = winc_backend::locate(&folder)
             && !winc_backend::remote::is_connected(&at.target)
         {
-            self.remote.project = Some(project.file.clone());
+            if let Some(project) = project {
+                self.remote.project = Some(project.file);
+            }
             self.reopen_remote(&folder);
             return;
         }
@@ -458,10 +460,9 @@ impl App {
         // 恢复的面板直接到位，没有打开动画。
         self.terminal.primary.motion = None;
         self.terminal.other.motion = None;
-        self.panels.outline.restore(
-            session.as_ref().is_some_and(|s| s.outline_open),
-            session.as_ref().map_or(0.0, |s| s.outline_height),
-        );
+        (self.panels.outline).restore(session.as_ref().is_some_and(|s| s.outline_open));
+        let sections = session.as_ref().map(|s| s.sections.as_slice());
+        self.panels.sections.restore(sections.unwrap_or_default());
         self.restore_aux_session(session.as_ref().and_then(|s| s.aux.as_ref()));
         let run = session
             .as_ref()
@@ -527,7 +528,7 @@ impl App {
 
     /// 清除与上一个目录相关的状态。
     ///
-    /// 包括输入框和浮层、全局搜索结果、`⌘P` 面板的文件表、文件树的滚动位置和动画、
+    /// 包括输入框和浮层、全局搜索和查找对话框的结果、`⌘P` 面板的文件表、文件树的滚动位置和动画、
     /// 已关闭标签的记录（`⇧⌘T`）以及后退前进历史。
     fn reset_folder_views(&mut self) {
         self.sync_terminal_labels();
@@ -543,6 +544,8 @@ impl App {
         self.panels.global.selected = None;
         self.panels.global.due = None;
         self.panels.global.rebuild_rows();
+        self.search_dialog.engine.clear();
+        self.search_dialog.due = None;
         // Git 面板中的日志属于旧目录，与编辑区的标签一同关闭。
         self.close_panel_logs();
         // 提交视图的滚动位置、选中的文件、收起的目录是旧仓库的。
@@ -784,8 +787,9 @@ impl App {
         let terminal = self.terminal_session_with_tabs(&slots);
         let aux = self.aux_session();
         let (run, run_folder) = self.session_run();
-        let mut folders = self.extra_folders();
         let workspace = self.editor.workspace.as_ref();
+        // 第 0 项是打开的目录。
+        let mut folders = workspace.map_or_else(Vec::new, |ws| ws.listed_folders().split_off(1));
         let mut project = workspace.and_then(|ws| ws.project().map(Path::to_path_buf));
         // 单独打开着一组中的打开的目录：这一组保持原样。
         if self.disk.solo
@@ -798,7 +802,7 @@ impl App {
         let sidebar_hidden = !self.panels.sidebar.visible;
         let outline_open = self.panels.outline.open;
         let open_editors = self.panels.open_editors.visible;
-        let outline_height = self.panels.outline.height;
+        let sections = self.panels.sections.session();
         let locked = (self.editor.documents.iter()).filter(|doc| doc.is_locked());
         let readonly = locked.filter_map(|doc| doc.path.clone()).collect();
         let readonly_all = self.editor.all_locked();
@@ -872,7 +876,7 @@ impl App {
                 sidebar_hidden,
                 outline_open,
                 open_editors,
-                outline_height,
+                sections,
                 window,
                 panes,
                 repositories,
@@ -1021,7 +1025,11 @@ impl App {
         let recent_changed = alias_changed || state.recent_display_changed(&self.state);
         let system_changed = system_recents_changed(&self.state, &state);
         let plugins_changed = self.plugins_enabled() && self.state.plugin_approvals_changed(&state);
-        self.state = state;
+        let changelists_changed = self.state.changelists != state.changelists;
+        self.adopt_state(state);
+        if changelists_changed {
+            self.sync_changelists();
+        }
         if plugins_changed {
             self.refresh_plugins();
         }

@@ -403,6 +403,8 @@ impl App {
             self.show_global_search(false, seed);
             return;
         }
+        // 对话框画在完整引用弹窗上面，弹窗不留在它下面接收滚轮和按键。
+        self.close_log_refs_popover();
         self.sync_search_history_fields();
         let active_doc = self.active_searchable_document().map(|d| d.id);
         let digest = self.open_search_digest(self.search_dialog.scope, active_doc);

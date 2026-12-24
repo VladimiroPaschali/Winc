@@ -94,11 +94,7 @@ pub(super) fn set_file_marks(params: &Json) -> Result<Inbound, Reason> {
             Ok((read_file_ref(mark, METHOD, Some("marks"))?, kind))
         })
         .collect::<Result<Vec<_>, Reason>>()?;
-    let replace = match params.get("replace") {
-        None | Some(Json::Null) => false,
-        Some(Json::Bool(replace)) => *replace,
-        Some(_) => return Err(bad("replace")),
-    };
+    let replace = messages::optional_bool(params, METHOD, "replace")?.unwrap_or(false);
     Ok(Inbound::SetFileMarks(FileMarksUpdate { marks, replace }))
 }
 

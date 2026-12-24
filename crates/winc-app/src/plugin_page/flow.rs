@@ -8,7 +8,7 @@ use std::sync::Arc;
 use cpui_render::Font;
 
 use super::code::{code_line, code_runs};
-use super::rich::lay_rich;
+use super::rich::{TONE_PAD, lay_rich};
 use super::*;
 use crate::app::plugins::pages::{MAX_BOX, NodeKind, Nodes, PageNode, link_key, tabs_key};
 use winc_theme::{DIALOG_BUTTON_PAD, DIALOG_BUTTON_W, DIALOG_FIELD_H};
@@ -563,6 +563,13 @@ impl Flow<'_> {
                     return 0.0;
                 };
                 let h = lines.height(size);
+                // 居中时段落按最宽一行的宽度排放，带色调的段落再加上两侧的内边距。
+                let width = if self.center {
+                    let pad = if lines.tone.is_some() { TONE_PAD } else { 0.0 };
+                    (lines.widest() + 2.0 * pad).ceil().clamp(1.0, width)
+                } else {
+                    width
+                };
                 (RowKind::Rich(lines), h, width)
             }
             NodeKind::Code { text, language } => {

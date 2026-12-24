@@ -33,7 +33,11 @@ impl App {
             && self.plugins.is_some()
             && matches!(
                 self.focus,
-                Focus::Editor | Focus::SidebarPage | Focus::PanelPage
+                Focus::Editor
+                    | Focus::SidebarPage
+                    | Focus::PanelPage
+                    | Focus::DockPage
+                    | Focus::SectionPage(_)
             )
             && let Some(doc) = self.keyboard_page()
         {
@@ -47,7 +51,11 @@ impl App {
             && self.plugins.is_some()
             && matches!(
                 self.focus,
-                Focus::Editor | Focus::SidebarPage | Focus::PanelPage
+                Focus::Editor
+                    | Focus::SidebarPage
+                    | Focus::PanelPage
+                    | Focus::DockPage
+                    | Focus::SectionPage(_)
             )
             && self.ink_history(action == Redo)
         {
@@ -228,6 +236,7 @@ impl App {
                     self.focus_tab_number(index);
                 }
             }
+            SelectLastTab => self.focus_last_tab(),
             SwitchTab => self.switch_tab(true),
             SwitchTabBack => self.switch_tab(false),
             CloseFolder => self.close_folder(),

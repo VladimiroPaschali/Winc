@@ -156,6 +156,11 @@ Once both are in place, a pull request made a draft this way is marked ready for
 A draft, whoever made it one, is closed 7 days after it became a draft or was reopened. Reopen
 it when it is ready; it is closed again if it stays a draft for another 7 days.
 
+To keep review capacity focused, contributors other than repository maintainers may have at most 2
+open pull requests at the same time and open at most 3 pull requests within a rolling 24-hour
+window. Additional pull requests are closed automatically with a note explaining when they can be
+reopened or resubmitted.
+
 ## License
 
 By contributing, you agree to the [Contributor License Agreement](https://github.com/DEEIX-AI/Winc/blob/HEAD/.github/CLA.md), and your contributions

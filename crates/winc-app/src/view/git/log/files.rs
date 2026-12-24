@@ -601,7 +601,7 @@ fn draw_file_row(
     let place = (row, depth.unwrap_or(0), laid.end);
     let spill = row_base(app, frame, &list.lane, place, color, [RADIUS_ROW; 4], clip);
     let label_clip = label_clip(&list.lane, clip);
-    draw_file_icon(frame, p, (icon, cy), &name, label_clip);
+    draw_file_icon(frame, app, (icon, cy), &name, label_clip);
     draw_laid(app, frame, (&text, &laid, row), color, label_clip);
     if !laid.over {
         draw_stat(app, frame, file.lines, (stat_x, row), clip);

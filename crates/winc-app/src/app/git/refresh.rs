@@ -111,12 +111,16 @@ impl App {
                 .any(|w| w.reliable() && repo.starts_with(w.root()))
     }
 
-    /// 获焦时仅补查未被可靠监视的仓库：当前仓库未被监视时完整刷新，其他仓库只重读未监视者。
-    pub(in crate::app) fn git_recheck_unwatched(&mut self) {
+    /// 获焦时仅补查未被可靠监视的仓库：当前仓库未被监视时完整刷新，其他仓库只重读未监视者，
+    /// 以及有工作树不在仓库列表中的仓库。`reading` 为真时已开始重读全部仓库，不再重读其他仓库。
+    pub(in crate::app) fn git_recheck_unwatched(&mut self, reading: bool) {
         if !self.git_watched() {
             self.git_refresh();
         }
-        let unwatched_others: Vec<std::path::PathBuf> = {
+        if reading {
+            return;
+        }
+        let mut unwatched: Vec<std::path::PathBuf> = {
             let summaries = self
                 .git
                 .summaries
@@ -135,7 +139,15 @@ impl App {
                 .cloned()
                 .collect()
         };
-        self.git_reread_summaries(unwatched_others);
+        for repo in &self.git.repositories {
+            let outside = |tree: &winc_editor::git::Worktree| {
+                tree.head.is_some() && !tree.prunable && !self.git.repositories.contains(&tree.path)
+            };
+            if !unwatched.contains(repo) && self.worktrees_of(repo).iter().any(outside) {
+                unwatched.push(repo.clone());
+            }
+        }
+        self.git_reread_summaries(unwatched);
     }
 }
 
@@ -278,7 +290,7 @@ mod tests {
             },
         );
         queue.lock().unwrap().as_mut().unwrap().clear();
-        app.git_recheck_unwatched();
+        app.git_recheck_unwatched(false);
         assert!(!app.git.again);
         assert_eq!(queue.lock().unwrap().clone().unwrap(), VecDeque::from([c]));
 

@@ -336,11 +336,10 @@ impl App {
             return None;
         }
         let hidden = self.settings.open || self.unseen();
-        let docked = [self.shown_sidebar_page(), self.shown_panel_page()];
+        let docked = self.shown_docked_pages();
         let plugins = self.plugins.as_mut()?;
         let visible = |doc| {
-            docked.contains(&Some(doc))
-                || plugins.previews.visible(&self.editor).any(|id| id == doc)
+            docked.contains(&doc) || plugins.previews.visible(&self.editor).any(|id| id == doc)
         };
         if hidden {
             plugins.timers.finish(&mut plugins.pages);

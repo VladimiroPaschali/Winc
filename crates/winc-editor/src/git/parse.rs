@@ -577,12 +577,14 @@ pub(super) fn parse_status(output: &[u8], root: &Path) -> Option<Status> {
             }
             b'2' => {
                 // 2 XY sub mH mI mW hH hI Xscore path，后面的一个字段是原来的路径。
+                // 复制（`C`）的来源没有随之改动，不记入。
                 let mut parts = text.splitn(10, |b| *b == b' ');
                 let xy = parts.nth(1)?;
                 let sub = parts.next()?;
                 let rest = parts.nth(6)?;
                 let from = fields.next()?;
-                push_entry(&mut status, entry(path(rest), Some(path(from)), xy, sub)?);
+                let from = xy.contains(&b'R').then(|| path(from));
+                push_entry(&mut status, entry(path(rest), from, xy, sub)?);
             }
             b'u' => {
                 // u XY sub m1 m2 m3 mW h1 h2 h3 path

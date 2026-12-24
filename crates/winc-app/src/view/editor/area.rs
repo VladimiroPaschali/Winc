@@ -6,6 +6,7 @@
 mod gutter;
 mod inline_diagnostics;
 mod line;
+mod notes;
 mod place;
 
 pub(in crate::view) use gutter::{blame_ages, draw_blame_cell};
@@ -280,6 +281,7 @@ pub(super) fn draw_text_area(app: &mut App, frame: &mut Frame<'_>, index: usize)
             breakpoints: app.debug_enabled(),
             http_requests: app.http_request_lines(doc),
             http_mark: app.http_mark(id),
+            notes: app.plugin_notes(doc),
             lsp_action: app
                 .lsp_action_line()
                 .filter(|(doc, _)| *doc == id)
@@ -372,6 +374,7 @@ pub(super) fn draw_text_area(app: &mut App, frame: &mut Frame<'_>, index: usize)
         app.hits.long_lines = scratch.long_hits;
         app.hits.inline_blame = scratch.inline_blame_hit;
         app.hits.http_runs = scratch.http_hits;
+        app.hits.plugin_notes = scratch.note_hits;
     }
     draw_sticky(app, frame, index);
     if !partial || frame.damaged(layout.minimap) {
@@ -472,12 +475,16 @@ struct Screen<'a> {
     http_requests: Option<std::rc::Rc<[usize]>>,
     /// 正在发送或刚结束的请求：（请求行的行号，按钮的样子）。
     http_mark: Option<(usize, crate::app::editor::http::RunMark)>,
+    /// 插件在行尾和行号栏显示的标注。
+    notes: crate::app::plugins::code::ShownNotes<'a>,
     /// 本文档显示快速修复灯泡的行（从 0 起）；每帧查询一次，供各行共用。
     lsp_action: Option<usize>,
 }
 
 /// 行尾可点击的区域及其所在的行。
 type LineHits = Vec<(Rect, usize)>;
+/// 插件标注的位置。
+type NoteHits = Vec<(Rect, crate::app::plugins::code::NoteKey)>;
 
 /// 一行上的一条括号对竖线。
 struct VerticalGuide {
@@ -523,6 +530,8 @@ struct Scratch {
     inline_blame_hit: Option<(Rect, usize)>,
     /// `.http` 文件行号栏中发送请求的按钮及其所在的请求行。
     http_hits: LineHits,
+    /// 有提示或可以点击的插件标注。
+    note_hits: NoteHits,
     /// 这一帧所绘制的诊断及其提示。
     lsp_hits: Vec<crate::app::hits::DiagnosticHit>,
     /// 本帧绘制的内联提示各部分的命中范围。
@@ -568,6 +577,7 @@ impl Scratch {
             long_hits: Vec::new(),
             inline_blame_hit: None,
             http_hits: Vec::new(),
+            note_hits: Vec::new(),
             lsp_hits: Vec::new(),
             inlay_hits: Vec::new(),
             faded: Vec::new(),
@@ -907,7 +917,14 @@ impl Screen<'_> {
     fn draw_selections(&self, frame: &mut Frame<'_>) {
         let row_y = |line: usize| self.row_y(line);
         let line_y = |line: usize| self.line_y(line);
-        let selections = std::iter::once(&self.selection).chain(self.extra);
+        // 当前查找匹配已经用独立的高亮底色和描边标出；主选区恰好等于该匹配时不重复画选区，
+        // 避免蓝色选区底色与暖色高亮叠加发脏，以及选区上下边缘从圆角高亮后方露出。
+        let primary = (!self.show_matches
+            || !self.extra.is_empty()
+            || self.app.bars.search.current_match()
+                != Some((self.selection.from(), self.selection.to())))
+        .then_some(&self.selection);
+        let selections = primary.into_iter().chain(self.extra);
         // 按住修饰键时鼠标下的链接：下划线。
         let link = (self.app.pointer.link.as_ref())
             .filter(|link| {

@@ -96,6 +96,10 @@ impl App {
         self.sync_plugin_page();
     }
 
+    pub(in crate::app) fn plugin_on(&self, index: usize) -> bool {
+        (self.plugins.as_ref()).and_then(|plugins| plugins.on.get(index)) == Some(&PluginStatus::On)
+    }
+
     /// 重新列出各插件设置页中「快捷键」一组的行。
     fn refresh_plugin_keys(&mut self) {
         let count = (self.plugins.as_ref())

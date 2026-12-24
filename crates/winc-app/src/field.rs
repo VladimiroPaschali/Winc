@@ -504,7 +504,7 @@ impl Default for TextField {
 }
 
 /// 返回字素按词移动时所属的类别（取首个字符的类别）；连续的同类字素算一个词。
-fn class_of(grapheme: &str) -> WordClass {
+pub(crate) fn class_of(grapheme: &str) -> WordClass {
     grapheme.chars().next().map_or(WordClass::Punct, word_class)
 }
 

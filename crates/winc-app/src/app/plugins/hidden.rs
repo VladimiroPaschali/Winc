@@ -291,7 +291,11 @@ fn clause_text(clause: Clause, when: &When, languages: &[&winc_syntax::Language]
 }
 
 /// 返回命令不能运行的原因 `need` 的说明。`command` 为该命令，`languages` 为可用的语言。
-fn need_text(need: Need, command: &PluginCommand, languages: &[&winc_syntax::Language]) -> String {
+pub(super) fn need_text(
+    need: Need,
+    command: &PluginCommand,
+    languages: &[&winc_syntax::Language],
+) -> String {
     match need {
         Need::Git => t!("settings-plugin-hidden-git").to_owned(),
         Need::File => t!("settings-plugin-hidden-file").to_owned(),

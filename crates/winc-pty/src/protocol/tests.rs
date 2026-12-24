@@ -301,7 +301,16 @@ fn from_helper() -> Vec<FromHelper> {
             tab: 1,
             name: "cargo".into(),
         },
-        FromHelper::Exited { tab: 1, code: 130 },
+        FromHelper::Exited {
+            tab: 1,
+            code: 130,
+            signal: None,
+        },
+        FromHelper::Exited {
+            tab: 1,
+            code: 143,
+            signal: Some(15),
+        },
         FromHelper::Disconnected { tab: 1 },
         FromHelper::Failed {
             tab: 1,

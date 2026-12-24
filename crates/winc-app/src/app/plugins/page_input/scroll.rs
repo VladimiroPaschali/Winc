@@ -57,15 +57,10 @@ impl App {
 
     /// 拖动时只使用按下的轨道，布局变化后不转移到别的容器。
     pub(in crate::app) fn drag_page_bar(&mut self, bar: Scrollbar, y: f32, grab: f32) {
-        for doc in [
-            self.shown_sidebar_page(),
-            self.shown_panel_page(),
-            self.preview_page(),
-            self.editor.active().map(|d| d.id),
-        ]
-        .into_iter()
-        .flatten()
-        {
+        let mut shown = self.shown_docked_pages();
+        shown.extend(self.preview_page());
+        shown.extend(self.editor.active().map(|d| d.id));
+        for doc in shown {
             let (revision, view, ..) = self.page_hit_stamp(doc);
             let Some(hit) = self
                 .preview

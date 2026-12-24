@@ -84,6 +84,7 @@ cmd-tab-6 = 转到第 6 个标签页
 cmd-tab-7 = 转到第 7 个标签页
 cmd-tab-8 = 转到第 8 个标签页
 cmd-tab-9 = 转到第 9 个标签页
+cmd-tab-last = 转到最后一个标签页
 cmd-switch-tab = 按最近使用切换标签页
 cmd-switch-tab-back = 按最近使用反向切换标签页
 cmd-close-folder = 关闭目录

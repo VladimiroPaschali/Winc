@@ -257,6 +257,11 @@ impl Vim {
                 }
                 self.settle(host, top.from);
             }
+            Operator::Change
+                if self.too_many(host, rows.iter().filter(|row| !row.short).count()) =>
+            {
+                self.settle(host, top.from);
+            }
             Operator::Delete | Operator::Change => {
                 let source = Source::Delete {
                     numbered: rows.len() > 1,
@@ -421,6 +426,10 @@ impl Vim {
             return;
         };
         self.end_visual(host);
+        if self.too_many(host, rows.iter().filter(|row| append || !row.short).count()) {
+            self.settle(host, top.from);
+            return;
+        }
         let mut carets = Vec::new();
         if !append {
             carets.extend(rows.iter().filter(|row| !row.short).map(|row| row.from));
@@ -463,6 +472,15 @@ impl Vim {
             cell: block.left,
         };
         self.insert_at(host, command, carets, after, Some(extent));
+    }
+
+    /// 宿主容纳不下 `count` 个光标时提示并返回真。
+    fn too_many(&mut self, host: &mut impl Host, count: usize) -> bool {
+        let too_many = count > host.max_selections();
+        if too_many {
+            self.error(host, Message::TooLarge);
+        }
+        too_many
     }
 
     /// 在 `carets` 各处同时进入插入模式；离开时光标按 `after` 放置。

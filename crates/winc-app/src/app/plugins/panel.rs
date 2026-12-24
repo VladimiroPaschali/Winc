@@ -102,6 +102,13 @@ impl App {
         self.update_state(move |state| state.plugin_panel_width = Some(width));
     }
 
+    /// 改用状态文件里记下的宽度。
+    pub(in crate::app) fn forget_dragged_plugin_panel(&mut self) {
+        if let Some(plugins) = self.plugins.as_mut() {
+            plugins.pages.panel.width = 0.0;
+        }
+    }
+
     /// 依次放置 Git 面板和插件面板，在排好侧栏和编辑区之后、放置终端面板之前调用。
     pub(in crate::app) fn place_git_and_plugin_panels(&mut self) {
         self.place_git_panel();
@@ -174,10 +181,12 @@ impl App {
         self.panel_page_area().contains(x, y).then_some(doc)
     }
 
-    /// 窗口坐标 (`x`, `y`) 落在侧栏或面板正在显示的页面内时返回页面的标识。
+    /// 窗口坐标 (`x`, `y`) 落在侧栏、收缩栏、面板或终端停靠栏正在显示的页面内时返回页面的标识。
     pub(in crate::app) fn docked_page_at(&self, x: f32, y: f32) -> Option<DocumentId> {
         self.sidebar_page_at(x, y)
+            .or_else(|| self.section_page_at(x, y))
             .or_else(|| self.panel_page_at(x, y))
+            .or_else(|| self.dock_page_at(x, y))
     }
 
     /// 插件 `plugin` 的页面 `page` 是否声明放在面板中。

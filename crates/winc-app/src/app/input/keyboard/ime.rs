@@ -19,6 +19,8 @@ enum Recipient {
     PluginInput(Option<u64>, Option<usize>),
     Page(Option<winc_editor::DocumentId>, Option<u64>),
     Terminal(Option<u16>),
+    Dialog(Option<winc_layout::DialogPart>),
+    Setting(Option<winc_layout::Setting>),
     Other(Focus),
 }
 
@@ -75,6 +77,15 @@ impl App {
                 None => Recipient::Page(self.keyboard_page(), None),
             },
             Focus::Terminal => Recipient::Terminal(self.terminal.tab().map(|tab| tab.id)),
+            Focus::Dialog => Recipient::Dialog(
+                self.overlays
+                    .form_dialog
+                    .as_ref()
+                    .map(|dialog| dialog.focus),
+            ),
+            Focus::Setting => {
+                Recipient::Setting(self.settings.editing.as_ref().map(|(setting, _)| *setting))
+            }
             focus => Recipient::Other(focus),
         }
     }
@@ -231,6 +242,9 @@ impl App {
             return;
         }
         let focus = self.focus;
+        if focus == Focus::Editor {
+            self.vim_record(text.chars().map(winc_vim::Key::char));
+        }
         match focus {
             focus if focus.is_field() => self.insert_field_text(&text),
             Focus::Editor if self.diff_edit_text(&text) => {}

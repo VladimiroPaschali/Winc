@@ -223,6 +223,7 @@ impl App {
     }
 
     pub(in crate::app) fn apply_plugin_problems_to_document(&mut self, id: DocumentId) {
+        self.code_problems_loaded(id);
         let Some(state) = self.plugins.as_ref().map(|plugins| &plugins.problems) else {
             return;
         };
@@ -293,7 +294,7 @@ impl App {
         self.clear_plugin_problem_sources(&sources);
     }
 
-    fn clear_plugin_problem_sources(&mut self, sources: &[u64]) {
+    pub(super) fn clear_plugin_problem_sources(&mut self, sources: &[u64]) {
         if sources.is_empty() {
             return;
         }
@@ -405,6 +406,7 @@ fn diagnostic(item: ProblemMatch<'_>, source: &str) -> Diagnostic {
             .code
             .map(|code| winc_lsp::DiagnosticCode::String(code.to_owned())),
         tags: Default::default(),
+        data: None,
     }
 }
 

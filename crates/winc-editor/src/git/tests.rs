@@ -30,6 +30,8 @@ fn parses_branch_and_every_kind_of_entry() {
         "1 A. N... 000000 100644 100644 000 bbb new file.rs",
         "2 R. N... 100644 100644 100644 aaa aaa R100 src/new.rs",
         "src/old.rs",
+        "2 C. N... 100644 100644 100644 aaa aaa C97 copy.rs",
+        "src/main.rs",
         "u UU N... 100644 100644 100644 100644 a b c conflict.rs",
         "1 .M SC.. 160000 160000 160000 aaa bbb vendor/sub",
         "u UU SC.. 160000 160000 160000 160000 a b c vendor/conflict-sub",
@@ -54,6 +56,7 @@ fn parses_branch_and_every_kind_of_entry() {
             (root().join("src/main.rs"), None, Some(Change::Modified)),
             (root().join("new file.rs"), Some(Change::Added), None),
             (root().join("src/new.rs"), Some(Change::Renamed), None),
+            (root().join("copy.rs"), Some(Change::Added), None),
             (root().join("conflict.rs"), None, Some(Change::Conflicted)),
             (root().join("vendor/sub"), None, Some(Change::Modified)),
             (
@@ -66,16 +69,18 @@ fn parses_branch_and_every_kind_of_entry() {
         ]
     );
     assert_eq!(status.entries[2].from, Some(root().join("src/old.rs")));
+    // 复制的来源不随副本一起暂存或回滚。
+    assert_eq!(status.entries[3].from, None);
     // 只有未跟踪的整个目录（以 `/` 结尾的那一项）记成目录；只有 sub 字段以 S 开头的是子模块。
     let dirs: Vec<bool> = status.entries.iter().map(|e| e.is_dir).collect();
     assert_eq!(
         dirs,
-        [false, false, false, false, false, false, true, false]
+        [false, false, false, false, false, false, false, true, false]
     );
     let submodules: Vec<bool> = status.entries.iter().map(|e| e.is_submodule).collect();
     assert_eq!(
         submodules,
-        [false, false, false, false, true, true, false, false]
+        [false, false, false, false, false, true, true, false, false]
     );
     // 被忽略的项不计为改动，单独列在 `ignored` 里；目录的路径不含末尾的 `/`。
     assert_eq!(

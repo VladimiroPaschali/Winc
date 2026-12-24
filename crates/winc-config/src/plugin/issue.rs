@@ -389,6 +389,8 @@ pub(crate) enum Reason {
     Exclusive(&'static str),
     /// 条目须恰好写出其中一个字段。
     NeedsOne(&'static [&'static str]),
+    /// 条目须至少写出其中一个字段。
+    NeedsAny(&'static [&'static str]),
     /// `min` 大于 `max`。
     MinAboveMax,
     /// 正则表达式无效。
@@ -846,6 +848,11 @@ impl Reason {
             Self::Exclusive(other) => t!("config-plugin-exclusive", key = key, other = *other),
             Self::NeedsOne(values) => t!(
                 "config-plugin-needs-one",
+                key = key,
+                values = list(values.iter().copied())
+            ),
+            Self::NeedsAny(values) => t!(
+                "config-plugin-needs-any",
                 key = key,
                 values = list(values.iter().copied())
             ),

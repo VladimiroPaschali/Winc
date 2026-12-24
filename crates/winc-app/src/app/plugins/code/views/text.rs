@@ -318,15 +318,12 @@ impl Layer {
         self.offsets.len().saturating_sub(1)
     }
 
-    /// 截取跨页选区落在当前页内的部分。
+    /// 截取跨页选区落在当前页内的部分，超出页尾的位置按页尾计算。
     pub fn slice(&self, index: usize, (a, b): Selection) -> Option<&str> {
         let start = if index == a.0 { a.1 } else { 0 };
-        let end = if index == b.0 && b.1 != usize::MAX {
-            b.1
-        } else {
-            self.count()
-        };
-        self.raw.get(self.byte(start)?..self.byte(end)?)
+        let end = if index == b.0 { b.1 } else { usize::MAX };
+        let at = |n: usize| self.byte(n.min(self.count()));
+        self.raw.get(at(start)?..at(end)?)
     }
 
     fn visible(&self, top: f32, bottom: f32) -> impl Iterator<Item = &Glyph> {

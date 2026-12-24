@@ -794,6 +794,9 @@ impl DiffView {
         if self.unified {
             return self.unified_row_at(side, pos);
         }
+        if self.aligned {
+            return self.aligned_row_at(side, pos);
+        }
         // 分段点按滚动位置排序：二分查找第一个不小于 `pos` 的分段点，在它与前一个之间插值。
         let i = self.knots.partition_point(|k| k.0 < pos);
         let from = self.knot(side, i);
@@ -823,6 +826,9 @@ impl DiffView {
         if self.unified {
             return self.unified_map().pos_of(side, row);
         }
+        if self.aligned {
+            return self.unified_map().aligned_pos(side, row);
+        }
         // 每一侧的显示行同样随分段点递增：二分查找第一个不小于 `row` 的分段点。
         let i = self.knots.partition_point(|k| k.1[side] < row);
         let from = self.knot(side, i);
@@ -841,8 +847,8 @@ impl DiffView {
     /// 两侧在同一对齐点上对齐：滚过半屏后对齐点位于视图中间；距开头不足半屏时对齐点随之上移，
     /// 位于开头时对齐点在顶边，两侧都停在第一行。
     pub fn side_scroll(&self, side: usize, pos: f64, visible: f64) -> f64 {
-        // 单栏只有一列，无需对齐两侧。
-        if self.unified {
+        // 单栏只有一列，按改动对齐时两侧共用滚动位置，都不在视图中线对齐。
+        if self.unified || self.aligned {
             return self.row_at(side, pos);
         }
         let anchor = pos.min(visible / 2.0).max(0.0);
@@ -854,7 +860,7 @@ impl DiffView {
     ///
     /// 距开头不足半屏时对齐点随滚动移动，没有直接的反算公式，因此改用二分查找。
     pub fn pos_of_top(&self, side: usize, row: f64, visible: f64) -> f64 {
-        if self.unified {
+        if self.unified || self.aligned {
             return self.pos_of(side, row);
         }
         let half = visible / 2.0;
@@ -954,11 +960,22 @@ impl DiffView {
         row + pos - at
     }
 
+    /// 返回两侧按改动对齐时（[`DiffView::aligned`]）滚动位置 `pos` 对应的第 `side` 侧显示行，
+    /// 位于较短一侧的留空处时取该侧的下一行。
+    fn aligned_row_at(&self, side: usize, pos: f64) -> f64 {
+        let i = self.knots.partition_point(|k| k.0 <= pos);
+        let (at, from) = self.knot(side, i);
+        let row = from + pos - at;
+        self.knots.get(i).map_or(row, |(_, to)| row.min(to[side]))
+    }
+
     /// 返回滚动位置为 `pos`、可见 `visible` 行时，距顶边 `below` 行（可以是小数）处对应的
     /// 第 `side` 侧显示行。
     pub fn row_under(&self, side: usize, pos: f64, visible: f64, below: f64) -> usize {
         let row = if self.unified {
             self.row_at(side, (pos + below).floor())
+        } else if self.aligned {
+            self.row_at(side, pos + below)
         } else {
             self.side_scroll(side, pos, visible) + below
         };
@@ -1064,6 +1081,25 @@ impl DiffView {
         let (a, b) = selection.range;
         let (from, to) = (a.min(b), a.max(b).min(text.len_chars()));
         (from < to).then(|| text.slice(from..to).to_string())
+    }
+
+    /// 返回左侧第 `line` 行在右侧对应的行。
+    ///
+    /// 改动中的行按在该段中的位置对应，超出右侧该段时取其最后一行。右侧删除了该段时取删除处
+    /// 的行。右侧不存在该文件时行号不变。
+    pub fn new_line_of(&self, line: usize) -> usize {
+        if self.new.missing {
+            return line;
+        }
+        let at = self.hunks.partition_point(|h| h.old.end <= line);
+        if let Some(h) = self.hunks.get(at).filter(|h| h.old.contains(&line)) {
+            let last = h.new.end.saturating_sub(1).max(h.new.start);
+            return (h.new.start + line - h.old.start).min(last);
+        }
+        match at.checked_sub(1).map(|i| &self.hunks[i]) {
+            Some(h) => h.new.end + line - h.old.end,
+            None => line,
+        }
     }
 
     /// 返回第 `hunk` 段改动左侧的文本（含换行符），用于把右侧的该段还原。

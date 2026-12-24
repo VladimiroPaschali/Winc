@@ -31,6 +31,7 @@ fn code_action_context_echoes_diagnostic_tags() {
             unnecessary: true,
             deprecated: true,
         },
+        data: None,
     };
     let request = InteractiveRequest::Actions {
         range: span(0, 3, 3),

@@ -6,6 +6,7 @@
 use std::time::{Duration, Instant};
 
 use winc_config::AutoSave;
+use winc_editor::editorconfig;
 use winc_i18n::t;
 
 use super::*;
@@ -49,6 +50,8 @@ pub enum PlaceholderAction {
     OpenWithDefaultApp,
     /// 在系统文件管理器中显示。
     Reveal,
+    /// 在插件市场中搜索文件的扩展名。
+    SearchMarketplace,
     /// SVG 预览无法绘制时切回源代码。
     ShowSource,
     /// 阅读标签的内容未能取回时，在浏览器中查看。
@@ -332,6 +335,8 @@ impl App {
         new: bool,
         opened: Option<winc_editor::Opened>,
     ) {
+        let resolved = winc_editor::wsl::resolve_symlink_here(path);
+        let path = resolved.as_path();
         if self.open_in_file_page(
             path,
             preview,
@@ -339,7 +344,7 @@ impl App {
         ) {
             return;
         }
-        self.open_file_text(path, preview, new, opened, None);
+        self.open_file_text_resolved(path, preview, new, opened, None);
     }
 
     /// 在文本编辑器中打开文件 `path`，不经过插件页面。文件已在标签中打开时切换过去。
@@ -349,6 +354,18 @@ impl App {
 
     /// 同 [`Self::open_file`]，文件总在文本编辑器中打开。
     pub(in crate::app) fn open_file_text(
+        &mut self,
+        path: &Path,
+        preview: bool,
+        new: bool,
+        opened: Option<winc_editor::Opened>,
+        origin: Option<OpenOrigin>,
+    ) {
+        let resolved = winc_editor::wsl::resolve_symlink_here(path);
+        self.open_file_text_resolved(&resolved, preview, new, opened, origin);
+    }
+
+    fn open_file_text_resolved(
         &mut self,
         path: &Path,
         preview: bool,
@@ -495,6 +512,7 @@ impl App {
     ) {
         self.editor.moved_to(from, destination);
         let to = destination.path.as_path();
+        self.reload_remote_configs(to);
         self.page_files_moved(from, to);
         self.debug_paths_moved(from, to);
         self.lsp_documents_changed();
@@ -524,6 +542,35 @@ impl App {
         }
         self.picker_touched(vec![from.to_path_buf(), to.to_path_buf()]);
         self.files_changed_under_results();
+    }
+
+    /// 在后台重新读取 `under` 之下已打开的远端文档适用的 `.editorconfig`，读完之前不写出文档。
+    fn reload_remote_configs(&mut self, under: &Path) {
+        if !winc_backend::is_remote(under) {
+            return;
+        }
+        let under = self.editor.document_path(under);
+        let moved: Vec<_> = (self.editor.documents.iter())
+            .filter_map(|doc| Some((doc.id, doc.path.clone()?)))
+            .filter(|(_, path)| path.starts_with(&under))
+            .collect();
+        if moved.is_empty() {
+            return;
+        }
+        let read = move || {
+            let config = |(id, path): (_, PathBuf)| (id, editorconfig::lookup(&path), path);
+            moved.into_iter().map(config).collect::<Vec<_>>()
+        };
+        self.file_work(&under, read, |app, configs| {
+            for (id, config, path) in configs {
+                if let Some(doc) = app.editor.document_mut(id)
+                    && doc.path.as_ref() == Some(&path)
+                {
+                    doc.editorconfig = config;
+                }
+            }
+            app.request_redraw();
+        });
     }
 
     /// 别的窗口把 `from` 移到了 `to`（在那里粘贴了本窗口中剪切的文件）：更新打开的文件、
@@ -655,6 +702,12 @@ impl App {
             }
             PlaceholderAction::OpenWithDefaultApp => self.open_with_default_app(&path),
             PlaceholderAction::Reveal => self.reveal_in_file_manager(&path),
+            PlaceholderAction::SearchMarketplace => {
+                if let Some(extension) = path.extension() {
+                    let query = extension.to_string_lossy().to_lowercase();
+                    self.open_settings_target(crate::winc::SettingsTarget::Marketplace(query));
+                }
+            }
             PlaceholderAction::OpenInBrowser
             | PlaceholderAction::RestartPlugin
             | PlaceholderAction::ShowPluginLog => {}
@@ -1066,6 +1119,13 @@ impl App {
         }
     }
 
+    /// 切到当前窗格的最后一个标签页；没有标签页时不做处理。
+    pub(in crate::app) fn focus_last_tab(&mut self) {
+        if let Some(last) = self.editor.tab_count().checked_sub(1) {
+            self.activate_tab(last);
+        }
+    }
+
     /// 设置什么时候自动保存。
     pub(in crate::app) fn set_auto_save(&mut self, choice: AutoSave) {
         self.config.auto_save = Some(choice);
@@ -1257,11 +1317,11 @@ impl App {
     pub(in crate::app) fn check_disk(&mut self) {
         self.check_remote();
         self.sync_documents(|_| true);
-        self.git_rediscover();
+        let reading = self.git_rediscover();
         self.restart_exited_watcher();
         self.check_user_snippets();
         // `.git` 在可靠监视范围内时，获焦期间的变化已由监视实时报告，只补查未被监视的仓库。
-        self.git_recheck_unwatched();
+        self.git_recheck_unwatched(reading);
         let live = self
             .disk
             .watcher

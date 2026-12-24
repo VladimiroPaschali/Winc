@@ -208,6 +208,12 @@ fn every_cursor_runs_the_command_and_registers_keep_each_piece() {
     s.host.set_selections(points(&[0, 8]), 0);
     s.keys("P");
     assert_eq!(s.text(), "o\na\nxone two\no\na\nxabc def\nxyz");
+
+    // 按行的命令在同一行的几个光标上只执行一次，不波及下一行。
+    let mut s = Session::new("one two\nabc\nxyz\nend");
+    s.host.set_selections(points(&[0, 4, 9]), 0);
+    s.keys("dd");
+    assert_eq!(s.text(), "xyz\nend");
 }
 
 #[test]

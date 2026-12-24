@@ -3,8 +3,9 @@
 //!
 //! zsh 换 `ZDOTDIR`，bash 用 `--rcfile`，fish 把 winc 的目录加到 `XDG_DATA_DIRS`。脚本编进辅助
 //! 进程，启动前内容不一致时重写；写不进去或不认识的 shell 不注入，只是没有命令块。每个 shell
-//! 另获一个随机数（`WINC_NONCE`，脚本读取后即删除），报告命令行时附带。Windows 上仅注入 WSL
-//! 发行版的默认 shell（`inject_wsl`），脚本经 `wslpath` 换算路径后读取，不在发行版内写入文件。
+//! 另获一个随机数（`WINC_NONCE`，脚本读取后即删除），报告命令行时附带。Windows 上注入 WSL 发行版
+//! 的默认 shell（`inject_wsl`）以及 Git for Windows、MSYS2 中的 shell（`inject_msys`）。前者的脚本
+//! 经 `wslpath` 换算路径后读取，不在发行版内写入文件。
 
 use std::fs;
 use std::io;
@@ -37,10 +38,10 @@ const WSL_ENV: &[u8] =
 type Env = Vec<(Vec<u8>, Vec<u8>)>;
 
 /// 按 shell 的名字（`program` 的最后一段）准备注入：写好脚本，改 `env`、`args`、`login`。
-#[cfg(unix)]
 ///
 /// 返回脚本报告命令行时附带的随机数，没有注入时返回 `None`。只给不带参数的 shell 注入；带了
 /// 参数（`-c`、脚本文件）或脚本目录 `dir` 为空时不注入。
+#[cfg(unix)]
 pub fn inject(
     dir: &[u8],
     program: &[u8],
@@ -51,8 +52,64 @@ pub fn inject(
     if !args.is_empty() || dir.is_empty() {
         return None;
     }
-    let dir = Path::new(std::ffi::OsStr::from_bytes(dir));
     let name = program.rsplit(|&b| b == b'/').next().unwrap_or(program);
+    let path = Path::new(std::ffi::OsStr::from_bytes(dir));
+    prepare(name, path, dir, args, login, env)
+}
+
+/// 为 Git for Windows 或 MSYS2 中的 shell 准备注入，规则与 Unix 上相同。
+///
+/// 返回脚本报告命令行时附带的随机数。`program` 和 `args` 不是进入交互式 shell 的命令，或脚本
+/// 目录 `dir` 不以盘符开头时不注入，返回 `None`。调用方已确认 `program` 属于这样的安装。
+#[cfg(windows)]
+pub fn inject_msys(
+    dir: &[u8],
+    program: &[u8],
+    args: &mut Vec<Vec<u8>>,
+    env: &mut Env,
+) -> Option<String> {
+    let (name, at) = winc_pty::msys::shell(program, args)?;
+    let dir = String::from_utf8_lossy(dir).into_owned();
+    let shown = winc_pty::msys::posix_path(&dir)?;
+    // bash 的登录参数由 `prepare` 换成 `--rcfile`，其他 shell 的参数不变。
+    let rest = args.split_off(at);
+    let mut login = name == b"bash" && rest.iter().any(|arg| arg.contains(&b'l'));
+    let nonce = prepare(
+        name,
+        Path::new(&dir),
+        shown.as_bytes(),
+        args,
+        &mut login,
+        env,
+    );
+    if nonce.is_some() {
+        if name == b"bash" {
+            args.push(b"-i".to_vec());
+        } else {
+            args.extend(rest);
+        }
+        // 集成脚本只识别 Unix 布局的 Python 环境，这里的 shell 不自动加载。
+        take(env, b"WINC_PYTHON_ENV");
+        set(env, b"WINC_PYTHON", b"0".to_vec());
+    } else {
+        args.extend(rest);
+    }
+    nonce
+}
+
+/// 为名为 `name` 的 shell 写好脚本，改 `env`、`args`、`login`，返回随机数。
+///
+/// `dir` 是写入脚本的目录，`shown` 是 shell 中使用的写法。不认识的 shell 和写入失败时返回
+/// `None`，各参数不变。
+#[cfg(any(unix, windows))]
+fn prepare(
+    name: &[u8],
+    dir: &Path,
+    shown: &[u8],
+    args: &mut Vec<Vec<u8>>,
+    login: &mut bool,
+    env: &mut Env,
+) -> Option<String> {
     let scripts = match name {
         b"zsh" => ZSH,
         b"bash" => BASH,
@@ -74,7 +131,7 @@ pub fn inject(
         }
     };
     set(env, b"WINC_NONCE", nonce.clone().into_bytes());
-    let path = |relative: &str| dir.join(relative).as_os_str().as_bytes().to_vec();
+    let path = |relative: &str| [shown, b"/", relative.as_bytes()].concat();
 
     match name {
         b"zsh" => {
@@ -267,9 +324,28 @@ fn write_scripts(dir: &Path, scripts: &[(&str, &str)]) -> io::Result<()> {
     Ok(())
 }
 
+fn same_key(a: &[u8], b: &[u8]) -> bool {
+    if cfg!(windows) {
+        a.eq_ignore_ascii_case(b)
+    } else {
+        a == b
+    }
+}
+
 fn take(env: &mut Env, key: &[u8]) -> Option<Vec<u8>> {
-    let i = env.iter().position(|(k, _)| k == key)?;
-    Some(env.remove(i).1)
+    let mut found = None;
+    let mut i = 0;
+    while i < env.len() {
+        if same_key(&env[i].0, key) {
+            let (_, value) = env.remove(i);
+            if found.is_none() {
+                found = Some(value);
+            }
+        } else {
+            i += 1;
+        }
+    }
+    found
 }
 
 fn set(env: &mut Env, key: &[u8], value: Vec<u8>) {

@@ -138,6 +138,15 @@ pub(crate) struct PopupLevel {
     pub loading: Option<(PathBuf, bool)>,
 }
 
+impl PopupLevel {
+    /// 换上各行 `rows`，清除按原来的各行记下的位置，下一次绘制时重新记下。
+    fn set_rows(&mut self, rows: Vec<PopupRow>) {
+        self.rows = rows;
+        self.row_rects.clear();
+        self.cell_rects.clear();
+    }
+}
+
 /// 窗口内绘制的菜单。
 #[derive(Debug, Clone)]
 pub(crate) struct PopupMenu {
@@ -207,7 +216,7 @@ impl PopupMenu {
             .hover
             .filter(|&row| rows.get(row).is_some_and(PopupRow::selectable));
         if self.query.is_empty() {
-            level.rows = rows;
+            level.set_rows(rows);
         } else {
             self.all = Some(rows);
             let query = std::mem::take(&mut self.query);
@@ -262,7 +271,7 @@ impl PopupMenu {
         };
         self.query = query;
         let level = &mut self.levels[0];
-        level.rows = rows;
+        level.set_rows(rows);
         level.scroll = 0.0;
         level.hover = level.rows.iter().position(PopupRow::selectable);
     }
@@ -522,7 +531,7 @@ impl App {
                 level.loading.as_ref().is_some_and(|(path, _)| *path == dir)
             };
             if let Some(level) = popup.levels.iter_mut().find(waiting) {
-                level.rows = entry_rows(entries);
+                level.set_rows(entry_rows(entries));
                 level.loading = None;
             }
         }

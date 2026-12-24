@@ -507,7 +507,12 @@ impl App {
     pub(in crate::app) fn document_zoom(&mut self, up: Option<bool>, pinch: Option<f32>) -> bool {
         if !matches!(
             self.focus,
-            Focus::Editor | Focus::SidebarPage | Focus::PanelPage | Focus::Search
+            Focus::Editor
+                | Focus::SidebarPage
+                | Focus::PanelPage
+                | Focus::DockPage
+                | Focus::SectionPage(_)
+                | Focus::Search
         ) && pinch.is_none()
         {
             return false;

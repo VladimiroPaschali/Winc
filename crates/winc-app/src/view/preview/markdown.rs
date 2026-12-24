@@ -15,6 +15,7 @@ use crate::app::preview::markdown::resize::ImageAt;
 use crate::app::preview::markdown::{ImageSlot, TableBar};
 use crate::app::{App, Focus, ScrollArea};
 use crate::icons;
+use crate::view::find_bar::draw_match;
 use crate::view::preview::typeset_items::draw_check;
 use winc_theme::{PROSE_FONT, Palette};
 
@@ -796,13 +797,8 @@ pub(in crate::view) fn draw(app: &mut App, frame: &mut Frame<'_>, area: Rect) {
     if let Some((search, current)) = matches {
         let end = (laid.chars, laid.chars);
         if search.matches_in(end.0, end.1).contains(&end) && laid.has_trailing_empty_line() {
-            let color = if current == Some(end) {
-                p.search_current
-            } else {
-                p.search_match
-            };
             let rect = Rect::new(left, origin_y + laid.height, 2.0, app.fonts.line_height);
-            frame.rect_clipped(rect, 2.0, color, body);
+            draw_match(frame, p, rect, 2.0, current == Some(end), body);
         }
     }
     // 显示滚动条的表格：鼠标所在的表格，其次是最近一次横向滚动的表格。
@@ -988,7 +984,7 @@ pub(in crate::view) fn draw(app: &mut App, frame: &mut Frame<'_>, area: Rect) {
     if let Some(rows) = app.markdown_find_marks() {
         use winc_layout::{MARK_LANE, Ruler};
         let ruler = Ruler::new(area, content.round() as usize);
-        ruler.runs(frame, MARK_LANE, rows.iter().copied(), p.search_current);
+        ruler.runs(frame, MARK_LANE, rows.iter().copied(), p.search_ruler);
     }
     crate::view::draw_scrollbar(
         app,

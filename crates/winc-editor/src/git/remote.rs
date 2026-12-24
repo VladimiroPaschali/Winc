@@ -393,7 +393,7 @@ impl Git {
             return Err(Unavailable::NotInstalled.to_string());
         }
         let git = self.clone().for_plugin();
-        let mut command = git.command(dir);
+        let mut command = git.command_with(dir, true);
         crate::proxy::apply(&mut command);
         command.args(plugin_head_args(url));
         let stdout = git.run(&mut command, PLUGIN_HEAD_TIMEOUT, cancel)?;

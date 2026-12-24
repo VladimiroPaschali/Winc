@@ -26,6 +26,8 @@ use std::time::{Duration, Instant};
 use pty::{Command, Pty};
 use remote::Remote;
 use winc_pty::Terminal;
+#[cfg(windows)]
+use winc_pty::msys::Msys;
 use winc_pty::protocol::{
     Decoder, Event, FromHelper, Line, MAGIC, Message, RemoteEvent, RemoteRequest, Size,
     StartFailure, Theme, ToHelper, VERSION,
@@ -625,14 +627,18 @@ impl Helper {
         if integration.is_some() && banner.is_empty() {
             python::activate(cwd, &path, &args, &mut env);
         }
-        // 集成脚本只适用于 Unix shell。Windows 上仅注入 WSL 发行版内的 shell，
-        // 其他 shell 不提供命令块。
+        // 集成脚本只适用于 Unix shell。Windows 上注入 WSL 发行版内的 shell 以及 Git for Windows、
+        // MSYS2 中的 shell，其他 shell 不提供命令块。
         #[cfg(unix)]
         let nonce = integration
             .and_then(|dir| integration::inject(&dir, &path, &mut args, &mut login, &mut env));
         #[cfg(windows)]
-        let nonce =
-            integration.and_then(|dir| integration::inject_wsl(&dir, &path, &mut args, &mut env));
+        let msys = integration.as_ref().and_then(|_| Msys::locate(&path));
+        #[cfg(windows)]
+        let nonce = integration.and_then(|dir| match msys {
+            Some(_) => integration::inject_msys(&dir, &path, &mut args, &mut env),
+            None => integration::inject_wsl(&dir, &path, &mut args, &mut env),
+        });
         #[cfg(not(any(unix, windows)))]
         let nonce: Option<_> = {
             let _ = (integration, &mut login, &mut args, &mut env);
@@ -672,7 +678,10 @@ impl Helper {
                 let repaints = pty.repaints_on_resize();
                 #[cfg(not(windows))]
                 let repaints = false;
-                let term = self.terminal(size, scrollback, banner, (replay, repaints), nonce);
+                #[cfg_attr(not(windows), allow(unused_mut))]
+                let mut term = self.terminal(size, scrollback, banner, (replay, repaints), nonce);
+                #[cfg(windows)]
+                term.set_msys(msys);
                 let tab = Tab::new(term, Some(pty), !banner.is_empty(), record);
                 self.tabs.insert(id, tab);
                 self.spawned = true;
@@ -732,7 +741,7 @@ impl Helper {
         let buf = &mut self.buf;
         for (&id, tab) in &mut self.tabs {
             let Some(pty) = &tab.pty else { continue };
-            if let Some(code) = pty.try_wait() {
+            if let Some((code, signal)) = pty.try_wait() {
                 // 先把剩下的输出读完再报退出。
                 read_output(tab, buf, READ_BUDGET);
                 tab.exited(code);
@@ -740,11 +749,12 @@ impl Helper {
                 if let Some(pty) = tab.pty.take() {
                     pty.hang_up_group();
                 }
-                exited.push((id, code));
+                tab.input.clear();
+                exited.push((id, code, signal));
             }
         }
-        for (tab, code) in exited {
-            self.send(&FromHelper::Exited { tab, code });
+        for (tab, code, signal) in exited {
+            self.send(&FromHelper::Exited { tab, code, signal });
         }
     }
 
@@ -932,8 +942,13 @@ fn record(tab: &Tab) {
     }
     let partial = path.with_extension("partial");
     let parent = path.parent().map_or(Ok(()), std::fs::create_dir_all);
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    // 输出中可能有凭据，不让其他用户读到。
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     let result = parent
-        .and_then(|()| std::fs::write(&partial, &bytes))
+        .and_then(|()| options.open(&partial)?.write_all(&bytes))
         .and_then(|()| std::fs::rename(&partial, path));
     if let Err(error) = result {
         eprintln!("winc-pty: {}: {error}", path.display());
@@ -1290,7 +1305,8 @@ fn lookup<'a>(env: &'a [(Vec<u8>, Vec<u8>)], key: &[u8]) -> Option<&'a [u8]> {
     env.iter().find(|(k, _)| k == key).map(|(_, v)| &v[..])
 }
 
-/// 返回程序在 Unix 上的路径：带 `/` 的原样用，否则取 `PATH` 中第一个可执行的文件。
+/// 返回程序在 Unix 上的路径：带 `/` 的原样用，否则取 `PATH` 中第一个可执行的文件。`PATH` 中的
+/// 相对目录不参与查找，它们相对的不是程序的工作目录。
 ///
 /// 没有 `PATH` 时按 `/usr/bin:/bin:/usr/sbin:/sbin` 查找。
 #[cfg(unix)]
@@ -1303,7 +1319,7 @@ fn resolve(program: &[u8], env: &[(Vec<u8>, Vec<u8>)]) -> Option<Vec<u8>> {
     }
     let path = lookup(env, b"PATH").unwrap_or(b"/usr/bin:/bin:/usr/sbin:/sbin");
     path.split(|&b| b == b':')
-        .filter(|dir| !dir.is_empty())
+        .filter(|dir| dir.starts_with(b"/"))
         .map(|dir| [dir, b"/", program].concat())
         .find(|candidate| {
             std::fs::metadata(std::ffi::OsStr::from_bytes(candidate))
@@ -1313,7 +1329,8 @@ fn resolve(program: &[u8], env: &[(Vec<u8>, Vec<u8>)]) -> Option<Vec<u8>> {
 
 /// 返回程序在 Windows 上的路径：带目录（`\\` 或 `/`）的原样用，否则在 `PATH` 中查找。
 ///
-/// `PATH` 以 `;` 分隔；程序没写扩展名时按 `PATHEXT` 逐个补上，取第一个存在的文件。
+/// `PATH` 以 `;` 分隔，其中的相对目录不参与查找。程序没写扩展名时按 `PATHEXT` 逐个补上，
+/// 取第一个存在的文件。
 #[cfg(windows)]
 fn resolve(program: &[u8], env: &[(Vec<u8>, Vec<u8>)]) -> Option<Vec<u8>> {
     let program = String::from_utf8_lossy(program).into_owned();
@@ -1337,7 +1354,7 @@ fn resolve(program: &[u8], env: &[(Vec<u8>, Vec<u8>)]) -> Option<Vec<u8>> {
     };
     let path = var("PATH").unwrap_or_default();
     (path.split(';'))
-        .filter(|dir| !dir.is_empty())
+        .filter(|dir| std::path::Path::new(dir).is_absolute())
         .flat_map(|dir| {
             names
                 .iter()

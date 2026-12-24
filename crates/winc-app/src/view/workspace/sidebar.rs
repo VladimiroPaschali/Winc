@@ -40,7 +40,8 @@ use winc_theme::SCROLLBAR_HIT;
 ///   [`panel::draw_view_tabs`]；
 /// - 第二行：左边是项目和分支的上下文栏（[`draw_context_bar`]，三个视图都一样），
 ///   右端是当前视图的工具按钮；
-/// - 下面是当前视图：文件树（底部是可以展开的大纲，见 [`outline::draw_outline`]）、全局搜索
+/// - 下面是当前视图：文件树（底部是可以展开的大纲和插件的收缩栏，见 [`outline::draw_outline`]、
+///   [`outline::draw_sections`]）、全局搜索
 ///   面板、提交视图或插件的侧栏页面。
 pub(in crate::view) fn draw_sidebar(app: &mut App, frame: &mut Frame<'_>) {
     panel::draw_view_tabs(app, frame);
@@ -84,6 +85,7 @@ pub(in crate::view) fn draw_sidebar(app: &mut App, frame: &mut Frame<'_>) {
     if !app.outline_docked() {
         outline::draw_outline(app, frame);
     }
+    outline::draw_sections(app, frame);
 }
 
 /// 绘制提交视图：标题行左边是上下文栏，右端是工具按钮，下面是工作区的改动。
@@ -579,8 +581,10 @@ fn draw_tree(app: &mut App, frame: &mut Frame<'_>) {
     if removed.is_empty()
         && let Some((_, slot)) = app.tree_dragging().and_then(|d| d.folder_insert)
     {
-        let line_y =
-            (tree.y - scroll + slot as f32 * TREE_ROW).clamp(tree.y + 1.0, tree.bottom() - 1.0);
+        // 文件树的高度可能为 0，此时上界小于下界，不能用 `clamp`。
+        let line_y = (tree.y - scroll + slot as f32 * TREE_ROW)
+            .min(tree.bottom() - 1.0)
+            .max(tree.y + 1.0);
         let bar = Rect::new(tree.x + 8.0, (line_y - 1.0).round(), tree.w - 16.0, 2.0);
         frame.rect_clipped(bar, 1.0, p.accent, tree);
     }
@@ -751,7 +755,7 @@ fn draw_tree_entry(
         let top = (cy - 6.0).round();
         icons::folder(frame, (x, top), entry.expanded, p.folder, clip);
     } else {
-        draw_file_icon(frame, p, (x + 1.5, cy), &entry.name, clip);
+        draw_file_icon(frame, app, (x + 1.5, cy), &entry.name, clip);
     }
     if entry.symlink {
         let backdrop = (p.sidebar_bg, background);
@@ -971,7 +975,7 @@ fn draw_name_input(
     if kind == EntryKind::Dir {
         icons::folder(frame, (x, (cy - 6.0).round()), open, p.folder, row_clip);
     } else {
-        draw_file_icon(frame, p, (x + 1.5, cy), entry.field.text(), row_clip);
+        draw_file_icon(frame, app, (x + 1.5, cy), entry.field.text(), row_clip);
     }
 
     // 出错时底色里右侧留出显示原因的位置，文字只使用剩余宽度。

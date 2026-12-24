@@ -11,6 +11,8 @@ pub struct InteractiveOptions {
     pub range_formatting: bool,
     /// 是否支持文档符号。
     pub symbols: bool,
+    /// 是否支持折叠范围（`foldingRangeProvider`）。
+    pub folding: bool,
     /// 是否支持重命名。
     pub rename: bool,
     /// 是否可以先验证重命名位置。
@@ -35,10 +37,21 @@ pub struct InteractiveOptions {
     pub diagnostic: Option<DiagnosticOptions>,
     /// 是否支持类型层次结构（`typeHierarchyProvider`）。
     pub type_hierarchy: bool,
+    /// 是否支持联动编辑范围（`linkedEditingRangeProvider`）。
+    pub linked_editing: bool,
     /// 是否支持工作区符号（`workspaceSymbolProvider`）。
     pub workspace_symbols: bool,
     /// 是否可以延迟获取工作区符号的位置范围（`workspaceSymbol/resolve`）。
     pub resolve_workspace_symbol: bool,
+}
+
+/// 一组联动编辑的范围：其中任一处的修改应同步到其余各处。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkedRanges {
+    /// 各处范围。
+    pub ranges: Vec<Range>,
+    /// 范围内文字必须匹配的正则表达式，服务器未给出时为 `None`。
+    pub word_pattern: Option<String>,
 }
 
 /// 服务器声明的拉取诊断选项。
@@ -180,6 +193,15 @@ pub struct DocumentSymbol {
     pub selection: Range,
     /// 直接包含的下级符号。
     pub children: Vec<DocumentSymbol>,
+}
+
+/// 服务器给出的折叠范围，只保留整行折叠所需的起止行。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FoldingRange {
+    /// 范围的第一行（从 0 起）。
+    pub start_line: usize,
+    /// 范围的最后一行（从 0 起），折叠后与第一行之间的各行及此行不显示。
+    pub end_line: usize,
 }
 
 /// 工作区内的一个命名符号。
@@ -349,6 +371,7 @@ pub(super) fn options(caps: Value<'_>, provider: impl Fn(&str) -> bool) -> Inter
         formatting: provider("documentFormattingProvider"),
         range_formatting: provider("documentRangeFormattingProvider"),
         symbols: provider("documentSymbolProvider"),
+        folding: provider("foldingRangeProvider"),
         rename: provider("renameProvider"),
         prepare_rename: caps
             .field("renameProvider")
@@ -382,6 +405,7 @@ pub(super) fn options(caps: Value<'_>, provider: impl Fn(&str) -> bool) -> Inter
                 inter_file: flag(v, "interFileDependencies"),
             }),
         type_hierarchy: provider("typeHierarchyProvider"),
+        linked_editing: provider("linkedEditingRangeProvider"),
         workspace_symbols: provider("workspaceSymbolProvider"),
         resolve_workspace_symbol: caps
             .field("workspaceSymbolProvider")
@@ -520,6 +544,20 @@ pub(crate) fn highlights(value: Value<'_>) -> Option<Vec<Range>> {
     }
 }
 
+/// 解码联动编辑的范围，空值或没有范围表示该处没有联动。
+pub(crate) fn linked_ranges(value: Value<'_>) -> Option<LinkedRanges> {
+    if value.is_null() {
+        return Some(LinkedRanges {
+            ranges: Vec::new(),
+            word_pattern: None,
+        });
+    }
+    Some(LinkedRanges {
+        ranges: list(value.field("ranges")?, range)?,
+        word_pattern: value.field("wordPattern").and_then(Value::text),
+    })
+}
+
 /// 解码签名并把以 UTF-16 表示的参数范围转换为字符串字节范围。
 pub(crate) fn signature(value: Value<'_>) -> Option<Signature> {
     let active = value
@@ -621,6 +659,24 @@ fn nest(mut items: Vec<DocumentSymbol>) -> Vec<DocumentSymbol> {
     roots
 }
 
+/// 解码折叠范围，无法解码的项略过。
+fn folding_ranges(value: Value<'_>) -> Option<Vec<FoldingRange>> {
+    if value.is_null() {
+        return Some(Vec::new());
+    }
+    Some(
+        value
+            .array()?
+            .filter_map(|item| {
+                Some(FoldingRange {
+                    start_line: item.field("startLine")?.number()?,
+                    end_line: item.field("endLine")?.number()?,
+                })
+            })
+            .collect(),
+    )
+}
+
 /// 解码全文、可见范围或增量的整数数组。
 pub(crate) fn semantic(value: Value<'_>) -> Option<SemanticTokens> {
     let id = value.field("resultId").and_then(Value::text);
@@ -677,10 +733,14 @@ pub enum InteractiveRequest {
     Format(Formatting),
     /// 读取文档符号。
     Symbols,
+    /// 读取文档的折叠范围。
+    Folding,
     /// 验证改名位置。
     PrepareRename(Position),
     /// 查找该位置的符号在文档内的各处出现。
     Highlights(Position),
+    /// 查询该位置的联动编辑范围，例如成对的标签名。
+    LinkedEditing(Position),
     /// 请求修改名称。
     Rename {
         /// 要改名的位置。
@@ -741,10 +801,14 @@ pub enum InteractiveResponse {
     Format(Vec<TextEdit>),
     /// 文档符号。
     Symbols(Vec<DocumentSymbol>),
+    /// 文档的折叠范围。
+    Folding(Vec<FoldingRange>),
     /// 服务器认可的改名位置。
     PrepareRename(Option<RenameTarget>),
     /// 同一符号在文档内各处出现的范围。
     Highlights(Vec<Range>),
+    /// 联动编辑的范围。
+    LinkedEditing(LinkedRanges),
     /// 重命名带来的工作区修改。
     Rename(Option<WorkspaceEdit>),
     /// 当前可用的操作。
@@ -790,10 +854,14 @@ pub(crate) enum InteractiveKind {
     Format,
     /// 文档符号。
     Symbols,
+    /// 折叠范围。
+    Folding,
     /// 改名位置。
     PrepareRename,
     /// 符号的各处出现。
     Highlights,
+    /// 联动编辑的范围。
+    LinkedEditing,
     /// 重命名。
     Rename,
     /// 代码操作列表。
@@ -835,8 +903,10 @@ impl InteractiveRequest {
         match self {
             Self::Format(_) => K::Format,
             Self::Symbols => K::Symbols,
+            Self::Folding => K::Folding,
             Self::PrepareRename(_) => K::PrepareRename,
             Self::Highlights(_) => K::Highlights,
+            Self::LinkedEditing(_) => K::LinkedEditing,
             Self::Rename { .. } => K::Rename,
             Self::Actions { .. } => K::Actions,
             Self::ResolveAction(_) => K::ResolvedAction,
@@ -862,8 +932,10 @@ impl InteractiveRequest {
             Self::Format(options) if options.range.is_some() => caps.range_formatting,
             Self::Format(_) => caps.formatting,
             Self::Symbols => caps.symbols,
+            Self::Folding => caps.folding,
             Self::PrepareRename(_) => caps.prepare_rename,
             Self::Highlights(_) => caps.highlights,
+            Self::LinkedEditing(_) => caps.linked_editing,
             Self::Rename { .. } => caps.rename,
             Self::Actions { .. } => caps.code_actions,
             Self::ResolveAction(action) => caps.resolve_action && action.original.is_some(),
@@ -898,9 +970,11 @@ pub(crate) fn interactive_response(
     Some(match kind {
         K::Format => R::Format(text_edits(value)?),
         K::Symbols => R::Symbols(symbols(value)?),
+        K::Folding => R::Folding(folding_ranges(value)?),
         K::PrepareRename if value.is_null() => R::PrepareRename(None),
         K::PrepareRename => R::PrepareRename(Some(prepare_rename(value)?)),
         K::Highlights => R::Highlights(highlights(value)?),
+        K::LinkedEditing => R::LinkedEditing(linked_ranges(value)?),
         K::Rename if value.is_null() => R::Rename(None),
         K::Rename => R::Rename(Some(workspace_edit(value)?)),
         K::Actions => R::Actions(code_actions(value)?),

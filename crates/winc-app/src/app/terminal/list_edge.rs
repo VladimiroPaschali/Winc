@@ -102,6 +102,7 @@ impl App {
     /// 双击竖向列表的左边缘：恢复默认宽度。
     pub(in crate::app) fn reset_terminal_list_width(&mut self) {
         self.terminal.list_width = 0.0;
+        self.remember_terminal_list_width();
         self.relayout();
         self.request_redraw();
     }

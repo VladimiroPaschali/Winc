@@ -38,7 +38,6 @@ editor-no-other-match = 无其他匹配项
 editor-no-match = 无匹配项
 editor-too-many-matches = 匹配项过多，仅选中前 { $count } 处
 editor-too-many-cursors = 光标过多，仅保留 { $count } 个
-editor-find-large-filter = 文件过大，无法只显示匹配的行
 editor-replace-none = 无可替换的匹配项
 editor-replaced = 已替换 { $count } 处
 editor-find-large-multiline = 大文件不支持正则跨行查找
@@ -294,6 +293,7 @@ editor-paste-copy-name = { $stem } 副本{ $ext }
 editor-paste-copy-name-numbered = { $stem } 副本 { $number }{ $ext }
 
 editor-show-hex = 以十六进制打开
+editor-search-marketplace = 在插件市场中搜索
 editor-encoding-hex = 十六进制
 hex-offset = 偏移
 hex-status-offset = 偏移 { $offset }

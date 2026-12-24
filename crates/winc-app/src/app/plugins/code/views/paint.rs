@@ -3,7 +3,13 @@
 use super::*;
 use cpui_render::{Capture, Color, Font, Frame, LineCap, LineJoin, Path, Stroke, StrokeStyle};
 use objects::Point;
+use unicode_segmentation::UnicodeSegmentation;
 mod ink;
+
+/// 文字批注中不能留在行尾的开始标点。
+const OPENING: &str = "（［｛《〈【〔〖「『“‘([{";
+/// 文字批注中不能放在行首的结束标点。
+const CLOSING: &str = "，。！？：；、％）］｝》〉】〕〗」』”’…,.!?:%)]}";
 
 #[derive(Default)]
 pub(super) struct Cache {
@@ -71,21 +77,45 @@ impl Canvas<'_, '_> {
             let line = (metrics.ascent + metrics.descent).max(width * 1.2);
             let mut y = r.y + metrics.ascent;
             for paragraph in m.text.split('\n') {
-                let mut start = 0;
-                let mut x = 0.;
-                for (i, ch) in paragraph.char_indices() {
-                    let step = self.frame.advance(font, ch);
+                // `split` 和 `word` 为本行最后一个可断开处和最后一个词边界（字节偏移，横坐标）。
+                let (mut start, mut x) = (0, 0.);
+                let (mut split, mut word) = ((0, 0.), (0, 0.));
+                let mut previous = ' ';
+                for (i, unit) in paragraph.grapheme_indices(true) {
+                    if i < start {
+                        continue;
+                    }
+                    let current = unit.chars().next().unwrap_or(' ');
+                    let step: f32 = unit.chars().map(|ch| self.frame.advance(font, ch)).sum();
+                    if i > start && !OPENING.contains(previous) && !CLOSING.contains(current) {
+                        split = (i, x);
+                        if !(previous.is_ascii_alphanumeric() && current.is_ascii_alphanumeric()) {
+                            word = split;
+                        }
+                    }
+                    previous = current;
                     if x + step > r.w && i > start {
+                        let fits = |at: &(usize, f32)| at.0 > start && x + step - at.1 <= r.w;
+                        let (end, cut) = [word, split].into_iter().find(fits).unwrap_or((i, x));
                         self.frame
-                            .text(font, (r.x, y), &paragraph[start..i], c, clip);
+                            .text(font, (r.x, y), &paragraph[start..end], c, clip);
                         y += line;
                         if y - metrics.ascent > clip.bottom() {
                             return;
                         }
-                        start = i;
-                        x = 0.
+                        let rest = &paragraph[end..];
+                        let spaces = rest.len() - rest.trim_start_matches(' ').len();
+                        start = end + spaces;
+                        if start > i {
+                            x = 0.;
+                            continue;
+                        }
+                        x -= cut + spaces as f32 * self.frame.advance(font, ' ');
                     }
                     x += step;
+                }
+                if start > 0 && start == paragraph.len() {
+                    continue;
                 }
                 self.frame
                     .text(font, (r.x, y), &paragraph[start..], c, clip);

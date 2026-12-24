@@ -45,6 +45,7 @@ pub(in crate::app) struct Contributions {
     themes: Vec<ThemeEntry>,
     pub(crate) localizations: Vec<LoadedLocalization>,
     pub(super) files: FileAssociations,
+    pub(super) file_icons: super::file_icons::FileIcons,
     /// 格式化命令及条目中的 `formatOnSave`。
     format: ToolTable<(String, Option<bool>)>,
     fix: ToolTable<String>,
@@ -66,6 +67,8 @@ pub(in crate::app) struct Contributions {
     pub(super) opens: Vec<(String, usize)>,
     /// 获得批准的预览页面，按声明顺序匹配。
     pub(super) previews: Vec<(String, usize)>,
+    /// 声明了格式化文档的代码插件标识，按插件在安装列表中的顺序排列。
+    pub(super) code_formatters: Vec<String>,
     /// 主进程不能使用的代码插件及其原因，键为插件标识。
     pub(super) code_blocked: BTreeMap<String, hidden::Hidden>,
     /// 清单中指向可用页面或主进程动作的键绑定：插件序号、绑定在清单中的序号和目标。
@@ -132,8 +135,6 @@ pub(crate) struct PluginCommand {
     pub(in crate::app) git_variables: Vec<ContextVariable>,
     /// 命令引用了 `${plugin:dir}` 时为插件所在的目录，命令只能在本机运行。
     pub(in crate::app) plugin_dir: Option<PathBuf>,
-    /// 输入对话框的预览代入的当前文件与项目变量，打开对话框时取得。
-    pub(in crate::app) context: Vec<(ContextVariable, String)>,
     /// `${file:nearest:<name>}` 引用的名称，运行前在后台查找。
     pub(in crate::app) nearest: Vec<String>,
     /// 插件和命令需要的程序及引用的设置的当前值，运行前在后台查找。
@@ -192,7 +193,7 @@ impl PluginCommand {
     }
 }
 
-fn conflict(field: &str, target: &str) -> String {
+pub(super) fn conflict(field: &str, target: &str) -> String {
     t!("settings-plugin-conflict", field = field, target = target)
 }
 
@@ -497,7 +498,6 @@ impl CommandFrom<'_> {
             plugin_dir: command_references(command)
                 .any(|reference| reference == Reference::Context(ContextVariable::PluginDir))
                 .then(|| self.installed.folder.clone()),
-            context: Vec::new(),
             nearest: command_references(command)
                 .filter_map(|reference| match reference {
                     Reference::Nearest(name) => Some(name.to_owned()),
@@ -548,6 +548,7 @@ impl CatalogAssets {
         self.snippets = CatalogSnippets::load(folder, plugin);
         self.icons = interface::load_icons(folder, plugin);
         self.page_icons = interface::load_page_icons(folder, plugin);
+        self.file_icons = interface::load_file_icons(folder, plugin);
     }
 }
 
@@ -720,6 +721,9 @@ impl Contributions {
                                 .take(room)
                                 .map(|(i, _)| (plugin.id.clone(), i)),
                         );
+                        if code.formatting.is_some() {
+                            out.code_formatters.push(plugin.id.clone());
+                        }
                         out.code.insert(plugin.id.clone(), code);
                     }
                     Err(blocked) => {
@@ -805,6 +809,8 @@ impl Contributions {
                     problems.push(report("languages", name));
                 }
             }
+            out.file_icons
+                .add(plugin, &installed.assets.file_icons, problems);
             super::editor_defaults::add(
                 &mut out.editor,
                 plugin,
@@ -1074,12 +1080,16 @@ impl App {
     }
 
     /// 返回插件为语言 `language` 生效的格式化命令条目中的 `formatOnSave`，`path` 决定所在的系统。
+    /// 由代码插件格式化的语言不用格式化命令条目，返回 `None`。
     pub(in crate::app) fn plugin_format_on_save_at(
         &self,
         language: &str,
         path: Option<&Path>,
     ) -> Option<bool> {
         let active = self.contributions()?;
+        if self.code_formatter(language).is_some() {
+            return None;
+        }
         tool_on(&active.format, language, program_platform(path))?
             .0
             .1
@@ -1221,6 +1231,9 @@ impl App {
             .map(|current| current.themes.as_slice())
             .unwrap_or_default()
             != old.themes;
+        let icons_changed = active.map_or(old.file_icons != Default::default(), |current| {
+            current.file_icons != old.file_icons
+        });
         let localizations_changed = active
             .map(|current| current.localizations.as_slice())
             .unwrap_or_default()
@@ -1228,6 +1241,8 @@ impl App {
         let files_changed = self.editor.set_file_associations(file_types);
         if files_changed {
             self.relayout();
+        } else if icons_changed {
+            self.request_redraw();
         }
         if themes_changed && self.plugins.is_some() {
             let base = self

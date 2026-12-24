@@ -222,7 +222,7 @@ fn draw_dialog(app: &mut App, frame: &mut Frame<'_>) {
                 head.x + PICKER_ICON_X,
                 icon_center_y(app, head, app.fonts.ui),
             );
-            draw_file_icon(frame, p, icon, name, card);
+            draw_file_icon(frame, app, icon, name, card);
             let x = head.x + PICKER_TEXT_X;
             let name_room = (head.right() - PICKER_ICON_X - x).max(0.0);
             let name = truncate_end(frame, name, app.fonts.ui, name_room);

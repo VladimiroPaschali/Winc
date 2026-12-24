@@ -288,6 +288,10 @@ impl App {
             project.early_remote = true;
             self.read_remote_project(&root);
         } else if first || (request.start && project.read.is_none()) {
+            // 上次读取没有得到可用的配置时，手动启动重新显示配置中的问题。
+            if !first {
+                self.refresh_config_notice(true);
+            }
             self.read_lsp_project(root, None);
         }
     }

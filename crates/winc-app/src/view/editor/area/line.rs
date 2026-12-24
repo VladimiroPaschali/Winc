@@ -107,6 +107,7 @@ impl Screen<'_> {
             long_hits,
             inline_blame_hit,
             http_hits,
+            note_hits,
             lsp_hits,
             inlay_hits,
             faded,
@@ -283,7 +284,7 @@ impl Screen<'_> {
             prefix: std::cell::OnceCell::new(),
         };
 
-        self.draw_gutter(frame, &row, number, (lsp_actions, http_hits));
+        self.draw_gutter(frame, &row, number, (lsp_actions, http_hits, note_hits));
         self.draw_guides(
             frame,
             &row,
@@ -330,6 +331,7 @@ impl Screen<'_> {
             .flatten();
         let message_end = worst
             .and_then(|worst| self.draw_inline_diagnostic(frame, (&row, units), worst, lsp_hits));
+        let message_end = self.draw_notes(frame, (&row, units, message_end), note_hits);
         self.draw_tail(
             frame,
             (&row, units, message_end),
@@ -338,14 +340,14 @@ impl Screen<'_> {
         self.draw_carets(frame, &row, ime_cursor, caret);
     }
 
-    /// 在行号栏中绘制行 `row` 的行号、改动标记、作者、书签或快速修复灯泡、HTTP 请求按钮和折叠
-    /// 箭头；`number` 是复用的行号文字缓冲。
+    /// 在行号栏中绘制行 `row` 的行号、改动标记、作者、书签或快速修复灯泡或插件图标、HTTP 请求
+    /// 按钮和折叠箭头，`number` 是复用的行号文字缓冲。
     fn draw_gutter(
         &self,
         frame: &mut Frame<'_>,
         row: &Row<'_>,
         number: &mut String,
-        (lsp_actions, http_hits): (&mut Option<Rect>, &mut LineHits),
+        (lsp_actions, http_hits, note_hits): (&mut Option<Rect>, &mut LineHits, &mut NoteHits),
     ) {
         let line_numbers = self.app.line_numbers_shown();
         if line_numbers {
@@ -359,6 +361,8 @@ impl Screen<'_> {
                 && !self.has_breakpoint(row.line)
             {
                 *lsp_actions = Some(self.draw_quick_fix(frame, row));
+            } else if let Some(note) = self.note_icon(row) {
+                self.draw_note_icon(frame, row, note, note_hits);
             } else {
                 self.draw_bookmark(frame, row);
             }
@@ -696,18 +700,14 @@ impl Screen<'_> {
                 if start == end && start > line_start + shown.end {
                     continue;
                 }
-                let color = if current == Some((start, end)) {
-                    p.search_current
-                } else {
-                    p.search_match
-                };
+                let current = current == Some((start, end));
                 self.spans(
                     row,
                     start.max(line_start),
                     end.min(line_end),
                     &mut |top, x0, x1| {
                         let rect = Rect::new(x0, top + 1.0, (x1 - x0).max(2.0), lh - 2.0);
-                        frame.rect_clipped(rect, 3.0, color, text_rect);
+                        draw_match(frame, p, rect, 3.0, current, text_rect);
                     },
                 );
             }
@@ -902,6 +902,9 @@ impl Screen<'_> {
             let inner = Rect::new(rect.x + 1.0, rect.y + 1.0, side - 2.0, side - 2.0);
             frame.rect_clipped(inner, 1.5, p.editor_bg, clip);
             frame.rect_clipped(inner, 1.5, color, clip);
+            if self.app.frame.incremental.partial {
+                continue;
+            }
             self.app.overlays.swatch_hits.borrow_mut().push(
                 crate::app::editor::color_picker::SwatchHit {
                     doc: self.doc.id,
@@ -1020,7 +1023,7 @@ impl Screen<'_> {
     /// 在最后一段之后绘制截断说明和「显示整行」，以及折叠行的小块；两者的点击区域分别记录到
     /// `long_hits`、`folded_hits`。
     ///
-    /// `units` 是最后一段的末尾定点位置，`message_end` 是行内诊断说明的右端，没有写时为
+    /// `units` 是最后一段的末尾定点位置，`message_end` 是行内诊断说明和插件标注的右端，没有写时为
     /// `None`。
     fn draw_tail(
         &self,
@@ -1282,8 +1285,8 @@ impl Screen<'_> {
     ///
     /// 范围为空的诊断至少绘制一笔波浪线（[`CURLY_STEP`]）。标为弃用的范围加删除线（见
     /// [`Self::draw_strike`]）；标为未使用或弃用、级别低于警告的诊断不绘制波浪线（未使用的文字由
-    /// [`Self::faded_columns`] 变淡）。隐藏行号或本行有书签时不绘制圆点。`tokens` 为本行的词法
-    /// 标记（相对 `row.chars`）。
+    /// [`Self::faded_columns`] 变淡）。隐藏行号、本行有书签或插件图标时不绘制圆点。`tokens` 为
+    /// 本行的词法标记（相对 `row.chars`）。
     fn draw_diagnostics(
         &self,
         frame: &mut Frame<'_>,
@@ -1347,11 +1350,13 @@ impl Screen<'_> {
                 });
             });
         }
-        // 灯泡占用同一位置，该行有可用操作时只显示灯泡，灯泡按圆点的颜色着色。
+        // 灯泡占用同一位置，该行有可用操作时只显示灯泡，灯泡按圆点的颜色着色。插件图标同样
+        // 占用该位置，问题仍由下划线标出。
         if let Some((_, color, nth)) = gutter
             && self.app.line_numbers_shown()
             && !self.marked(row.line)
             && self.lsp_action != Some(row.line)
+            && self.note_icon(row).is_none()
         {
             let rect = self.draw_problem_dot(frame, row, color);
             hits.push(DiagnosticHit {

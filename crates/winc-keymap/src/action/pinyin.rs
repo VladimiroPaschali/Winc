@@ -76,6 +76,7 @@ impl Action {
             FocusTab7 => "zhuandaodi7gebiaoqianye zdd7gbqy",
             FocusTab8 => "zhuandaodi8gebiaoqianye zdd8gbqy",
             FocusTab9 => "zhuandaodi9gebiaoqianye zdd9gbqy",
+            SelectLastTab => "zhuandaozuihouyigebiaoqianye zdzhygbqy",
             SwitchTab => "anzuijinshiyongqiehuanbiaoqianye azjsyqhbqy",
             SwitchTabBack => "anzuijinshiyongfanxiangqiehuanbiaoqianye azjsyfxqhbqy",
             SplitRight => "xiangyouchaifen xycf",

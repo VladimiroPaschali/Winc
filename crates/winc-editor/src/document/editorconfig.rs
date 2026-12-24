@@ -179,6 +179,12 @@ pub fn lookup(path: &Path) -> FileConfig {
     merge(path, &files)
 }
 
+/// 同 [`lookup`]。`path` 在远端而当前线程不能等待应答时不查找，返回 `None`。
+pub(super) fn lookup_ready(path: &Path) -> Option<FileConfig> {
+    let ready = !winc_backend::is_remote(path) || winc_backend::remote::may_block();
+    ready.then(|| lookup(path))
+}
+
 /// 范围内的配置与正文共用连接和时限，限制目录层数与配置总量。
 pub(super) fn scoped(path: &Path, access: &winc_backend::fs::FileAccess<'_>) -> FileConfig {
     let mut files = Vec::new();

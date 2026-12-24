@@ -334,6 +334,26 @@ impl Git {
         Some(String::from_utf8_lossy(&stdout).trim().to_owned())
     }
 
+    /// 取出最新一条储藏并恢复其中的更改，已暂存的内容仍然暂存。
+    ///
+    /// 暂存区无法恢复时 `git` 不改动工作区，这时只恢复工作区中的内容。其他失败（例如未跟踪的文件
+    /// 已存在）可能已经恢复了一部分，不再重试。
+    ///
+    /// # Errors
+    ///
+    /// 同 [`Git::operate`]，更改仍在储藏里。
+    pub fn restore_stash(&self, root: &Path) -> Result<String, String> {
+        self.operate(root, &["stash", "pop", "--index"])
+            .or_else(|error| {
+                let mut command = self.command(root);
+                command.args(["diff-index", "--quiet", "--ignore-submodules=all"]);
+                command.args(["HEAD", "--"]);
+                self.run(&mut command, STATUS_TIMEOUT, &Cancel::default())
+                    .map_err(|_| error)?;
+                self.operate(root, &["stash", "pop"])
+            })
+    }
+
     /// 是否工作区中有未合并（冲突）的文件；`git` 运行失败时按没有处理。
     ///
     /// 只看标准输出：`git` 在标准错误上的提示（例如换行符将被转换）不是文件名。不进入子模块：
@@ -397,8 +417,13 @@ impl Git {
         self.subjects(root, &range, limit, expected)
     }
 
-    /// 以完整引用名读取远程跟踪分支，避免计算标题、总数和推送条件时各自解析可变的分支名。
-    fn tracking_tip(&self, root: &Path, remote: &str, branch: &str) -> Result<String, String> {
+    /// 以完整引用名读取远程跟踪分支，避免计算标题、总数和推送条件时各自解析可变的分支名。没有该
+    /// 分支时返回空串。
+    ///
+    /// # Errors
+    ///
+    /// `branch` 是分支以外的引用，或 `git` 运行失败时返回原因。
+    pub fn tracking_tip(&self, root: &Path, remote: &str, branch: &str) -> Result<String, String> {
         let branch = match branch.strip_prefix("refs/heads/") {
             Some(name) => name,
             None if branch.starts_with("refs/") => {
@@ -513,7 +538,7 @@ impl Git {
     }
 
     /// 返回当前分支的名字；分离头指针时为 `None`。
-    pub(super) fn current_branch(&self, root: &Path, cancel: &Cancel) -> Option<String> {
+    pub fn current_branch(&self, root: &Path, cancel: &Cancel) -> Option<String> {
         self.head_ref(root, cancel)
             .ok()?
             .strip_prefix("refs/heads/")

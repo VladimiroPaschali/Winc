@@ -223,7 +223,8 @@ impl App {
         if !doc.shows_text() {
             return None;
         }
-        if !(doc.selection.from()..=doc.selection.to()).contains(&pos) {
+        let inside = (doc.selections().0.iter()).any(|s| (s.from()..=s.to()).contains(&pos));
+        if !inside {
             doc.selection = Selection::point(pos);
             doc.goal_cell = None;
         }
@@ -249,24 +250,25 @@ impl App {
             && winc_layout::hit(&self.hits.outline, x, y) == Some(crate::app::OutlineTarget::Header)
     }
 
-    pub(super) fn terminal_tab_context_target(&mut self, x: f32, y: f32) -> Option<u16> {
+    /// 右键点在终端标签栏的标签上：切换到它，返回它的编号和是否为拆分出的终端那一行。
+    pub(super) fn terminal_tab_context_target(&mut self, x: f32, y: f32) -> Option<(u16, bool)> {
         use crate::app::terminal::HeaderHit;
         // 右键点在正在改名的输入框上：焦点和输入框都不动，也没有标签菜单。
         if self.field_at(x, y) == Some(Focus::TerminalRename) {
             return None;
         }
-        let index = match winc_layout::hit(self.terminal_hits_at(x, y), x, y)? {
-            HeaderHit::Tab(i) | HeaderHit::Close(i) => i,
+        let (index, pane) = match winc_layout::hit(self.terminal_hits_at(x, y), x, y)? {
+            HeaderHit::Tab(i) | HeaderHit::Close(i) => (i, false),
             // 拆分出的终端：先换到前台，菜单作用于它。
             HeaderHit::Pane(i, at) | HeaderHit::ClosePane(i, at) => {
                 self.select_terminal_pane(i, at);
-                i
+                (i, true)
             }
             _ => return None,
         };
         self.activate_terminal_tab(index);
         self.set_focus(Focus::Terminal);
-        self.terminal.tabs.get(index).map(|t| t.id)
+        self.terminal.tabs.get(index).map(|t| (t.id, pane))
     }
 
     /// 右键点在终端面板的网格上（标签栏以下）：焦点给终端，弹终端的菜单；返回点着的命令块。

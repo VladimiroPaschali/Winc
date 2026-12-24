@@ -34,8 +34,8 @@ pub(in crate::app) struct FileWork {
     next: u64,
     /// 尚未完成的操作，按编号取用。
     pending: HashMap<u64, Pending>,
-    /// 操作完成之前被推迟的后台保存：文档，以及保存后是否不提示。
-    pub(in crate::app) deferred: Vec<(DocumentId, bool)>,
+    /// 操作完成之前被推迟的后台保存：文档、保存后是否不提示，以及是否原样写出。
+    pub(in crate::app) deferred: Vec<(DocumentId, bool, bool)>,
     results: (mpsc::Sender<Done>, mpsc::Receiver<Done>),
 }
 
@@ -102,11 +102,11 @@ impl App {
             }
         }
         if self.disk.file_work.pending.is_empty() {
-            for (id, quiet) in std::mem::take(&mut self.disk.file_work.deferred) {
+            for (id, quiet, as_is) in std::mem::take(&mut self.disk.file_work.deferred) {
                 // 自动保存不写回期间已从磁盘上删除的文档。
                 let deleted = (self.editor.document(id)).is_some_and(|d| d.deleted_on_disk());
                 if !(quiet && deleted) {
-                    self.write_document_with(id, None, quiet, true);
+                    self.write_document_as(id, None, quiet, true, as_is);
                 }
             }
         }
