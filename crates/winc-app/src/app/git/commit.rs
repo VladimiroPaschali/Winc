@@ -49,7 +49,7 @@ mod state;
 mod view_state;
 pub(crate) use view_state::ContextRow;
 
-use picks::Skip;
+use picks::FileSkips;
 use staging::StageJob;
 use state::*;
 pub(crate) use state::{CommitScope, stages_by_hunk};
@@ -703,8 +703,8 @@ pub(crate) struct CommitParts {
 enum Outcome {
     /// 提交完成：新提交的提交号，或者失败的原因。
     ///
-    /// 第二项是提交的信息，第三项是在哪个仓库里提交的。
-    Committed(Result<String, String>, String, PathBuf),
+    /// 第二项是提交的信息，第三项是在哪个仓库里提交的，第四项是成功以后是否继续推送。
+    Committed(Result<String, String>, String, PathBuf, bool),
     /// 取到了上一次提交的信息（打开「修改上一次提交」时）。
     LastMessage(String),
     /// 取到了 `HEAD` 指向的提交（`HEAD` 变了以后），第二项是在哪个仓库里取的。
@@ -811,8 +811,10 @@ pub(crate) struct CommitState {
     pub(in crate::app::git) changelists: HashMap<PathBuf, winc_config::RepoChangelists>,
     /// 各仓库上次状态中已见的已跟踪非冲突文件（相对路径），用于把新出现的改动自动归入活动列表。
     seen_tracked: HashMap<PathBuf, HashSet<PathBuf>>,
-    /// 本次勾选式提交正在提交的路径列表，提交成功后据此清理对应记录而不影响其他未勾选列表。
+    /// 本次勾选式提交中整个提交的路径，提交成功后据此清理对应记录而不影响其他未勾选列表。
     committed_paths: Vec<PathBuf>,
+    /// 本次勾选式提交中只提交了一部分改动的路径。
+    committed_partial: Vec<PathBuf>,
     /// 提交视图中按下或正在拖动的文件。
     pub(crate) drag: Option<changelists::CommitDrag>,
     /// 勾选式下在其他仓库中勾上的文件：提交时连同当前仓库勾上的文件，各自提交到所在的仓库。
@@ -820,12 +822,13 @@ pub(crate) struct CommitState {
     other_checked: HashSet<PathBuf>,
     /// 其他仓库中勾上的文件里取消勾选的各处改动（换仓库时由当前仓库带过来）：这些文件只提交
     /// 其余的改动。
-    other_skipped: HashMap<PathBuf, Vec<Skip>>,
+    other_skipped: HashMap<PathBuf, FileSkips>,
+    /// 只勾上一个文件之前的 `other_checked` 和 `other_skipped`，与 [`picks::Checks::kept`] 一同
+    /// 恢复。
+    other_kept: Option<others::OtherChecks>,
     /// 其他仓库在换仓库那一刻的 `HEAD`：它们的 `HEAD` 变了以后，带过来的按处取消勾选的记录
     /// 作废（与当前仓库的 [`CommitState::head_is`] 相同）。
     other_heads: HashMap<PathBuf, Option<String>>,
-    /// 「提交并同步」要先确认强制推送时，一并提交了、确认以后要推送的其他仓库。
-    force_others: Vec<PathBuf>,
     /// 这次提交一并写入的其他仓库的根目录：提交成功后据此清掉它们的勾选，「提交并推送」
     /// 「提交并同步」时一并推送。
     committed_with: Vec<PathBuf>,
@@ -845,6 +848,8 @@ pub(crate) struct CommitState {
     other_rows: RefCell<Option<(others::OtherRowsKey, OtherRows)>>,
     /// 上一次见到的 `HEAD`：变化（切换分支、在别处提交）时按处的勾选作废，记下的行号不再对应。
     head: Option<String>,
+    /// 刚在这里提交的新提交的短提交号：`HEAD` 变为该提交时按处的勾选仍然有效。
+    own_head: Option<String>,
     /// 等待写入暂存区的操作，按顺序逐个执行（见 [`App::pump_staging`]）。
     staging_queue: VecDeque<StageJob>,
     /// 是否有写入暂存区的操作正在后台执行。
@@ -858,7 +863,7 @@ pub(crate) struct CommitState {
     /// 等待写入其他仓库暂存区的操作：仓库的根目录、暂存还是取消暂存、各个文件。
     other_stage_queue: VecDeque<(PathBuf, bool, Vec<PathBuf>)>,
     /// 是否有写入其他仓库暂存区的操作正在后台执行。
-    other_stage_running: bool,
+    pub(super) other_stage_running: bool,
     /// 暂存区写完之后随后提交：按下提交时暂存的操作尚未完成。
     commit_queued: bool,
     /// 下一次提交不运行钩子；提交成功后关闭。
@@ -869,8 +874,10 @@ pub(crate) struct CommitState {
     index: HashMap<PathBuf, IndexText>,
     /// 暂存区每被界面改动一次加 1：此前发出的读取结果不再采用。
     index_version: u64,
-    /// 这次合并（拣选、还原）的提交信息草稿已经填进去过了：用户清空以后不再填。
-    pub(super) prefilled: bool,
+    /// 这次合并（拣选、还原）已经填入的提交信息草稿，尚未填入时为 `None`：用户清空以后不再填。
+    pub(super) prefilled: Option<String>,
+    /// 填入 `prefilled` 时的操作及其停在的提交（见 [`Status::stopped_at`]）。
+    pub(super) prefilled_at: Option<(Option<winc_editor::git::Operation>, Option<String>)>,
     /// 当前仓库的提交信息模板（`commit.template`）。
     template: compose::Template,
     /// 收起的组。
@@ -1003,6 +1010,7 @@ impl CommitState {
 
     /// 清除勾选式下的全部勾选，回到默认（提交完成以后）。
     pub(super) fn reset_checks(&mut self) {
+        self.restore_other_checks();
         self.picks.reset();
     }
 
@@ -1040,11 +1048,12 @@ impl Default for CommitState {
             changelists: HashMap::new(),
             seen_tracked: HashMap::new(),
             committed_paths: Vec::new(),
+            committed_partial: Vec::new(),
             drag: None,
             other_checked: HashSet::new(),
             other_skipped: HashMap::new(),
+            other_kept: None,
             other_heads: HashMap::new(),
-            force_others: Vec::new(),
             committed_with: Vec::new(),
             others_left: 0,
             carry_in: false,
@@ -1053,6 +1062,7 @@ impl Default for CommitState {
             quiet_open: None,
             other_rows: Default::default(),
             head: None,
+            own_head: None,
             staging_queue: VecDeque::new(),
             staging_running: false,
             history_seeded: false,
@@ -1065,7 +1075,8 @@ impl Default for CommitState {
             status_outdated: false,
             index: HashMap::new(),
             index_version: 0,
-            prefilled: false,
+            prefilled: None,
+            prefilled_at: None,
             template: compose::Template::default(),
             collapsed: HashSet::new(),
             flat: true,

@@ -184,7 +184,7 @@ impl App {
         );
     }
 
-    /// 文字项的总数变化时（例如进程停止后它的项被清空）重绘状态栏。
+    /// 文字项和侧栏提示点的总数变化时（例如进程停止后被清空）重绘。
     pub(super) fn code_status_tick(&mut self) {
         let Some(plugins) = self.plugins.as_mut() else {
             return;
@@ -193,7 +193,7 @@ impl App {
         let count = code
             .running
             .values()
-            .map(|process| process.status.len())
+            .map(|process| process.status.len() + process.badges.len())
             .sum();
         if count != code.status_count {
             code.status_count = count;

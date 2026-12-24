@@ -614,15 +614,18 @@ impl App {
         paths: &[PathBuf],
         results: Vec<std::io::Result<winc_backend::fs::Destination>>,
     ) {
+        let relocated: Vec<(PathBuf, PathBuf)> = (paths.iter().zip(&results))
+            .filter_map(|(from, result)| Some((from, &result.as_ref().ok()?.path)))
+            .filter(|(from, to)| from != to)
+            .map(|(from, to)| (from.clone(), to.clone()))
+            .collect();
+        if let Some(ws) = &mut self.editor.workspace {
+            ws.relocated_all(&relocated);
+        }
         let mut moved = Vec::new();
         for (from, result) in paths.iter().zip(results) {
             match result {
                 Ok(target) => {
-                    if target.path != *from
-                        && let Some(ws) = &mut self.editor.workspace
-                    {
-                        ws.relocated(from, &target.path);
-                    }
                     self.paths_moved(from, &target);
                     // 从别的窗口剪切来的：原窗口打开的文件、文件树也要跟着改。
                     let elsewhere = self

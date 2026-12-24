@@ -1,4 +1,5 @@
-//! 告知进程本窗口的工作区：`winc/workspaceChanged` 与工作区所在主机的 `winc/connectionChanged`。
+//! 告知进程本窗口的工作区：`winc/workspaceChanged`、附加目录的 `winc/foldersChanged` 与工作区
+//! 所在主机的 `winc/connectionChanged`。
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -145,6 +146,11 @@ pub(super) fn connection_changed(target: &Target, link: Link) -> String {
     messages::notification("winc/connectionChanged", params)
 }
 
+/// 附加目录 `folders` 的位置，按添加的顺序排列。
+pub(super) fn folder_list(folders: &[PathBuf]) -> Json {
+    Json::Array(folders.iter().map(|folder| place(Some(folder))).collect())
+}
+
 impl CodeProcesses {
     /// 变更基线只属于当前工作区。即使进程已经退出，切换目录时也要释放。
     fn set_workspace(&mut self, root: Option<&Path>) {
@@ -162,12 +168,18 @@ impl CodeProcesses {
     }
 
     /// 首次启动时由初始化消息传递当前工作区。
-    pub(super) fn begin(&mut self, root: Option<&Path>, plugin: &str, process: Process) {
+    pub(super) fn begin(
+        &mut self,
+        (root, folders): (Option<&Path>, Vec<PathBuf>),
+        plugin: &str,
+        process: Process,
+    ) {
         if !self
             .running
             .values()
             .any(|p| matches!(p.phase, Phase::Starting | Phase::Running))
         {
+            self.folders = folders;
             self.set_workspace(root);
             self.connection_epoch = remote::connection_epoch();
             self.connection = root.and_then(winc_backend::locate).map(|at| {
@@ -180,7 +192,8 @@ impl CodeProcesses {
 }
 
 impl App {
-    /// 工作区换了目录，或工作区所在主机的连接状况变了时，通知启动中和运行中的进程。
+    /// 工作区换了目录，附加的目录变了，或工作区所在主机的连接状况变了时，通知启动中和运行中的
+    /// 进程。
     ///
     /// 换到的主机连接正常时只发 `winc/workspaceChanged`，其余变化另发 `winc/connectionChanged`。
     /// 没有进程和待审阅的文件时立即返回。
@@ -205,35 +218,42 @@ impl App {
             }
             bodies.push(messages::notification("winc/workspaceChanged", place(root)).into());
         }
-        if !moved && code.connection.is_none() {
-            return;
+        let folders = (self.editor.workspace.as_ref()).map_or(&[][..], |ws| ws.extra_folders());
+        if code.folders != folders {
+            code.folders = folders.to_vec();
+            let params = Json::object([("folders", folder_list(folders))]);
+            bodies.push(messages::notification("winc/foldersChanged", params).into());
         }
         let epoch = remote::connection_epoch();
-        if !moved && code.connection_epoch == epoch {
-            return;
-        }
-        code.connection_epoch = epoch;
-        let previous = code.connection.take();
-        let target = if moved {
-            root.and_then(winc_backend::locate).map(|at| at.target)
-        } else {
-            previous.as_ref().map(|(target, _)| target.clone())
-        };
-        if let Some(target) = target {
-            let link = Link::of(&target);
-            let old = previous.as_ref().filter(|(host, _)| *host == target);
-            if old.is_some_and(|(_, state)| *state != link)
-                || old.is_none() && !matches!(link, Link::Connected(_))
-            {
-                bodies.push(connection_changed(&target, link).into());
+        if moved || code.connection_epoch != epoch {
+            code.connection_epoch = epoch;
+            let previous = code.connection.take();
+            let target = if moved {
+                root.and_then(winc_backend::locate).map(|at| at.target)
+            } else {
+                previous.as_ref().map(|(target, _)| target.clone())
+            };
+            if let Some(target) = target {
+                let link = Link::of(&target);
+                let old = previous.as_ref().filter(|(host, _)| *host == target);
+                if old.is_some_and(|(_, state)| *state != link)
+                    || old.is_none() && !matches!(link, Link::Connected(_))
+                {
+                    bodies.push(connection_changed(&target, link).into());
+                }
+                code.connection = Some((target, link));
             }
-            code.connection = Some((target, link));
+        }
+        if moved {
+            self.code_forget_problems();
         }
         if bodies.is_empty() {
             return;
         }
-        let live = (code.running.values_mut())
-            .filter(|process| matches!(process.phase, Phase::Starting | Phase::Running));
+        let Some(plugins) = self.plugins.as_mut() else {
+            return;
+        };
+        let live = (plugins.code.running.values_mut()).filter(|process| process.live());
         for process in live {
             for body in &bodies {
                 process.broadcast(Arc::clone(body));
@@ -253,18 +273,26 @@ mod tests {
         let ws2 = Path::new("/ws2");
         let mut old = Process::new(Instant::now());
         old.phase = Phase::Running;
-        code.begin(Some(ws1), "acme.old", old);
+        code.begin((Some(ws1), Vec::new()), "acme.old", old);
         let receipt = code.source.capture();
         code.running.get_mut("acme.old").unwrap().phase = Phase::Draining;
 
         // Same workspace keeps existing Draining receipt valid.
-        code.begin(Some(ws1), "acme.same", Process::new(Instant::now()));
+        code.begin(
+            (Some(ws1), Vec::new()),
+            "acme.same",
+            Process::new(Instant::now()),
+        );
         assert_eq!(code.workspace.as_deref(), Some(ws1));
         assert!(receipt.workspace_valid());
 
         // Switching workspace revokes prior receipt and updates workspace.
         code.running.get_mut("acme.same").unwrap().phase = Phase::Exiting(Instant::now());
-        code.begin(Some(ws2), "acme.new", Process::new(Instant::now()));
+        code.begin(
+            (Some(ws2), Vec::new()),
+            "acme.new",
+            Process::new(Instant::now()),
+        );
         assert_eq!(code.workspace.as_deref(), Some(ws2));
         assert!(!receipt.workspace_valid());
     }

@@ -292,7 +292,10 @@ fn conflicts_can_take_the_disk_version_or_keep_mine() {
     assert!(!doc.in_conflict());
     assert!(doc.check_overwrite());
     assert!(doc.in_conflict());
-    assert_eq!(doc.disk_text().unwrap(), "one\ntwo\nthree\nfour\n");
+    assert_eq!(
+        crate::saved_text(&path, doc.encoding).unwrap(),
+        "one\ntwo\nthree\nfour\n"
+    );
 
     // 后台读取期间文档又被编辑：读取结果与文档不再对应，不替换内容，冲突仍然保留。
     let take = doc.begin_take_disk_version().unwrap();
@@ -695,6 +698,14 @@ fn a_large_remote_file_reads_from_a_local_copy() {
     let saved = fs::read_to_string(&local).unwrap();
     assert!(saved == format!("yx{}尾部\n", line.repeat(count)));
 
+    // 远端的文件被其他程序修改后，后台保存不覆盖它，文档标记为冲突。
+    doc.execute(Command::Insert("z".into()), 10, 4);
+    fs::write(&local, "theirs\n").unwrap();
+    let job = doc.begin_save().unwrap().unwrap();
+    assert!(doc.finish_save(job.run()).is_err());
+    assert!(doc.is_dirty() && doc.in_conflict());
+    assert_eq!(fs::read_to_string(&local).unwrap(), "theirs\n");
+
     winc_backend::remote::disconnect(&target);
     winc_backend::remote::forbid_blocking();
     assert_eq!(doc.text().line_content(count - 1).slice(), line.trim_end());
@@ -844,6 +855,44 @@ fn oversized_edits_of_a_large_file_can_be_undone() {
     doc.execute(Command::Undo, 10, 4);
     assert_eq!(doc.text().end_pos(), content.len());
     fs::remove_dir_all(&dir).unwrap();
+}
+
+/// 联动范围内的输入与粘贴同步到另一处，连续键入合并为一次撤销且撤销后不残留多光标。
+#[test]
+fn linked_edit_mirrors_and_undoes_together() {
+    let mut doc = Document::from_text(DocumentId(1), "<div>a</div>\n");
+    doc.set_selections(vec![winc_core::Selection::point(4)], 0);
+    assert!(doc.set_linked(vec![1..4, 8..11], Some("[a-z]+")));
+    doc.execute(Command::Insert("x".into()), 10, 4);
+    doc.execute(Command::Insert("y".into()), 10, 4);
+    doc.execute(Command::Insert("w".into()), 10, 4);
+    assert_eq!(
+        doc.text().rope().unwrap().to_string(),
+        "<divxyw>a</divxyw>\n"
+    );
+    assert_eq!(doc.linked_ranges(), [1..7, 11..17]);
+    assert!(!doc.has_cursors());
+    doc.execute(Command::Paste("z".into()), 10, 4);
+    assert_eq!(
+        doc.text().rope().unwrap().to_string(),
+        "<divxywz>a</divxywz>\n"
+    );
+    assert!(!doc.has_cursors());
+    doc.execute(Command::Undo, 10, 4);
+    assert_eq!(
+        doc.text().rope().unwrap().to_string(),
+        "<divxyw>a</divxyw>\n"
+    );
+    assert!(!doc.has_cursors());
+    doc.execute(Command::Undo, 10, 4);
+    assert_eq!(doc.text().rope().unwrap().to_string(), "<div>a</div>\n");
+    assert!(!doc.has_cursors());
+    assert!(doc.set_linked(vec![1..4, 8..11], Some("[a-z]+")));
+    doc.execute(Command::Insert("1".into()), 10, 4);
+    assert!(doc.linked_ranges().is_empty());
+    doc.execute(Command::Undo, 10, 4);
+    assert_eq!(doc.text().rope().unwrap().to_string(), "<div>a</div>\n");
+    assert!(!doc.has_cursors());
 }
 
 /// 文件标签读入后原地恢复为插件页面时，此前移入文档的书签、断点和折叠块仍保留在编辑器状态中。

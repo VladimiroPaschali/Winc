@@ -17,6 +17,8 @@ pub enum MenuTarget {
     PageSelect(DocumentId, String, std::sync::Arc<[String]>, Option<u16>),
     /// 插件列表顶部的「添加插件」菜单。
     InstallPlugin,
+    /// 插件列表顶部的分类筛选菜单。
+    PluginCategory,
     /// 已安装的插件目录。
     Plugin(PathBuf),
     /// 社区插件列表中的一项。
@@ -33,6 +35,8 @@ pub enum MenuTarget {
     SearchDock(usize),
     /// 文件树下方大纲的标题行。
     OutlineHeader,
+    /// 文件树下方插件收缩栏的标题行。
+    SectionHeader,
     /// 文件树中的一项，`None` 表示空白处，即根目录。
     Tree(Option<PathBuf>),
     /// 标签栏中的一个标签。
@@ -236,8 +240,8 @@ pub enum MenuTarget {
     HistoryCommit(String),
     /// 日志详情（或比较）里改动的一个文件：文件列表里的下标和文件的路径。
     LogFile(usize, PathBuf),
-    /// 终端标签栏上的一个标签（编号）。
-    TerminalTab(u16),
+    /// 终端标签栏上的一个标签（编号），第二项为真时是竖向列表中拆分出的一个终端。
+    TerminalTab(u16, bool),
     /// 右键点着的终端编号和命令块编号，菜单打开后不随当前焦点改变。
     Terminal(u16, Option<u32>),
     /// 全局搜索结果里的一行：文件的路径和该文件中第几处匹配（`None` 是文件行），和

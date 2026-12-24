@@ -116,6 +116,7 @@ impl App {
             self.hits.project,
             self.outline_divider(),
         ];
+        client.extend((0..self.panels.sections.placed.len()).map(|i| self.section_divider(i)));
         // 不由应用绘制标题栏时没有窗口按钮，`window_control_areas` 返回的矩形不对应任何控件。
         if self.window.controls {
             client.extend(self.window_control_areas().map(|(r, _)| r));
@@ -220,13 +221,7 @@ impl App {
                 && (self.settings_scrollbar_at(x, y).is_some()
                     || layout.title_strip().contains(x, y));
         }
-        if self
-            .preview
-            .markdown
-            .diagram
-            .as_ref()
-            .is_some_and(|v| v.area.contains(x, y))
-        {
+        if self.on_diagram_view(x, y) {
             return false;
         }
         matches!(
@@ -239,6 +234,7 @@ impl App {
                 | Target::PluginPanelDivider
                 | Target::GitPanel(crate::app::git::panel::PanelHit::Divider)
                 | Target::OutlineDivider
+                | Target::SectionDivider(_)
                 | Target::CommitDrawerDivider(_)
                 | Target::SplitDivider
                 | Target::PaneDivider(_)
@@ -275,7 +271,7 @@ impl App {
             .log
             .refs_popover
             .as_ref()
-            .is_some_and(|p| p.rect.contains(x, y))
+            .is_some_and(|p| p.rect.contains(x, y) && !self.covered_by_overlay(x, y))
         {
             return Hover::None;
         }
@@ -376,6 +372,7 @@ impl App {
             Target::Sticky(row) => Hover::Sticky(row.depth),
             Target::Folded(line) => Hover::Folded(line),
             Target::HttpRun(line) => Hover::HttpRun(line),
+            Target::PluginNote(key) => Hover::PluginNote(key),
             Target::LongLine(line) => Hover::LongLine(line),
             Target::Blame(line) => Hover::Blame(line),
             Target::InlineBlame(line) => Hover::InlineBlame(line),
@@ -402,6 +399,7 @@ impl App {
             Target::PluginPanelDivider => Hover::PluginPanelDivider,
             Target::GitPanel(hit) => Hover::GitPanel(hit),
             Target::OutlineDivider => Hover::OutlineDivider,
+            Target::SectionDivider(index) => Hover::SectionDivider(index),
             Target::CommitDrawerDivider(drawer) => Hover::CommitDrawerDivider(drawer),
             Target::SplitDivider => Hover::SplitDivider,
             Target::PaneDivider(index) => Hover::PaneDivider(index),
@@ -447,6 +445,17 @@ impl App {
             && matches!(self.target_at(x, y), Target::CombinedBody | Target::Diff(_))
     }
 
+    /// `(x, y)` 是否在浮于编辑区和侧栏之上的快速打开面板或在文件中查找的对话框上。
+    pub(in crate::app) fn on_floating_panel(&self, x: f32, y: f32) -> bool {
+        (self.overlays.picker.open && self.layout.picker.contains(x, y))
+            || self.search_dialog_part_at(x, y).is_some()
+    }
+
+    /// `(x, y)` 是否在盖住窗格和终端的面板上：快速打开面板、查找对话框或最大化的 Git 面板。
+    pub(in crate::app) fn panel_covers(&self, x: f32, y: f32) -> bool {
+        (self.git.panel.full && self.in_git_panel(x, y)) || self.on_floating_panel(x, y)
+    }
+
     pub(super) fn target_at(&self, x: f32, y: f32) -> Target {
         if self.picker_chooses_form_base() {
             if let Some(target) = self.list_scrollbar_at(Scrollbar::Picker, x, y) {
@@ -473,6 +482,8 @@ impl App {
         // 最大化的 Git 面板盖住了编辑区：编辑区里的补全、选区工具、改动卡片和冲突按钮在面板下面，
         // 不响应；提示条、快速打开面板和查找对话框仍在面板上面。
         let under_panel = self.git.panel.full && self.in_git_panel(x, y);
+        // 选区工具、改动卡片和冲突标记行上的按钮还画在快速打开面板和查找对话框下面。
+        let covered = || under_panel || self.on_floating_panel(x, y);
         // 链接地址的补全列表浮在文字上。
         if let Some(card) = self.hits.suggest_card
             && card.contains(x, y)
@@ -493,7 +504,7 @@ impl App {
         }
         if let Some(card) = self.hits.selection_card
             && card.contains(x, y)
-            && !under_panel
+            && !covered()
         {
             let tool = hit(&self.hits.selection_tools, x, y);
             return tool.map_or(Target::Blocked, Target::SelectionTool);
@@ -501,7 +512,7 @@ impl App {
         // 浮于编辑区之上的卡片和提示条：只响应其中的按钮，卡片的其余区域遮挡下方的部件。
         if let Some(card) = self.hits.changes_card
             && card.contains(x, y)
-            && !under_panel
+            && !covered()
         {
             return hit(&self.hits.changes, x, y).map_or(Target::Blocked, Target::Change);
         }
@@ -551,11 +562,15 @@ impl App {
         {
             return Target::LspTip(index);
         }
-        // 合并冲突的按钮既位于卡片上，也位于冲突标记行上。
-        if let Some(target) = hit(&self.hits.merge, x, y).filter(|_| !under_panel) {
+        // 合并冲突的按钮既位于卡片上，也位于冲突标记行上。卡片画在快速打开面板和查找对话框上面。
+        let on_merge_card = self.hits.merge_card.is_some_and(|card| card.contains(x, y));
+        if let Some(target) = hit(&self.hits.merge, x, y)
+            && !under_panel
+            && (on_merge_card || !covered())
+        {
             return Target::Merge(target);
         }
-        if self.hits.merge_card.is_some_and(|card| card.contains(x, y)) && !under_panel {
+        if on_merge_card && !under_panel {
             return Target::Blocked;
         }
         if let Some((card, buttons)) = &self.hits.conflict_card
@@ -611,6 +626,9 @@ impl App {
         // 大纲标题行的上沿跨在文件树和大纲之间，先于两者判定。
         if self.outline_divider().contains(x, y) {
             return Target::OutlineDivider;
+        }
+        if let Some(index) = self.section_divider_at(x, y) {
+            return Target::SectionDivider(index);
         }
         // 提交视图中提交历史、工作树与储藏区域的上沿分隔线，先于标题行和相邻列表判定。
         if let Some(drawer) = self.commit_drawer_divider_at(x, y) {
@@ -836,6 +854,9 @@ impl App {
             && rect.contains(x, y)
         {
             return Target::InlineBlame(line);
+        }
+        if let Some(key) = hit(&self.hits.plugin_notes, x, y) {
+            return Target::PluginNote(key);
         }
         if let Some(line) = self.latex_problem_at(x, y) {
             return Target::LatexProblem(line);
@@ -1403,6 +1424,8 @@ pub(super) enum Target {
     ChangeMark(usize),
     /// `.http` 文件行号栏中发送请求的按钮，参数为请求行的行号（从 0 起）。
     HttpRun(usize),
+    /// 插件在行尾或行号栏显示的标注。
+    PluginNote(crate::app::plugins::code::NoteKey),
     /// 行号栏（包含折叠箭头）。
     Gutter,
     /// 行号栏左侧设置断点的位置，参数是行（从 0 起）。
@@ -1424,6 +1447,8 @@ pub(super) enum Target {
     GitPanel(crate::app::git::panel::PanelHit),
     /// 文件视图中大纲标题行的上沿。
     OutlineDivider,
+    /// 文件树下方第几个插件收缩栏的上沿。
+    SectionDivider(usize),
     /// 提交视图中提交历史、工作树或储藏区域的上沿分隔线。
     CommitDrawerDivider(crate::app::git::commit::CommitDrawer),
     /// 分栏预览中间的分隔线。

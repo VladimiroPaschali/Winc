@@ -128,6 +128,8 @@ format-tool-turned-off = 已在设置中停用 { $language } 的{ $task ->
        *[other] 格式化
     }
 format-command-empty = 命令为空
+format-command-winc-dir-remote = { "{winc-dir}" } 仅适用于在本机运行的工具
+format-command-winc-dir-failed = 无法确定 Winc 所在的目录
 format-command-unclosed-single-quote = 命令中的单引号未闭合
 format-command-unclosed-double-quote = 命令中的双引号未闭合
 format-no-formatter-installed = 未安装 { $language } 格式化工具（{ $names }）
@@ -136,6 +138,8 @@ format-range-reads-file = 「{ $tool }」处理整个文件，不支持格式化
 format-preset-tool-not-found = 项目使用 { $preset }（{ $reason }），但未找到「{ $tool }」
 format-no-permission = 「{ $tool }」无执行权限
 format-spawn-failed = 「{ $tool }」启动失败（{ $error }）
+format-plugin-not-ready = 「{ $name }」在格式化文档之前已停止
+format-plugin-no-access = 「{ $name }」无权读取这个文件，无法格式化
 format-timeout = 「{ $tool }」超过 { $count } 秒未完成。新安装的工具首次运行可能较慢，请重试
 format-output-too-large = 「{ $tool }」的输出超过 { $size } MB
 format-exit-code = 退出码 { $code }

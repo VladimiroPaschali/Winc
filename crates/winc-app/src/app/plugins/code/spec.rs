@@ -4,8 +4,8 @@ use std::path::PathBuf;
 
 use winc_config::Json;
 use winc_config::plugin::{
-    ButtonIcon, CompletionSpec, KeybindingTarget, MainProcess, Permission, Platform, Plugin,
-    permits_direct,
+    ButtonIcon, CompletionSpec, FormattingSpec, KeybindingTarget, MainProcess, Permission,
+    Platform, Plugin, permits_direct,
 };
 
 use super::*;
@@ -34,8 +34,12 @@ pub(in crate::app) struct CodePage {
     pub(in crate::app) preview: Option<winc_config::plugin::Preview>,
     /// 是否显示在侧栏中。
     pub(in crate::app) sidebar: bool,
+    /// 是否作为收缩栏显示在文件视图底部。
+    pub(in crate::app) section: bool,
     /// 是否显示在编辑区右边的面板中。
     pub(in crate::app) panel: bool,
+    /// 是否作为标签显示在终端所在的停靠栏中。
+    pub(in crate::app) dock: bool,
     /// 侧栏视图切换中的图标，没有或无法读取时为 `None`。
     pub(in crate::app::plugins) icon: Option<PageIcon>,
 }
@@ -62,10 +66,18 @@ pub(in crate::app) struct CodePlugin {
     pub(in crate::app) pages: Vec<CodePage>,
     /// 非机密设置的当前值，键为设置标识。
     pub(in crate::app) settings: Json,
-    /// 主进程跟踪的文本文档的语言标识，`*` 表示所有语言。
+    /// 清单声明的机密设置的标识。
+    pub(super) secrets: Vec<String>,
+    /// 主进程跟踪的文本文档的语言标识，`*` 表示所有语言。包括主进程格式化的语言。
     pub(in crate::app) documents: Vec<String>,
     /// 主进程参与补全列表的声明。
     pub(in crate::app) completion: Option<CompletionSpec>,
+    /// 主进程格式化文档的声明。
+    pub(in crate::app::plugins) formatting: Option<FormattingSpec>,
+    /// Winc 新建工作树后是否启动主进程来通知它。
+    pub(super) worktrees: bool,
+    /// 同一插件在其他窗口发来消息时是否启动主进程来接收。
+    pub(super) messages: bool,
 }
 
 impl CodePlugin {
@@ -83,6 +95,15 @@ impl CodePlugin {
                     .any(|each| each == "*" || each == language)
             })
             .filter(|_| self.follows(language))
+    }
+
+    /// 主进程是否格式化语言为 `language` 的文本文档。这些文档总由进程跟踪。
+    pub(super) fn formats(&self, language: &str) -> bool {
+        (self.formatting.as_ref()).is_some_and(|spec| {
+            spec.languages
+                .iter()
+                .any(|each| each == "*" || each == language)
+        })
     }
 }
 
@@ -142,14 +163,34 @@ pub(in crate::app) fn resolve(
                 opens: page.opens.clone(),
                 preview: page.preview.clone(),
                 sidebar: page.sidebar,
+                section: page.section,
                 panel: page.panel,
+                dock: page.dock,
                 icon: page_icon(installed, row, page.icon.as_ref()),
             })
             .collect(),
         settings: Json::object(settings),
-        documents: main.documents.clone(),
+        secrets: (plugin.settings.iter())
+            .filter(|setting| setting.is_secret())
+            .map(|setting| setting.key.clone())
+            .collect(),
+        documents: documents(main),
         completion: main.completion.clone(),
+        formatting: main.formatting.clone(),
+        worktrees: main.worktrees,
+        messages: main.messages,
     })
+}
+
+/// 主进程跟踪的语言：`main.documents` 加上 `main.formatting.languages` 中其余的语言。
+fn documents(main: &MainProcess) -> Vec<String> {
+    let mut documents = main.documents.clone();
+    for language in main.formatting.iter().flat_map(|spec| &spec.languages) {
+        if !documents.contains(language) {
+            documents.push(language.clone());
+        }
+    }
+    documents
 }
 
 /// 清单中第 `row` 个页面的图标 `icon`：内置图标直接使用，SVG 图标取读取插件时读入的结果。

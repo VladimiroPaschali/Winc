@@ -279,12 +279,12 @@ impl Pty {
         }
     }
 
-    /// 返回 shell 的退出码；还在运行、或者它的输出尚未读到结尾时返回 `None`。
+    /// 返回 shell 的退出码，没有信号。还在运行、或者它的输出尚未读到结尾时返回 `None`。
     ///
     /// shell 退出时，控制台可能尚未把它最后的输出写进管道。这时挂断伪终端并结束剩下的进程
     /// （范围同 [`Self::kill`]）：控制台写完剩余的输出后退出，管道随之关闭，读线程读到结尾并唤醒
     /// 事件循环，此后才返回退出码。调用方因此能在报告退出之前取到全部输出。
-    pub fn try_wait(&self) -> Option<i32> {
+    pub fn try_wait(&self) -> Option<(i32, Option<u8>)> {
         let handle = self.process.as_raw_handle() as HANDLE;
         // SAFETY: 进程句柄有效；超时为 0，只查询不等待。
         if unsafe { WaitForSingleObject(handle, 0) } != WAIT_OBJECT_0 {
@@ -301,7 +301,7 @@ impl Pty {
         // SAFETY: 进程句柄由本结构体持有、仍然有效，`code` 指向本地变量；进程已经退出，只读取
         // 退出码，不等待。
         unsafe { GetExitCodeProcess(handle, &mut code) };
-        Some(code as i32)
+        Some((code as i32, None))
     }
 
     /// 返回前台作业：Windows 上没有前台进程组，总是 `None`；关掉时结束的范围见 [`Self::hang_up`]。

@@ -189,6 +189,8 @@ pub enum AppCommand {
     List(Listing),
     /// 转到光标处名字的定义。
     Definition,
+    /// 显示光标处名字的语言服务器信息。
+    Hover,
     /// 在打开的目录中查找。
     SearchFiles,
     /// 打开光标处的路径。
@@ -434,6 +436,11 @@ pub trait Host {
         if let Some(selection) = selections.get(primary) {
             self.set_selection(*selection);
         }
+    }
+
+    /// 返回选区个数的上限：[`Host::set_selections`] 收到更多的选区时只保留其中连续的一段。
+    fn max_selections(&self) -> usize {
+        usize::MAX
     }
 
     /// 返回起点不小于 `from`（`forward` 为真）或小于 `from` 的最近一处匹配的位置区间。

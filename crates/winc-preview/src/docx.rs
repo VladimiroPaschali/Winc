@@ -133,6 +133,7 @@ fn convert_archive(archive: &Archive<'_>) -> Result<Converted, String> {
         counters: HashMap::new(),
         blocks: Vec::new(),
         notes: Vec::new(),
+        note_depth: 0,
         media: Vec::new(),
         pending: Vec::new(),
         list_depth: None,
@@ -185,6 +186,19 @@ fn rel_attr<'a>(node: Node<'a, '_>, name: &str) -> Option<&'a str> {
 /// 返回 `node` 中本地名称为 `name` 的第一个子元素。
 fn child<'a, 'i>(node: Node<'a, 'i>, name: &str) -> Option<Node<'a, 'i>> {
     node.children().find(|n| n.tag_name().name() == name)
+}
+
+/// 返回 `parent` 中本地名称为 `name` 的子元素，包括外面套着内容控件或自定义标记的。
+fn wrapped<'a, 'i>(parent: Node<'a, 'i>, name: &str) -> Vec<Node<'a, 'i>> {
+    let mut found = Vec::new();
+    for node in parent.children() {
+        match node.tag_name().name() {
+            tag if tag == name => found.push(node),
+            "sdt" | "sdtContent" | "customXml" => found.extend(wrapped(node, name)),
+            _ => {}
+        }
+    }
+    found
 }
 
 /// 开关属性（`<w:b/>`、`<w:i w:val="0"/>`）是否打开：没有 `val` 或值不为假时打开。
@@ -561,6 +575,11 @@ struct Block {
     list: Option<String>,
 }
 
+/// 脚注、尾注和批注互相引用的层数上限（层），更深的引用不转换。
+///
+/// 两层是脚注上的批注。损坏的文件里脚注可以引用自己，不限制时转换不会结束。
+const MAX_NOTE_DEPTH: usize = 2;
+
 /// 转换过程中的状态。
 struct Converter<'a, 'i> {
     /// docx 压缩包。
@@ -583,6 +602,8 @@ struct Converter<'a, 'i> {
     blocks: Vec<Block>,
     /// 脚注定义：引用标签和内容（Markdown），按首次引用的顺序。
     notes: Vec<(String, String)>,
+    /// 正在转换的脚注、尾注和批注的层数，见 [`MAX_NOTE_DEPTH`]。
+    note_depth: usize,
     /// 引用到的图片：地址和内容。
     media: Vec<(String, Arc<[u8]>)>,
     /// 段落中的文本框转换成的块：段落写完后接在它后面。
@@ -885,23 +906,28 @@ impl<'a, 'i> Converter<'a, 'i> {
         prefix: Option<String>,
         out: &mut String,
     ) {
-        let Some(note) = note else {
+        let Some(note) = note.filter(|_| self.note_depth < MAX_NOTE_DEPTH) else {
             return;
         };
-        let label = (self.notes.len() + 1).to_string();
+        // 先占住编号：内容里的引用（脚注上的批注）接着往后编。
+        let index = self.notes.len();
+        let label = (index + 1).to_string();
+        self.notes.push((label.clone(), String::new()));
         let mut text = String::new();
         if let Some(prefix) = prefix {
             escape(&prefix, &mut text);
         }
+        self.note_depth += 1;
         let paragraphs: Vec<String> = note
             .children()
             .filter(|n| n.tag_name().name() == "p")
             .map(|p| self.inline(p, Format::default()).trim().to_owned())
             .filter(|t| !t.is_empty())
             .collect();
+        self.note_depth -= 1;
         text.push_str(&paragraphs.join("<br>"));
         out.push_str(&format!("[^{label}]"));
-        self.notes.push((label, text));
+        self.notes[index].1 = text;
     }
 
     /// 转换 `<w:drawing>`、`<w:pict>` 中的图片、图表和文本框。
@@ -1115,9 +1141,9 @@ impl<'a, 'i> Converter<'a, 'i> {
     /// 转换为引用块。
     fn table(&mut self, tbl: Node<'a, 'i>) -> String {
         let mut rows: Vec<Vec<String>> = Vec::new();
-        for tr in tbl.children().filter(|n| n.tag_name().name() == "tr") {
+        for tr in wrapped(tbl, "tr") {
             let mut row = Vec::new();
-            for tc in tr.children().filter(|n| n.tag_name().name() == "tc") {
+            for tc in wrapped(tr, "tc") {
                 let tcpr = child(tc, "tcPr");
                 let span = tcpr.and_then(|p| child(p, "gridSpan"));
                 let span = crate::convert::span(span.and_then(|n| attr(n, "val")));

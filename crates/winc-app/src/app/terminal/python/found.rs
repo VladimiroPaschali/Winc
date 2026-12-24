@@ -294,9 +294,11 @@ fn system_version(python: &Path) -> Option<String> {
         _ => dir,
     };
     let name = dir.file_name().and_then(OsStr::to_str)?;
-    if let Some(digits) = name.strip_prefix("Python").filter(|d| d.len() >= 2) {
+    let digits = (name.strip_prefix("Python"))
+        .filter(|d| d.len() >= 2 && d.bytes().all(|b| b.is_ascii_digit()));
+    if let Some(digits) = digits {
         let (major, minor) = digits.split_at(1);
-        return (digits.chars().all(|c| c.is_ascii_digit())).then(|| format!("{major}.{minor}"));
+        return Some(format!("{major}.{minor}"));
     }
     numeric(name)
 }

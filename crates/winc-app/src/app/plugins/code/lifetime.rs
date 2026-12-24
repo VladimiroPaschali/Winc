@@ -26,8 +26,8 @@ impl App {
             .is_some_and(|p| !p.code.running.is_empty())
     }
 
-    /// 只允许当前运行的进程分派消息。
-    pub(super) fn code_dispatching(&self, plugin: &str, generation: u64) -> bool {
+    /// 插件 `plugin` 的进程是否仍是启动序号为 `generation` 的那一次并在运行。
+    pub(in crate::app) fn code_process_live(&self, plugin: &str, generation: u64) -> bool {
         self.plugins
             .as_ref()
             .and_then(|p| p.code.running.get(plugin))
@@ -67,29 +67,15 @@ impl App {
                 .link
                 .shared
                 .has_other_dirty_plugin_page(self.link.key, plugin);
-        let affected = |page: &super::super::pages::PluginPage| {
-            page.file.is_some() && !page.detached() && plugin.is_none_or(|id| id == page.plugin)
-        };
-        let local = if self
-            .plugins
-            .as_ref()
-            .is_some_and(|plugins| plugins.pages.iter().any(affected))
-        {
-            self.flush_page_inputs();
-            let composing = self.composing_page();
-            self.plugins.as_ref().is_some_and(|plugins| {
-                plugins
-                    .pages
-                    .iter()
-                    .filter(|page| affected(page))
-                    .any(|page| {
-                        self.editor
-                            .page_index(page.doc)
-                            .is_some_and(|i| self.editor.documents[i].is_dirty())
-                            || composing == Some(page.doc)
-                            || self.page_request_pending(page.doc)
-                    })
+        let has_affected = self.plugins.as_ref().is_some_and(|plugins| {
+            plugins.pages.iter().any(|page| {
+                page.file.is_some() && !page.detached() && plugin.is_none_or(|id| id == page.plugin)
             })
+        });
+        let local = if has_affected {
+            self.flush_page_inputs();
+            self.dirty_plugin_pages()
+                .any(|id| plugin.is_none_or(|wanted| wanted == id))
         } else {
             false
         };
@@ -212,12 +198,12 @@ impl App {
             .as_ref()
             .is_some_and(|p| p.pages.any_of(plugin));
         self.code_remove(plugin, false);
+        if let Some(plugins) = self.plugins.as_mut()
+            && !plugins.code.suspended.iter().any(|id| id == plugin)
+        {
+            plugins.code.suspended.push(plugin.to_owned());
+        }
         if has_pages {
-            if let Some(plugins) = self.plugins.as_mut()
-                && !plugins.code.suspended.iter().any(|id| id == plugin)
-            {
-                plugins.code.suspended.push(plugin.to_owned());
-            }
             self.suspend_plugin_pages(plugin);
             self.request_redraw();
         }
@@ -283,15 +269,21 @@ impl App {
         code.staged.retain(|_, s| s.plugin != plugin);
         process.stop();
         let generation = process.generation;
+        let terminals: Vec<(u16, u64)> = process.terminals.alive().collect();
         let followed = std::mem::take(&mut process.followed);
+        let problems = (!process.problems.is_empty()).then(|| process.take_problems());
         self.detach_pages(Some(plugin));
         let Some(plugins) = &mut self.plugins else {
             return;
         };
+        let removed = plugins.code.running.remove(plugin);
+        plugins.watch_keys();
         let code = &mut plugins.code;
-        let removed = code.running.remove(plugin);
         let marks = code.file_marks.remove(plugin);
-        let repaint = marks.is_some();
+        let repaint = marks.is_some()
+            || removed
+                .as_ref()
+                .is_some_and(|p| !p.badges.is_empty() || !p.status.is_empty());
         let usage = plugins.pages.release_assets(plugin);
         winc_editor::background::spawn(move || drop((removed, usage, marks)));
         if crashed {
@@ -309,18 +301,26 @@ impl App {
         } else if repaint {
             self.request_redraw();
         }
+        self.fail_plugin_formats(plugin);
+        self.clear_plugin_problem_sources(problems.as_slice());
+        self.code_terminals_stop(terminals);
         self.code_asks_tick();
     }
 
     /// 关闭窗口或停用模块时撤销所有启动、任务及文档订阅。
     pub(crate) fn stop_code_plugins(&mut self) {
         self.code_language_stop(None);
+        self.code_forget_problems();
         let Some(plugins) = &mut self.plugins else {
             return;
         };
         let mut usage = Vec::new();
+        let mut terminals = Vec::new();
+        let mut plugins_stopped = Vec::new();
         for (id, process) in &mut plugins.code.running {
             process.stop();
+            plugins_stopped.push(id.clone());
+            terminals.extend(process.terminals.alive());
             usage.extend(plugins.pages.release_assets(id));
         }
         let mut code = std::mem::take(&mut plugins.code);
@@ -328,6 +328,7 @@ impl App {
         if !code.running.is_empty()
             || !code.colors.is_empty()
             || !code.line_marks.is_empty()
+            || !code.notes.is_empty()
             || !code.documents.retired.is_empty()
         {
             winc_editor::background::spawn(move || drop((code, usage)));
@@ -336,6 +337,10 @@ impl App {
         plugins.timers = Default::default();
         self.preview.pages = Default::default();
         self.editor.watch_plugin_documents(false);
+        for id in plugins_stopped {
+            self.fail_plugin_formats(&id);
+        }
+        self.code_terminals_stop(terminals);
         self.code_asks_tick();
     }
 
@@ -416,6 +421,8 @@ impl App {
         plugins.code.suspended = still_locked;
         if !ready.is_empty() {
             self.sidebar_pages_changed();
+            // 操作未改变插件时贡献不变，仍须重新核对已打开的文档才能再次启动进程。
+            self.code_subscriptions();
         }
         for id in ready {
             if self.plugins.as_ref().is_some_and(|p| p.pages.any_of(&id))

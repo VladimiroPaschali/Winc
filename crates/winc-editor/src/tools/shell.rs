@@ -180,6 +180,11 @@ impl Shell {
         path_value(&vars, cfg!(windows)).map(OsStr::to_os_string)
     }
 
+    /// 返回取到的环境变量，不等待：尚未取到环境时返回 `None`。
+    pub fn vars_now(&self) -> Option<Arc<Vec<(OsString, OsString)>>> {
+        self.0.fixed.clone().or_else(|| self.current())
+    }
+
     /// 重新列出 `PATH` 各目录的文件，返回清单是否有变化。
     ///
     /// 要读取每个目录，应在后台线程调用；第一次调用要先取到环境，会等待。

@@ -1,5 +1,7 @@
 # Pull request upkeep that never builds a pull request:
 #
+# - "PR rate limit": non-maintainers may keep at most 2 open pull requests at once and open at most
+#   3 within 24 hours; excess pull requests are closed with an explanation.
 # - "CLA signatures": every commit author has signed the CLA; the result is the commit status "CLA".
 #   Scheduled runs check open pull requests that have none.
 # - "Drafts": a pull request into `dev` stays a draft until it links an issue and passes the CLA.
@@ -33,6 +35,31 @@ on:
 permissions: {}
 
 jobs:
+  pr-limit:
+    name: PR rate limit
+    if: >-
+      github.repository == 'DEEIX-AI/Winc'
+      && (github.event_name == 'workflow_dispatch'
+          || (github.event_name == 'pull_request_target'
+              && contains(fromJSON('["opened", "reopened"]'), github.event.action)))
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    # Serialize checks per author so burst pull requests cannot race past the counter.
+    concurrency:
+      group: pr-limit-${{ github.event.pull_request.user.login || 'all' }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+      - uses: actions/github-script@v9
+        with:
+          script: await require("./.github/scripts/pr-limit.js")({ github, context, core });
+
   # The job is not named "CLA": that is the commit status the script sets, which the branch rules
   # require, and a passing job of the same name would satisfy them for an unsigned pull request.
   cla:
@@ -72,11 +99,12 @@ jobs:
         with:
           script: await require("./.github/scripts/cla.js")({ github, context, core });
 
-  # Runs after the cla job so that it sees the new "CLA" status, and also when that job is skipped:
-  # on a schedule, by hand, and for every event of a pull request into `dev`.
+  # Runs after the cla and pr-limit jobs so that it sees the new "CLA" status and skips pull
+  # requests closed by rate limiting, and also when those jobs are skipped: on a schedule, by hand,
+  # and for every event of a pull request into `dev`.
   drafts:
     name: Drafts
-    needs: cla
+    needs: [cla, pr-limit]
     if: >-
       always()
       && github.repository == 'DEEIX-AI/Winc'

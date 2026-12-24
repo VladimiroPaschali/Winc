@@ -3,6 +3,7 @@
 //! 拖动项目见 `tree_drag.rs`，工具栏按钮的收起动画见 `tool_fold.rs`；滚动时固定在顶部的各级目录
 //! 由 [`StickyRow`] 描述。
 
+use winc_editor::editorconfig::{self, FileConfig};
 use winc_editor::{EXPAND_DIRS, Workspace};
 use winc_i18n::t;
 
@@ -131,19 +132,6 @@ impl App {
         motion.clock.between(motion.from, target)
     }
 
-    /// 用状态文件里记下的侧栏宽度（启动、新开窗口时）。
-    pub(crate) fn restore_panel_width(&mut self) {
-        if let Some(width) = self.state.panel_width {
-            self.panels.sidebar.width = width.max(winc_theme::MIN_PANEL_WIDTH);
-        }
-    }
-
-    /// 把侧栏宽度记进状态文件：以后打开的窗口、下次启动都用这个宽度。
-    pub(in crate::app) fn remember_panel_width(&mut self) {
-        let width = self.panels.sidebar.width.round();
-        self.update_state(move |state| state.panel_width = Some(width));
-    }
-
     /// 侧栏是否处于显示状态（动画的目标状态）。
     pub(crate) fn sidebar_open(&self) -> bool {
         self.panels.sidebar.visible
@@ -176,16 +164,14 @@ impl App {
         let Some(session) = self.current_session() else {
             return;
         };
-        let (hidden, outline_open, outline_height) = (
-            session.sidebar_hidden,
-            session.outline_open,
-            session.outline_height,
-        );
+        let sections = session.sections.clone();
+        let (hidden, outline_open) = (session.sidebar_hidden, session.outline_open);
         if hidden {
             self.panels.sidebar.visible = false;
             self.panels.sidebar.motion = None;
         }
-        self.panels.outline.restore(outline_open, outline_height);
+        self.panels.outline.restore(outline_open);
+        self.panels.sections.restore(&sections);
     }
 
     /// 焦点是否在侧栏里（文件树、搜索面板、提交视图或插件的侧栏页面）。
@@ -201,10 +187,12 @@ impl App {
                 | Focus::CommitMessage
                 | Focus::CommitList
                 | Focus::SidebarPage
+                | Focus::SectionPage(_)
         ) || (self.focus == Focus::PageField
-            && self
-                .keyboard_page()
-                .is_some_and(|doc| self.page_home_focus(doc) == Focus::SidebarPage))
+            && self.keyboard_page().is_some_and(|doc| {
+                let home = self.page_home_focus(doc);
+                matches!(home, Focus::SidebarPage | Focus::SectionPage(_))
+            }))
     }
 
     /// 展开或收起文件树里第 `index` 行的目录，带动画。
@@ -800,7 +788,15 @@ impl App {
     ///
     /// 它的上级目录里有还没有读过的时先在后台读好；期间又定位了别的路径时不再定位它。
     pub(in crate::app) fn reveal_path(&mut self, path: &Path) {
+        self.reveal_path_then(path, None);
+    }
+
+    /// 同 [`Self::reveal_path`]，选中之后在目录 `new_file` 中新建文件。
+    fn reveal_path_then(&mut self, path: &Path, new_file: Option<PathBuf>) {
         let reveal = self.next_reveal();
+        if let Some(dir) = new_file {
+            self.new_file_once_revealed(dir);
+        }
         let workspace = self.editor.workspace.as_ref();
         match workspace.and_then(|ws| ws.fetch_to_reveal(path)) {
             Some(fetch) => {
@@ -821,10 +817,23 @@ impl App {
             return;
         };
         ws.reveal(path);
-        if ws.awaits_reveal() {
+        let waiting = ws.awaits_reveal();
+        if waiting {
             self.scroll_once_revealed();
         }
         self.scroll_to_selected_row();
+        if !waiting {
+            self.start_revealed_new_file();
+        }
+    }
+
+    /// 定位完成后插入 [`Self::reveal_path_then`] 要求的新建文件的输入行。等待期间焦点已离开
+    /// 文件树时不插入。
+    pub(in crate::app) fn start_revealed_new_file(&mut self) {
+        let dir = self.take_revealed_new_file();
+        if dir.is_some() && self.focus == Focus::Tree {
+            self.open_new_entry(EntryKind::File, TextField::default(), None, None, dir);
+        }
     }
 
     /// 把文件树滚到能看见选中的那一行，横向也是；没有选中时不动。
@@ -892,10 +901,13 @@ impl App {
                     .is_some_and(|ws| ws.folder_of(p).is_some())
             });
         self.show_files();
-        if let Some(path) = active {
-            self.reveal_path(&path);
+        match active {
+            Some(path) => {
+                self.reveal_path_then(&path, path.parent().map(Path::to_path_buf));
+                self.request_redraw();
+            }
+            None => self.start_new_entry(false),
         }
-        self.start_new_entry(false);
     }
 
     /// 在当前目录树所属的工作区根目录中新建文件。
@@ -969,8 +981,9 @@ impl App {
             None => (None, explicit_dir.unwrap_or_else(|| ws.target_dir())),
         };
         let at = (dir != ws.root).then(|| ws.row_of(&dir)).flatten();
-        // 目标目录来自选中的那一行（它自己或它的上一级），一定在文件树中。
+        // 目标目录被排除或过滤掉时在文件树中没有行，输入行无处插入。
         if at.is_none() && dir != ws.root {
+            self.flash(winc_i18n::t!("workspace-tree-folder-hidden"));
             return;
         }
 
@@ -1070,8 +1083,19 @@ impl App {
             Some(_) => EntryKind::File,
             None => entry.kind,
         };
+        let saves = entry.save.is_some();
         let create = move || {
-            winc_editor::create_at(&root, &dir, &name, kind, contents.as_deref().unwrap_or(&[]))
+            let contents = contents.as_deref().unwrap_or(&[]);
+            let path = winc_editor::create_at(&root, &dir, &name, kind, contents)?;
+            // 远端的文件由后台的保存写入文档的内容，保存之前要核对文件的信息并取得适用的设置。
+            let (found, config) = match saves && winc_backend::is_remote(&path) {
+                true => (
+                    winc_backend::fs::metadata(&path).ok(),
+                    editorconfig::lookup(&path),
+                ),
+                false => Default::default(),
+            };
+            Ok((path, found, config))
         };
         let at = entry.dir.clone();
         self.file_work(&at, create, move |app, created| {
@@ -1084,10 +1108,10 @@ impl App {
         &mut self,
         mut entry: NameInput,
         input: &str,
-        created: std::io::Result<PathBuf>,
+        created: std::io::Result<(PathBuf, Option<winc_backend::fs::Metadata>, FileConfig)>,
     ) {
         match created {
-            Ok(path) => {
+            Ok((path, found, config)) => {
                 if let Some(ws) = &mut self.editor.workspace {
                     ws.created(&path);
                     if let Some(index) = ws.selected {
@@ -1107,9 +1131,11 @@ impl App {
 
                 if let Some(id) = entry.save {
                     // 新建的空文件由文档的内容写入：新建时已确认名字没有被占用。
-                    if self.save_document(id, Some(path.clone()))
-                        && let Some(index) = self.editor.index_of(id)
-                    {
+                    let saved = match winc_backend::is_remote(&path) {
+                        true => self.save_to_remote(id, path.clone(), found.as_ref(), config),
+                        false => self.save_document(id, Some(path.clone())),
+                    };
+                    if saved && let Some(index) = self.editor.index_of(id) {
                         self.activate_tab(index);
                     }
                 } else if entry.kind == EntryKind::File {

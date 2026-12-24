@@ -120,6 +120,7 @@ impl Flow<'_> {
             while !text.is_char_boundary(limit) {
                 limit += 1;
             }
+            let start = state.at;
             for _ in 0..32 {
                 let base = state.at;
                 if base > text.len() || base >= limit && base < text.len() {
@@ -136,6 +137,10 @@ impl Flow<'_> {
                     |r| (base + r.start) as u32..(base + r.end) as u32,
                 );
                 if more {
+                    // 只占一行的末段从行首留到下一段。
+                    if lines.len() == 1 && base > start {
+                        break;
+                    }
                     if lines.len() > 1
                         && let Some(tail) = lines.pop()
                     {

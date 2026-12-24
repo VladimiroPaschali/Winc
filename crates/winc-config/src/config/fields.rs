@@ -169,6 +169,7 @@ pub(super) const SECTIONS: &[(&str, &[Field])] = &[
 pub(super) const PROJECT_SECTIONS: &[(&str, &[Field])] = &[
     ("format", FORMAT),
     ("files", FILES),
+    ("git", PROJECT_GIT),
     ("plugins", super::plugins::PROJECT_PLUGINS),
     ("lsp", PROJECT_LSP),
     ("window", WINDOW),
@@ -800,6 +801,46 @@ const TERMINAL: &[Field] = &[
     },
 ];
 
+/// 读取字符串数组；不是数组或含非字符串项时记录诊断。
+fn read_string_array(value: &Json, name: &str, problems: &mut Problems<'_>) -> Option<Vec<String>> {
+    let Some(items) = value.as_array() else {
+        problems.push(t!("config-not-array", name = name));
+        return None;
+    };
+    let strings = items.iter().enumerate().filter_map(|(index, item)| {
+        let problems = &mut problems.index(index);
+        let text = item.as_str();
+        if text.is_none() {
+            problems.push(t!("config-item-not-string", name = name));
+        }
+        text.map(str::to_owned)
+    });
+    Some(strings.collect())
+}
+
+/// 把字符串列表转为 JSON 数组。
+fn string_array_json(items: &[String]) -> Json {
+    Json::Array(items.iter().cloned().map(Json::String).collect())
+}
+
+/// 项目配置中允许的 `git` 一节字段。
+const PROJECT_GIT: &[Field] = &[GIT_IGNORED_REPOSITORIES];
+
+/// `git.ignoredRepositories` 字段，用户配置和项目配置共用。
+const GIT_IGNORED_REPOSITORIES: Field = Field {
+    key: "ignoredRepositories",
+    hint: Hint::Array,
+    read: |config, value, name, problems| {
+        if let Some(items) = read_string_array(value, name, problems) {
+            config.git_ignored_repositories = items;
+        }
+    },
+    write: |config| {
+        (!config.git_ignored_repositories.is_empty())
+            .then(|| string_array_json(&config.git_ignored_repositories))
+    },
+};
+
 /// `git` 一节。
 const GIT: &[Field] = &[
     bool_field!("enabled", git_enabled),
@@ -807,6 +848,25 @@ const GIT: &[Field] = &[
     bool_field!("rememberCredentials", git_remember_credentials),
     bool_field!("trustAllRepositories", git_trust_all_repositories),
     bool_field!("inlineBlame", git_inline_blame),
+    Field {
+        key: "inlineBlameHoverDelay",
+        hint: Hint::Number,
+        read: |config, value, name, problems| {
+            let label = t!("config-label-git-inline-blame-hover-delay");
+            config.git_inline_blame_hover_delay = read_u64(
+                value,
+                name,
+                Config::GIT_INLINE_BLAME_HOVER_DELAY_RANGE,
+                label,
+                problems,
+            );
+        },
+        write: |config| {
+            config
+                .git_inline_blame_hover_delay
+                .map(|ms| Json::Number(ms as f64))
+        },
+    },
     bool_field!("commitHistory", git_commit_history),
     bool_field!("lineCounts", git_line_counts),
     bool_field!("autoFetch", git_auto_fetch),
@@ -856,6 +916,7 @@ const GIT: &[Field] = &[
                 .map(|depth| Json::Number(depth as f64))
         },
     },
+    GIT_IGNORED_REPOSITORIES,
     string_field!("path", git_path),
     string_field!("worktreeRoot", git_worktree_root),
     Field {
@@ -945,8 +1006,7 @@ const GIT: &[Field] = &[
         },
         write: |config| {
             let globs = &config.git_worktree_copy;
-            (!globs.is_empty())
-                .then(|| Json::Array(globs.iter().cloned().map(Json::String).collect()))
+            (!globs.is_empty()).then(|| string_array_json(globs))
         },
     },
 ];
@@ -959,6 +1019,8 @@ use commands::{DEBUG, commands_json, read_commands, read_server_commands, server
 use editor::EDITOR;
 pub(super) mod hosts;
 use hosts::{hosts_json, read_env, read_hosts, read_trimmed};
+mod keyboard;
+use keyboard::KEYBOARD;
 mod network;
 use network::NETWORK;
 mod terminal;
@@ -1129,68 +1191,6 @@ fn remote_folder_key(key: &str) -> Option<String> {
     Some(format!("{}:/{}", target.as_str(), segments.join("/")))
 }
 
-/// `keyboard` 一节：键位方案和改过的快捷键；命令名和按键写法由应用检查。
-const KEYBOARD: &[Field] = &[
-    Field {
-        key: "keymap",
-        hint: Hint::String,
-        read: |config, value, name, problems| {
-            config.keymap = match value.as_str() {
-                Some(key @ ("idea" | "vscode" | "eclipse")) => Some(key.to_owned()),
-                _ => {
-                    problems.push(t!("config-keymap-invalid", name = name));
-                    None
-                }
-            }
-        },
-        write: |config| config.keymap.clone().map(Json::String),
-    },
-    Field {
-        key: "shortcuts",
-        hint: Hint::Object,
-        read: |config, value, name, problems| {
-            let Some(object) = value.as_object() else {
-                problems.push(t!("config-shortcuts-invalid", name = name));
-                return;
-            };
-            let mut entries = BTreeMap::new();
-            let mut valid = true;
-            for (command, keys) in object {
-                let problems = &mut problems.key(command);
-                let Some(keys) = keys.as_array() else {
-                    problems.push(t!("config-not-array", name = command.as_str()));
-                    valid = false;
-                    continue;
-                };
-                let mut list = Vec::new();
-                for (index, key) in keys.iter().enumerate() {
-                    if let Some(key) = key.as_str() {
-                        list.push(key.to_owned());
-                    } else {
-                        problems
-                            .index(index)
-                            .push(t!("config-not-string", name = command.as_str()));
-                        valid = false;
-                    }
-                }
-                entries.insert(command.clone(), list);
-            }
-            if valid {
-                config.shortcuts = entries;
-            }
-        },
-        write: |config| {
-            (!config.shortcuts.is_empty()).then(|| {
-                let keys = |keys: &Vec<String>| {
-                    Json::Array(keys.iter().cloned().map(Json::String).collect())
-                };
-                let object = config.shortcuts.iter().map(|(k, v)| (k.clone(), keys(v)));
-                Json::Object(object.collect())
-            })
-        },
-    },
-];
-
 /// `files` 一节，用户配置和项目配置共用。
 pub(super) const FILES: &[Field] = &[
     bool_field!("trimTrailingWhitespace", files_trim_trailing_whitespace),
@@ -1199,26 +1199,11 @@ pub(super) const FILES: &[Field] = &[
         key: "exclude",
         hint: Hint::Array,
         read: |config, value, name, problems| {
-            let Some(items) = value.as_array() else {
-                problems.push(t!("config-not-array", name = name));
-                return;
-            };
-            let strings = items.iter().enumerate().filter_map(|(index, item)| {
-                let problems = &mut problems.index(index);
-                let text = item.as_str();
-                if text.is_none() {
-                    problems.push(t!("config-item-not-string", name = name));
-                }
-                text.map(str::to_owned)
-            });
-            config.files_exclude = Some(strings.collect());
+            if let Some(items) = read_string_array(value, name, problems) {
+                config.files_exclude = Some(items);
+            }
         },
-        write: |config| {
-            let patterns = config.files_exclude.as_ref()?;
-            Some(Json::Array(
-                patterns.iter().cloned().map(Json::String).collect(),
-            ))
-        },
+        write: |config| config.files_exclude.as_deref().map(string_array_json),
     },
 ];
 

@@ -66,6 +66,23 @@ fn shell_message(message: &str) -> String {
     format!("'{escaped}'")
 }
 
+/// 改写信息的 `exec` 行中信息前后的部分。
+const REWORD: (&str, &str) = (
+    " printf '%b' ",
+    " | git commit --amend --cleanup=whitespace --file=-",
+);
+
+/// 去掉待办列表 `todo` 开头改写信息的 `exec` 行，第一行不是这样的行时返回 `None`。
+///
+/// 它改写的是前一行 `pick` 的提交。待办列表中 `exec` 可以缩写为 `x`。
+fn without_reword(todo: &[u8]) -> Option<&[u8]> {
+    let end = todo.iter().position(|&b| b == b'\n');
+    let (line, rest) = end.map_or((todo, &[][..]), |end| (&todo[..end], &todo[end + 1..]));
+    let command = (line.strip_prefix(b"exec")).or_else(|| line.strip_prefix(b"x"))?;
+    (command.starts_with(REWORD.0.as_bytes()) && command.ends_with(REWORD.1.as_bytes()))
+        .then_some(rest)
+}
+
 /// 返回 `steps` 对应的待办列表。
 ///
 /// 改写用 `pick` 加 `exec` 实现：`reword` 需要打开编辑器，而 `exec` 把新信息写在列表里。
@@ -81,10 +98,9 @@ pub fn rebase_todo(steps: &[RebaseStep]) -> String {
         };
         todo.push_str(&format!("{command} {}\n", step.oid));
         if let (RebaseAction::Reword, Some(message)) = (step.action, &step.message) {
-            todo.push_str(&format!(
-                "exec printf '%b' {} | git commit --amend --cleanup=whitespace --file=-\n",
-                shell_message(message)
-            ));
+            let (before, after) = REWORD;
+            let message = shell_message(message);
+            todo.push_str(&format!("exec{before}{message}{after}\n"));
         }
     }
     todo
@@ -307,6 +323,23 @@ impl Git {
                 .env("GIT_EDITOR", ":");
         })?;
         self.rebase_stopped(root)
+    }
+
+    /// 跳过变基停着的提交之前，从待办列表中去掉改写该提交信息的一步，否则会改写它的前一个提交。
+    pub(super) fn drop_reword(&self, root: &Path) -> Result<(), String> {
+        let Some(dir) = git_dir(root) else {
+            return Ok(());
+        };
+        let path = dir.join("rebase-merge/git-rebase-todo");
+        let todo = match winc_backend::fs::read(&path) {
+            Ok(todo) => todo,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e.to_string()),
+        };
+        match without_reword(&todo) {
+            Some(rest) => winc_backend::fs::write(&path, rest).map_err(|e| e.to_string()),
+            None => Ok(()),
+        }
     }
 
     /// 变基是否停着（冲突以外的原因，如 [`RebaseAction::Edit`]）。

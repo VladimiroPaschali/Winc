@@ -18,7 +18,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
-use std::sync::{Arc, Mutex, PoisonError, atomic::Ordering::Relaxed};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, atomic::Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
 use ropey::Rope;
@@ -513,16 +513,19 @@ impl ProjectSearch {
     ///
     /// 切换分支等情况下可能一次有上千个文件变化，因此在后台搜索，结果由 [`Self::poll`] 收取。整体
     /// 搜索进行中时不处理（它会读到文件的新内容）；上一批还没搜完时与这一批合并、从头重新搜索；
-    /// 这一批文件合计最多收 [`MAX_RESULTS`] 处。
-    pub fn refresh_files(&mut self, files: impl IntoIterator<Item = (PathBuf, Option<Rope>)>) {
+    /// 这一批文件合计最多收 [`MAX_RESULTS`] 处。返回是否开始了搜索。
+    pub fn refresh_files(
+        &mut self,
+        files: impl IntoIterator<Item = (PathBuf, Option<Rope>)>,
+    ) -> bool {
         let files: Vec<_> = files.into_iter().collect();
         if self.matcher.is_none() || files.is_empty() {
-            return;
+            return false;
         }
         let (mut paths, mut dirty) = match &mut self.job {
             None => (HashSet::new(), HashMap::new()),
             Some(job) => match job.refresh.take() {
-                None => return,
+                None => return false,
                 Some(pending) => (pending.files, Arc::unwrap_or_clone(pending.dirty)),
             },
         };
@@ -543,6 +546,7 @@ impl ProjectSearch {
             found: Vec::new(),
         };
         self.launch(source, dirty, Some(refresh));
+        true
     }
 
     /// 用 `fresh` 替换 `paths` 中各文件原有的结果：旧结果一遍移除，新结果一遍归并，耗时与结果数

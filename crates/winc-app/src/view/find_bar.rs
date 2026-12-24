@@ -7,6 +7,23 @@ use crate::app::Focus;
 use crate::icons::Direction;
 use winc_layout::SearchButton;
 
+/// 绘制一处匹配的底色，`current` 为真时使用更醒目的当前匹配底色。
+pub(in crate::view) fn draw_match(
+    frame: &mut Frame<'_>,
+    p: &Palette,
+    rect: Rect,
+    radius: f32,
+    current: bool,
+    clip: Rect,
+) {
+    let fill = if current {
+        p.search_current
+    } else {
+        p.search_match
+    };
+    frame.rect_clipped(rect, radius, fill, clip);
+}
+
 /// 绘制查找条或全局搜索面板的搜索历史下拉按钮。
 pub(super) fn draw_history_button(
     app: &App,

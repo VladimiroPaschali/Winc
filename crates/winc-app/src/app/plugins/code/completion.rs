@@ -384,7 +384,12 @@ impl App {
             .is_some_and(|&(sent, _)| sent == ask.revision)
             && (self.editor.document(ask.document))
                 .is_some_and(|doc| doc.plugin_attached(generation));
-        if !already_at_revision && !self.code_flush_document(plugin, ask.document, ask.revision) {
+        if !already_at_revision
+            && !matches!(
+                self.code_flush_document(plugin, ask.document, ask.revision, &mut None),
+                super::documents::Flush::Ready
+            )
+        {
             return None;
         }
         let spec = (self.plugins.as_ref())
@@ -423,20 +428,10 @@ impl App {
     /// 取消向插件 `plugin` 发出的请求 `call`（进程的启动序号与请求序号）。进程已重新启动或
     /// 退出时不做什么。
     pub(in crate::app) fn code_completion_cancel(&mut self, plugin: &str, call: (u64, u64)) {
-        let live = (self.plugins.as_ref())
-            .and_then(|p| p.code.running.get(plugin))
-            .is_some_and(|p| p.generation == call.0 && p.running());
-        if live {
+        if self.code_process_live(plugin, call.0) {
             let params = Json::object([("id", Json::Number(call.1 as f64))]);
             self.code_send(plugin, "$/cancelRequest", params);
         }
-    }
-
-    /// 插件 `plugin` 的进程是否仍是启动序号为 `generation` 的那一次并在运行。
-    pub(in crate::app) fn code_completion_live(&self, plugin: &str, generation: u64) -> bool {
-        (self.plugins.as_ref())
-            .and_then(|p| p.code.running.get(plugin))
-            .is_some_and(|p| p.generation == generation && p.running())
     }
 
     /// 在插件 `plugin` 的输出记录中写入补全请求超时的一行。

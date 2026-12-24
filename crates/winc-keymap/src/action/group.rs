@@ -71,6 +71,7 @@ impl Action {
             | FocusTab7
             | FocusTab8
             | FocusTab9
+            | SelectLastTab
             | SwitchTab
             | SwitchTabBack
             | CloseFolder

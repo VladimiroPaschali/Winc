@@ -43,8 +43,8 @@ pub use host::{Host, Shell, arch, host};
 pub(crate) use registry::connection;
 use registry::{CONNECTION_EPOCH, CONNECTIONS};
 pub use registry::{
-    connected, connection_epoch, connection_state, connection_to, disconnect, disconnect_all,
-    is_connected, is_stalled, register, requests,
+    Connecting, connected, connection_epoch, connection_state, connection_to, disconnect,
+    disconnect_all, is_connected, is_stalled, register, requests,
 };
 pub use running::{Feed, Running, Stopper, spawn};
 #[cfg(feature = "test-support")]
@@ -89,6 +89,8 @@ struct Link {
     login_env: std::sync::OnceLock<Vec<(String, String)>>,
     /// 承载连接的子进程；连接建立在其他字节流上时（见 [`Connection::over`]）没有。
     child: Mutex<Option<Child>>,
+    /// 登记的目标登录的 `ssh` 主机（见 [`Target::ssh_target`]），尚未登记或不经 `ssh` 时没有。
+    ssh_host: std::sync::OnceLock<Target>,
     /// 本程序是否已开始断开（见 [`Connection::shutdown`]）：此后连接的结束不算意外中断。
     shutting: AtomicBool,
     /// 已发出的请求数（见 [`requests`]）。
@@ -232,10 +234,12 @@ impl Link {
         if !unexpected {
             return;
         }
-        // 对端或 `ssh` 自己结束了：连接已不可用，结束并回收子进程，不留下僵尸进程。
-        if let Some(child) = (self.child.lock())
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_mut()
+        // 对端或 `ssh` 自己结束了：连接已不可用，结束并回收子进程，不留下僵尸进程。别的连接还
+        // 经这个 `ssh` 进行时留着它，断开时再处理。
+        if !self.carries_others()
+            && let Some(child) = (self.child.lock())
+                .unwrap_or_else(PoisonError::into_inner)
+                .as_mut()
         {
             let _ = child.kill();
             let _ = child.wait();
@@ -348,7 +352,7 @@ impl Link {
     /// 让所有等待中的请求立即以连接中断结束，并关闭写请求的一端；此后的请求立即失败。
     ///
     /// 不等待正在进行的写入：网络停滞时写入可能长时间不返回，它占着写的一端，这里就不关闭，
-    /// 由随后结束子进程使其失败返回。
+    /// 由 [`Link::shutdown`] 在写入返回后关闭，或由随后结束子进程使其失败返回。
     fn close(&self) {
         {
             let mut waiting = self.waiting.lock().unwrap_or_else(PoisonError::into_inner);
@@ -357,6 +361,11 @@ impl Link {
             // 丢弃发送端，等待中的线程从接收端得到「已断开」。
             waiting.replies.clear();
         }
+        self.close_output();
+    }
+
+    /// 关闭写请求的一端。正在写入时不等待，也不关闭。
+    fn close_output(&self) {
         if let Ok(mut output) = self.output.try_lock() {
             *output = None;
         }
@@ -432,6 +441,7 @@ impl Connection {
             queued: Default::default(),
             login_env: Default::default(),
             child: Mutex::new(child),
+            ssh_host: Default::default(),
             shutting: AtomicBool::new(false),
             sent: AtomicU64::new(0),
             on_close: Mutex::default(),
@@ -547,7 +557,8 @@ impl Connection {
     /// 在远端运行 `exec` 描述的命令并等待它结束，返回退出码和全部输出。
     ///
     /// 等待期间每隔 [`CANCEL_POLL`] 调用 `cancel`：返回真时通知对端强制结束命令（连同它启动的
-    /// 子进程），命令结束后返回 [`io::ErrorKind::Interrupted`]。
+    /// 子进程），命令结束后返回 [`io::ErrorKind::Interrupted`]。对端在 [`CANCEL_WAIT`] 之内没有
+    /// 应答时不再等待，同样返回该错误。
     fn exec(
         &self,
         exec: &Exec,
@@ -556,20 +567,31 @@ impl Connection {
     ) -> io::Result<Output> {
         let (id, replies) = self.link.send(kind::EXEC, &exec.encode())?;
         let mut output = Output::default();
-        let mut asked = false;
+        let mut cancelled: Option<Instant> = None;
+        let mut checked = Instant::now();
         loop {
-            let frame = match replies.recv_timeout(CANCEL_POLL) {
+            let received = replies.recv_timeout(CANCEL_POLL);
+            // 输出连续到达时等待不会超时，同样按间隔检查。
+            if checked.elapsed() >= CANCEL_POLL {
+                match cancelled {
+                    Some(at) if at.elapsed() >= CANCEL_WAIT => {
+                        self.link.forget(id);
+                        return Err(io::ErrorKind::Interrupted.into());
+                    }
+                    None if cancel() => {
+                        cancelled = Some(Instant::now());
+                        self.link.cancel(id);
+                    }
+                    _ => {}
+                }
+                checked = Instant::now();
+            }
+            let frame = match received {
                 Ok(frame) => frame,
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
                     return Err(unavailable(Unavailable::Lost));
                 }
-                Err(mpsc::RecvTimeoutError::Timeout) => {
-                    if !asked && cancel() {
-                        asked = true;
-                        self.link.write(kind::CANCEL, id, &[])?;
-                    }
-                    continue;
-                }
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
             };
             // 命令在等用户输入：答复之前它不会继续，也不会有别的输出。
             if frame.kind == kind::ASK {
@@ -630,6 +652,9 @@ const SHUTDOWN: Duration = Duration::from_secs(3);
 /// 连接并删除控制套接字，不等待网络。
 const TERMINATE: Duration = Duration::from_secs(1);
 
+/// 等待经同一个 `ssh` 进行的其他连接断开时，检查的间隔（秒）。
+const SHARED_POLL: Duration = Duration::from_secs(1);
+
 /// 请子进程自行结束（`SIGTERM`），返回是否已发出；没有这种信号的系统上返回假。
 // 本函数只有对 `libc::kill` 的一次调用需要 `unsafe`，因此只在此处放开 `unsafe_code`。
 #[cfg(unix)]
@@ -650,34 +675,79 @@ fn terminate(_: &Child) -> bool {
 
 impl Link {
     /// 断开：关闭输入，等待对端结束它启动的命令并退出，最长 [`SHUTDOWN`]，之后强制结束子进程。
+    /// 别的连接还经同一个 `ssh` 进行时，等到它们都断开之后才强制结束。正在建立的连接最多等
+    /// [`STALL`]，网络已中断时它也在等这个 `ssh`。
     ///
     /// 仍在等待应答的请求立即以 [`io::ErrorKind::BrokenPipe`] 结束，不等对端退出。
     fn shutdown(&self) {
         self.shutting.store(true, Ordering::Relaxed);
         self.close();
-        let mut child = (self.child.lock()).unwrap_or_else(PoisonError::into_inner);
-        let Some(child) = child.as_mut() else {
-            return;
-        };
-        // 已退出，或无法查询：不再等待。
-        let exited = |child: &mut Child, wait: Duration| {
+        let exited = |wait: Duration| {
             let deadline = Instant::now() + wait;
             while Instant::now() < deadline {
-                if !matches!(child.try_wait(), Ok(None)) {
+                self.close_output();
+                if !self.with_child(|_| ()) {
                     return true;
                 }
                 thread::sleep(Duration::from_millis(5));
             }
             false
         };
-        if exited(child, SHUTDOWN) {
+        if exited(SHUTDOWN) {
             return;
+        }
+        let started = Instant::now();
+        while self.carries_others() {
+            if started.elapsed() >= STALL {
+                self.stalled.store(true, Ordering::Relaxed);
+            }
+            self.close_output();
+            thread::sleep(SHARED_POLL);
+            if !self.with_child(|_| ()) {
+                return;
+            }
         }
         // 被复用的 `ssh` 在别的会话（终端）结束前不退出：先请它结束，让它删除控制套接字。
-        if terminate(child) && exited(child, TERMINATE) {
+        let mut asked = false;
+        self.with_child(|child| asked = terminate(child));
+        if asked && exited(TERMINATE) {
             return;
         }
-        let _ = child.kill();
+        self.with_child(|child| drop(child.kill()));
+    }
+
+    /// 子进程仍在运行时对它执行 `act` 并返回真，没有子进程、已退出或无法查询时返回假。
+    ///
+    /// 只在执行期间占用子进程：中止连接（见 [`Link::kill`]）可能在界面线程上取用它。
+    fn with_child(&self, act: impl FnOnce(&mut Child)) -> bool {
+        let mut child = (self.child.lock()).unwrap_or_else(PoisonError::into_inner);
+        let Some(child) = child.as_mut() else {
+            return false;
+        };
+        let running = matches!(child.try_wait(), Ok(None));
+        if running {
+            act(child);
+        }
+        running
+    }
+
+    /// 是否可能有别的连接经本连接的 `ssh` 进行：到同一 `ssh` 主机的连接（主机本身和其上的容器）
+    /// 共用最先登录的那一个，它结束时其余的随之中断。正在建立的连接也算。没有响应的连接不算：
+    /// `ssh` 多半已经停滞，留着它会使新的登录也停滞。
+    fn carries_others(&self) -> bool {
+        let Some(host) = self.ssh_host.get().filter(|_| cfg!(unix)) else {
+            return false;
+        };
+        if registry::connecting_to(host) && !self.stalled.load(Ordering::Relaxed) {
+            return true;
+        }
+        let all = CONNECTIONS.lock().unwrap_or_else(PoisonError::into_inner);
+        all.iter().flatten().any(|(target, other)| {
+            other.link.serial != self.serial
+                && !other.link.closed()
+                && !other.link.stalled.load(Ordering::Relaxed)
+                && target.ssh_target().as_ref() == Some(host)
+        })
     }
 }
 
@@ -869,6 +939,10 @@ fn check(heard: Instant, probed: &mut Option<Instant>, now: Instant) -> (bool, b
 /// 等待命令结束时检查是否被取消的间隔（毫秒）。取消由用户的操作或超时触发，50 ms 以内的
 /// 延迟不可察觉；间隔内没有新的输出时线程才被唤醒一次。
 const CANCEL_POLL: Duration = Duration::from_millis(50);
+
+/// 通知对端取消之后等待命令结束的最长时间（秒）。对端强制结束命令后随即应答，正常情况下用时
+/// 不到半秒，超过后判定网络已经停滞。
+const CANCEL_WAIT: Duration = Duration::from_secs(2);
 
 /// 要在远端运行的命令。
 ///

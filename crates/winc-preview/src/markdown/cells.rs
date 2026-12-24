@@ -103,6 +103,12 @@ fn quote_prefix(line: &str) -> usize {
     strip_quote_prefix(line, usize::MAX).0
 }
 
+/// 返回行首的引用前缀和其后的缩进，新行以此开头时留在同一引用或列表项中。
+fn row_prefix(line: &str) -> &str {
+    let rest = line[quote_prefix(line)..].trim_start();
+    &line[..line.len() - rest.len()]
+}
+
 /// 剥离行首引用前缀后该行是否为空白行。
 pub fn is_blank(line: &str) -> bool {
     line[quote_prefix(line)..].trim().is_empty()
@@ -184,7 +190,7 @@ pub fn step(text: &str, caret: usize, step: Step) -> Option<Target> {
         let on_line = (start..=end).contains(&caret);
         if is_delimiter(line) {
             if quote.is_empty() {
-                quote = &line[..quote_prefix(line)];
+                quote = row_prefix(line);
             }
             if on_line {
                 return None;
@@ -216,7 +222,7 @@ pub fn step(text: &str, caret: usize, step: Step) -> Option<Target> {
         Step::Next if col + 1 < cols => return Some(pad_row(&rows[row], cols, col + 1)),
         Step::Next => match next_row {
             Some(r) => at(r, 0),
-            None => return Some(append(text, &rows[row], cols, quote, 0)),
+            None => return Some(append(&rows[row], cols, quote, 0)),
         },
         Step::Previous if col > 0 => at(row, col - 1),
         Step::Previous if row > 0 => at(row - 1, rows[row - 1].1.len() - 1),
@@ -225,7 +231,7 @@ pub fn step(text: &str, caret: usize, step: Step) -> Option<Target> {
             Some(r) if col < rows[r].1.len() => at(r, col),
             Some(r) if col < cols => return Some(pad_row(&rows[r], cols, col)),
             Some(r) => at(r, col),
-            None => return Some(append(text, &rows[row], cols, quote, col)),
+            None => return Some(append(&rows[row], cols, quote, col)),
         },
     };
     Some(Target {
@@ -260,18 +266,14 @@ fn pad_row(
 
 /// 在最后一行 `last` 之后添加一行 `cols` 列的空行，并返回光标移到第 `col` 格的 `Target`。
 fn append(
-    text: &str,
-    (offset, cells, _): &(usize, Vec<Cell>, &str),
+    (offset, cells, line): &(usize, Vec<Cell>, &str),
     cols: usize,
     quote: &str,
     col: usize,
 ) -> Target {
     let cols = cols.max(cells.len()).max(1);
-    let end = cells.last().map_or(*offset, |c| offset + c.segment.end + 1);
-    let end = text[*offset..]
-        .find('\n')
-        .map_or(text.len(), |i| offset + i)
-        .max(end.min(text.len()));
+    // 插入点在行尾之前，行尾是 `\r\n` 时位于 `\r` 之前。
+    let end = offset + line.trim_end_matches('\r').len();
     // 新行以 `\n{quote}|` 开头，之后每格是两个空格加一个 `|`：第 `col` 格的内容从 `\n` 起
     // 第 `3 + quote.len() + 3 * col` 个字节处开始。
     let row = format!("\n{quote}|{}", "  |".repeat(cols));
@@ -322,7 +324,7 @@ pub fn change(text: &str, caret: usize, change: Change) -> Option<(String, usize
         .unwrap_or(lines.len());
     let delim = lines[..end].iter().position(|l| is_delimiter(l))?;
     let table_cols = raw_count(lines[delim]);
-    let quote = &lines[delim][..quote_prefix(lines[delim])];
+    let quote = row_prefix(lines[delim]);
     let here = (0..end).find(|&i| (starts[i]..=starts[i] + lines[i].len()).contains(&caret))?;
     if here == delim {
         return None;
@@ -348,6 +350,10 @@ pub fn change(text: &str, caret: usize, change: Change) -> Option<(String, usize
             };
             let cols = table_cols.max(row.len());
             out.insert(at, format!("{quote}|{}", "  |".repeat(cols)));
+            // 换行符是 `\r\n` 时每行保留 `\r`，新行成为没有换行的末行时补给它的上一行。
+            if lines[0].ends_with('\r') {
+                out[if at < lines.len() { at } else { at - 1 }].push('\r');
+            }
             (at, col, 0)
         }
         Change::DeleteRow => {
@@ -355,6 +361,10 @@ pub fn change(text: &str, caret: usize, change: Change) -> Option<(String, usize
                 return None;
             }
             out.remove(here);
+            // 删除没有换行的末行后，上一行成为末行，它的 `\r` 一并去掉。
+            if here + 1 == lines.len() && out[here - 1].ends_with('\r') {
+                out[here - 1].pop();
+            }
             // 光标留在下一行的同一单元格；删除的是最后一行时移到上一行（跳过分隔行）。
             let line = if here + 1 < end { here } else { here - 1 };
             (if line == delim { 0 } else { line }, col, 0)

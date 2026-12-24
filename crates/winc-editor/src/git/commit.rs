@@ -348,7 +348,32 @@ impl Git {
     ///
     /// 仓库不受信任、`git` 报错时返回说明。
     pub fn stage_content(&self, root: &Path, path: &Path, content: Vec<u8>) -> Result<(), String> {
+        self.stage_contents(root, [(path, content)])
+    }
+
+    /// 依次登记各个文件的内容（见 [`Git::stage_content`]），仓库的设置只读一次。
+    ///
+    /// # Errors
+    ///
+    /// 同 [`Git::stage_content`]。遇到失败即停止，已登记的保留。
+    pub fn stage_contents<'a>(
+        &self,
+        root: &Path,
+        files: impl IntoIterator<Item = (&'a Path, Vec<u8>)>,
+    ) -> Result<(), String> {
         self.require_trust(root)?;
+        let tracked = std::cell::OnceCell::new();
+        (files.into_iter())
+            .try_for_each(|(path, content)| self.stage_one(root, path, content, &tracked))
+    }
+
+    fn stage_one(
+        &self,
+        root: &Path,
+        path: &Path,
+        content: Vec<u8>,
+        tracked: &std::cell::OnceCell<bool>,
+    ) -> Result<(), String> {
         let cancel = Cancel::default();
         let relative = slash_path(root, path)?;
         let mut command = self.command(root);
@@ -363,7 +388,7 @@ impl Git {
             Ok(output) => return Err(failure(&output.stderr)),
             Err(e) => return Err(describe(&e)),
         };
-        let mode = self.file_mode(root, path, &relative, &cancel)?;
+        let mode = self.file_mode(root, path, &relative, tracked, &cancel)?;
         let mut command = self.command(root);
         command
             .args(["update-index", "--add", "--cacheinfo"])

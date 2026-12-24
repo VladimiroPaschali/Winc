@@ -697,7 +697,7 @@ impl App {
         let stale: Vec<(Arc<str>, (u64, u64), bool)> = (self.lsp.completion.plugin.asked.iter())
             .filter_map(|asked| {
                 let late = now >= asked.deadline;
-                let live = self.code_completion_live(&asked.plugin, asked.call.0);
+                let live = self.code_process_live(&asked.plugin, asked.call.0);
                 (late || !live).then(|| (Arc::clone(&asked.plugin), asked.call, late))
             })
             .collect();

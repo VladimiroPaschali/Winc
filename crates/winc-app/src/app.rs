@@ -10,6 +10,7 @@ pub(crate) mod debug;
 pub(crate) mod diff;
 pub(crate) mod editor;
 mod fields;
+mod focus;
 pub(crate) mod git;
 pub(crate) mod hits;
 mod hover;
@@ -50,6 +51,7 @@ pub use editor::hint::NameHint;
 pub(crate) use editor::scrollbar::{Reveal, ScrollArea, Scrollbars, ThumbLook};
 pub use editor::sticky::StickyRow;
 pub(crate) use editor::sticky::{place_sticky_rows, sticky_limit};
+pub use focus::Focus;
 pub(crate) use git::branch::picker::{GitAnchor, PickerPart};
 pub(crate) use git::changes::{ChangeTarget, MARK_W, mark_x, ruler_rows};
 pub(crate) use git::commit::{
@@ -81,6 +83,7 @@ pub(crate) use lifecycle::backup::{Prepared, prepare_restore, restore_launch, re
 pub use lifecycle::closing::{CloseRequest, SaveChoice, SavePrompt};
 pub(crate) use lifecycle::notice::NoticeHit;
 pub use lifecycle::notice::{Notice, NoticeAction, NoticeButton, NoticeKey, NoticeKind};
+pub use lifecycle::one_off::TabWait;
 pub(crate) use lifecycle::title_bar::resize_cursor;
 pub use lifecycle::title_bar::{WindowControl, WindowControls};
 pub(crate) use lifecycle::wallpaper::Layer as WallpaperLayer;
@@ -425,6 +428,8 @@ pub enum UserEvent {
     GitCommit,
     /// 确认框中已确认的回滚：要回滚的文件和回滚的目标。
     GitRollback(Vec<PathBuf>, crate::app::git::commit::RollbackTo),
+    /// 确认框中已确认的恢复文件：仓库的根目录、版本和文件的路径。
+    GitRestoreFile(PathBuf, String, PathBuf),
     /// 确认框中已确认的放弃勾上的更改：变更列表中的这些文件。
     GitDiscardChecked(Vec<PathBuf>),
     /// 确认框中确认中止进行中的合并、变基等操作。
@@ -585,123 +590,6 @@ pub enum UserEvent {
     ReplaceAllConfirmed(usize),
 }
 
-/// 键盘焦点所在的区域。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Focus {
-    Editor,
-    Tree,
-    /// 文件树上方的过滤框。
-    TreeFilter,
-    /// 查找条的查找输入。
-    Search,
-    /// 查找条第二行的替换输入。
-    Replace,
-    /// 跳转条，或文件树中输入名字的那一行。
-    Prompt,
-    /// 侧栏搜索面板的查找输入。
-    GlobalQuery,
-    /// 侧栏搜索面板的替换输入。
-    GlobalReplace,
-    /// 侧栏搜索面板的「包含」输入。
-    GlobalInclude,
-    /// 侧栏搜索面板的「排除」输入。
-    GlobalExclude,
-    /// 侧栏搜索面板的结果列表。
-    Results,
-    /// 终端面板。
-    Terminal,
-    /// 终端的查找条。
-    TerminalFind,
-    /// 终端标签上的重命名输入框。
-    TerminalRename,
-    /// 快速打开的输入框（⌘P）。
-    Picker,
-    /// 在文件中查找的对话框的查询输入框。
-    SearchDialog,
-    /// 在文件中查找的对话框的文件掩码输入框。
-    SearchMask,
-    /// 在文件中查找的对话框的「排除」输入框。
-    SearchExclude,
-    /// 辅助栏的「搜索」标签中的结果列表。
-    SearchDock,
-    /// 设置浮层中正在编辑的字体名输入框。
-    Setting,
-    /// 设置浮层已打开且没有输入框在编辑：方向键在设置项之间移动并修改值。
-    Settings,
-    /// 设置中「快捷键」页的搜索框。
-    KeySearch,
-    /// 设置中「插件」页的筛选框。
-    PluginSearch,
-    /// 设置浮层分类栏顶部的搜索框。
-    SettingsSearch,
-    /// 侧栏提交视图的提交信息输入框。
-    CommitMessage,
-    /// 侧栏提交视图的改动列表。
-    CommitList,
-    /// 文件视图底部大纲的符号列表。
-    Outline,
-    /// 日志标签列表标题栏的筛选输入框。
-    LogFilter,
-    /// 日志标签左侧标题栏的分支、标签搜索输入框。
-    LogBranchSearch,
-    /// Git 面板中的日志（面板模式下日志获得焦点时）。
-    GitPanel,
-    /// 功能对话框（新建工作树）里的输入框。
-    Dialog,
-    /// 插件运行时输入对话框。
-    PluginInput,
-    /// 文件标签页上的内联重命名输入框。
-    TabRename,
-    /// 当前插件页面上持有页面焦点的输入框。
-    PageField,
-    /// 侧栏中的插件页面：按键在按钮、链接和输入框之间移动焦点并滚动页面。
-    SidebarPage,
-    /// 编辑区右边面板中的插件页面，按键的处理同侧栏中的页面。
-    PanelPage,
-    /// 调试面板或问题面板最大化时占位，避免按键与输入法写入被遮挡的编辑区。
-    Debug,
-}
-
-impl Focus {
-    /// 是否由某个输入框持有焦点（光标闪烁、输入法、剪贴板都按输入框处理）。
-    pub fn is_field(self) -> bool {
-        !matches!(
-            self,
-            Focus::Editor
-                | Focus::GitPanel
-                | Focus::Tree
-                | Focus::Results
-                | Focus::SearchDock
-                | Focus::Settings
-                | Focus::CommitList
-                | Focus::Outline
-                | Focus::Terminal
-                | Focus::SidebarPage
-                | Focus::PanelPage
-                | Focus::Debug
-        )
-    }
-
-    /// 是否由侧栏搜索面板持有焦点（四个输入框或结果列表）。
-    pub fn in_panel(self) -> bool {
-        matches!(
-            self,
-            Focus::GlobalQuery
-                | Focus::GlobalReplace
-                | Focus::GlobalInclude
-                | Focus::GlobalExclude
-                | Focus::Results
-        )
-    }
-    /// 是否由终端面板持有焦点（网格、查找框、标签上的重命名输入框）。
-    pub fn in_terminal(self) -> bool {
-        matches!(
-            self,
-            Focus::Terminal | Focus::TerminalFind | Focus::TerminalRename
-        )
-    }
-}
-
 /// 正在进行的鼠标拖动。
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Drag {
@@ -836,6 +724,12 @@ enum Drag {
     },
     /// 拖动大纲标题行的上沿：按下时的纵坐标、符号列表当时的高度（逻辑像素）。
     OutlineDivider {
+        start: f32,
+        size: f32,
+    },
+    /// 拖动文件树下方一个插件收缩栏的上沿：第几栏、按下时的纵坐标、页面当时的高度（逻辑像素）。
+    SectionDivider {
+        index: usize,
         start: f32,
         size: f32,
     },

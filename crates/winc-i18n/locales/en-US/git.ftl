@@ -306,6 +306,9 @@ git-patch-merge = Git doesn’t create patches for merge commits
 git-log-copied-patch = Copied the patch of commit { $commit }
 git-log-file-restored = Restored “{ $name }” from { $rev }
 git-log-file-restore-failed = Couldn’t restore the file: { $error }
+git-log-file-restore-confirm = Restore “{ $name }” from { $rev }?
+git-log-file-restore-confirm-detail = Any uncommitted changes to this file will be overwritten. This can’t be undone.
+git-log-file-restore-confirm-button = Restore
 git-log-patch-failed = Couldn’t create the patch: { $error }
 git-log-details-branches = Branches
 git-log-details-branches-loading = Looking…
@@ -426,6 +429,9 @@ git-commit-push-others = { $count ->
    *[other] Also pushes { $count } repositories: { $names }
 }
 git-push-others-failed = Pushed the current repository; other repositories failed: { $failed }
+git-commit-not-pushed = Committed but not pushed: another Git operation was running
+git-commit-not-pushed-in = Committed in “{ $name }” but not pushed: the repository was switched during the commit
+git-commit-not-folded = Committed but not combined with the earlier commit: another Git operation was running
 git-commit-partial = committed in { $done }; { $name }: { $error }
 git-commit-others-left = Committed. { $count ->
     [one] 1 checked file in other repositories was

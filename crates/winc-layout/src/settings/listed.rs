@@ -42,6 +42,8 @@ pub struct Listed {
     pub plugin_file_pages: Vec<PluginFilePageLine>,
     /// 插件页当前搜索词（已转小写）。
     pub plugin_filter: String,
+    /// 插件页当前筛选的分类，`None` 时不按分类筛选。
+    pub plugin_category: Option<winc_config::plugin::Category>,
     /// 插件页当前主标签（已安装 / 市场）。
     pub plugin_tab: PluginTab,
     /// 「市场」右侧详情区的当前子标签（详情 / 包含插件）。
@@ -52,11 +54,11 @@ pub struct Listed {
     pub selected_community: usize,
     /// 「已安装」分栏中当前选中的已安装插件序号。
     pub selected_installed: usize,
-    /// 搜索词命中的已安装插件序号。
+    /// 符合搜索词和分类的已安装插件序号。
     pub installed_matches: Vec<usize>,
     /// 已安装插件行的显示顺序：开启的插件在前，其余在后，各组内保持插件目录中的顺序。
     pub installed_order: Vec<usize>,
-    /// 搜索词命中的市场插件序号。
+    /// 符合搜索词和分类的市场插件序号。
     pub community_matches: Vec<usize>,
     /// 市场插件列表当前加载状态。
     pub community: CommunityView,

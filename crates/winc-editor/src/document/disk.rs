@@ -19,6 +19,9 @@ pub(super) use save_job::write_atomic;
 use save_job::write_rope;
 pub use save_job::{HandedSave, SaveJob, Saved};
 
+/// 把文档的内容写到给定路径的操作，由 [`Document::copy_job`] 创建。
+pub type CopyJob = Box<dyn FnOnce(&Path) -> io::Result<()> + Send>;
+
 /// [`Document::check_disk`] 的结果。
 #[derive(Debug)]
 pub enum DiskSync {
@@ -381,6 +384,36 @@ impl Document {
         self.write_content(&target, private).map(drop)
     }
 
+    /// 同 [`Document::write_copy`]，返回在后台线程上调用的写入操作。
+    ///
+    /// # Errors
+    ///
+    /// 大文件的原文件在打开后被其他程序修改，或复制文件句柄失败时返回 `std::io::Error`。
+    pub fn copy_job(&self) -> io::Result<CopyJob> {
+        Ok(match &self.text {
+            Content::Rope(rope) => {
+                let (rope, format) = (rope.clone(), self.save_format());
+                Box::new(move |target| {
+                    write_rope(target, &rope, &format, false, None, None, |_| {}).map(drop)
+                })
+            }
+            Content::Large(large) if large.original_changed() => {
+                return Err(io::Error::other(t!("editor-original-changed")));
+            }
+            Content::Large(large) => {
+                let (text, encoding) = (large.try_clone()?, self.encoding);
+                let utf16_bom = self.utf16_bom;
+                let bom = encoding == Encoding::Utf8Bom;
+                Box::new(move |target| {
+                    write_atomic(target, bom, false, false, |out| {
+                        text.write_as(out, encoding, utf16_bom)
+                    })
+                    .map(drop)
+                })
+            }
+        })
+    }
+
     /// 把文档的内容按当前的编码写到 `target`，先写临时文件再改名替换，返回写入后的文件信息。
     fn write_content(
         &self,
@@ -408,7 +441,7 @@ impl Document {
 
                 // 片段引用原文件的字节范围，原地写入会在读取这些片段之前截断原文件。
                 write_atomic(target, bom, false, private, |out| {
-                    large.write_as(out, self.encoding)
+                    large.write_as(out, self.encoding, self.utf16_bom)
                 })?
                 // 继续引用被替换掉的原文件（打开着的句柄仍指向原来的内容），与新文件内容相同：
                 // 重新打开要按文件大小重建行索引，同步保存在界面线程上执行（另存为、关闭前保存），
@@ -458,6 +491,15 @@ impl Document {
         result
     }
 
+    /// 使未命名的文档对应磁盘上已有的文件 `path`，`found` 是该文件此刻的信息，文件不存在时为
+    /// `None`，`config` 是适用于它的 `.editorconfig` 设置，自身不访问磁盘。文档的内容仍算
+    /// 未保存，由随后的保存写入，写入前按 `found` 检查文件有没有变化。
+    pub fn assign_path(&mut self, path: PathBuf, found: Option<&Metadata>, config: FileConfig) {
+        self.set_path_with(path, config);
+        self.opened_path = None;
+        (self.disk_mtime, self.disk_len) = found.map_or((None, 0), |m| (m.modified, m.len));
+    }
+
     /// 是否能不询问用户直接保存（自动保存）：磁盘文件自上次读写后没有被其他程序修改或删除，
     /// 且文件不是只读的。
     ///
@@ -485,7 +527,11 @@ impl Document {
             return false;
         };
         self.disk_mtime.is_some()
-            && winc_backend::fs::metadata(path).is_err_and(|e| winc_backend::fs::is_absent(&e))
+            && winc_backend::fs::metadata(path).is_err_and(|e| match e.kind() {
+                // 界面线程上不能查询远端的文件，以磁盘同步的记录为准。
+                io::ErrorKind::WouldBlock => self.deleted_on_disk,
+                _ => winc_backend::fs::is_absent(&e),
+            })
     }
 
     /// 磁盘文件是否与最近一次读写时不同：修改时间或大小变了。
@@ -523,19 +569,6 @@ impl Document {
             self.conflict = true;
         }
         self.conflict
-    }
-
-    /// 读出磁盘上的当前内容（按文档的编码解码，换行统一为 `\n`），用于和未保存的内容比较。
-    ///
-    /// # Errors
-    ///
-    /// 没有路径、读取失败、文件变成二进制、超过大小上限，或是按需读取的大文件时返回 [`OpenError`]。
-    pub fn disk_text(&self) -> Result<String, OpenError> {
-        let path = self
-            .path
-            .as_deref()
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, t!("editor-file-no-path")))?;
-        saved_text(path, self.encoding)
     }
 
     /// 解决冲突：换成磁盘上的内容，放弃未保存的修改。
@@ -1026,9 +1059,12 @@ impl Document {
     }
 
     /// 设置文档对应的路径 `path`，按新文件名重新识别语言，并从磁盘读取适用的 `.editorconfig`。
+    /// 界面线程上不能读远端的配置，沿用原有的。
     pub(super) fn set_path(&mut self, path: PathBuf) {
-        let config = editorconfig::lookup(&path);
-        self.set_path_with(path, config);
+        if let Some(config) = editorconfig::lookup_ready(&path) {
+            self.editorconfig = config;
+        }
+        self.set_file_path(path);
     }
 
     /// 和 [`Document::set_path`] 一样，但用已经读好的 `.editorconfig` 设置 `config`，不访问磁盘。

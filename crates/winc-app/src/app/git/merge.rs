@@ -418,6 +418,7 @@ impl App {
                 None => side,
             }
         };
+        self.end_merge_review();
         self.git.merge.panes = Some(MergePanes {
             doc: loaded.doc,
             kind: PanesKind::Conflict,

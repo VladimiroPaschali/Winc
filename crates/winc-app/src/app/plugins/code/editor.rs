@@ -7,6 +7,7 @@ use std::ops::Range;
 
 use winc_core::edit::{Change, EditKind, Transaction};
 use winc_editor::shell::PLUGIN_TEXT_LIMIT;
+use winc_editor::snippet::Snippet;
 use winc_editor::{Content, Document, DocumentId};
 
 use super::messages::{self, EditRequest, Position, Reason, Request};
@@ -22,6 +23,27 @@ pub(super) const READ_ONLY: i32 = -32003;
 /// 没有可用的用户操作时返回的错误码。
 pub(super) const NO_INTERACTION: i32 = -32004;
 
+/// 构造“没有可用的用户操作”的错误响应。
+pub(super) fn no_interaction(method: &'static str) -> (i32, String) {
+    (NO_INTERACTION, Reason::NoInteraction(method).text())
+}
+
+impl App {
+    /// 核对插件 `plugin` 的一次性用户操作授权，缺失时返回 [`NO_INTERACTION`] 错误。
+    pub(super) fn code_require_interaction(
+        &mut self,
+        plugin: &str,
+        method: &'static str,
+        received: Instant,
+    ) -> Result<(), (i32, String)> {
+        if self.code_allowed(plugin, method, received) {
+            Ok(())
+        } else {
+            Err(no_interaction(method))
+        }
+    }
+}
+
 /// 请求失败的原因。
 pub(super) enum Failure {
     /// 参数有误。
@@ -36,6 +58,8 @@ pub(super) enum Failure {
     InGitFolder(String),
     /// 没有可用的用户操作。
     NoInteraction,
+    /// 代码片段修改的文档不是当前标签，或以大文件模式打开。
+    SnippetTarget,
     /// 页面不可见或不再是最近操作的目标。
     PageDenied,
     /// 输入法仍在组字。
@@ -50,7 +74,7 @@ impl Failure {
         match self {
             Self::Params(_) => messages::INVALID_PARAMS,
             Self::TooLarge => DOCUMENT_TOO_LARGE,
-            Self::Changed => DOCUMENT_CHANGED,
+            Self::Changed | Self::SnippetTarget => DOCUMENT_CHANGED,
             Self::ReadOnly(_) => READ_ONLY,
             Self::InGitFolder(_) => host::DENIED,
             Self::NoInteraction => NO_INTERACTION,
@@ -73,6 +97,7 @@ impl Failure {
             Self::PageDenied => t!("plugin-page-navigation-denied").to_owned(),
             Self::Composing => t!("plugin-page-navigation-composing").to_owned(),
             Self::NoInteraction => t!("plugin-log-code-edit-no-interaction").to_owned(),
+            Self::SnippetTarget => t!("plugin-log-code-edit-snippet-target").to_owned(),
             Self::Busy => t!("plugin-log-code-busy", count = language::MAX_CALLS),
         }
     }
@@ -172,7 +197,10 @@ struct Snapshot {
     with_text: bool,
 }
 
-fn selection_fields(content: &Content, selections: impl Iterator<Item = Selection>) -> Json {
+pub(super) fn selection_fields(
+    content: &Content,
+    selections: impl Iterator<Item = Selection>,
+) -> Json {
     Json::Array(
         selections
             .map(|selection| {
@@ -249,8 +277,27 @@ impl App {
             Ok(Request::Diff(diff)) => {
                 return self.code_show_diff(plugin, id, method, diff, received, receipt);
             }
+            Ok(Request::OpenFolder { folder, new_window }) => {
+                let target = (&folder, new_window);
+                return self.code_open_folder(plugin, id, target, received, receipt);
+            }
             Ok(Request::Buffers(request)) => {
                 return self.code_buffers(plugin, id, method, request, received, receipt);
+            }
+            Ok(Request::Terminal(request)) => {
+                return self.code_terminal(plugin, id, method, request, received);
+            }
+            Ok(Request::Secret(key)) => return self.code_get_secret(plugin, id, key),
+            Ok(Request::WatchFiles(patterns)) => {
+                let result = self.code_watch_files(plugin, patterns);
+                return self.code_answer(plugin, id, method, result);
+            }
+            Ok(Request::Projects(watch)) => {
+                let result = self.code_get_projects(plugin, watch);
+                return self.code_answer(plugin, id, method, result);
+            }
+            Ok(Request::Commands(request)) => {
+                return self.code_commands(plugin, id, method, request);
             }
             Ok(Request::Language(request)) => {
                 match self.code_language(plugin, &id, method, request, (received, receipt)) {
@@ -320,7 +367,17 @@ impl App {
         let Some(doc) = self.code_document() else {
             return Ok((Json::Null, None, bytes));
         };
-        let fields = describe(doc);
+        let mut fields = describe(doc);
+        let vim = if self
+            .editor
+            .active()
+            .is_some_and(|active| active.id == doc.id && text_document(active))
+        {
+            self.code_vim()
+        } else {
+            Json::Null
+        };
+        fields.insert("vim".into(), vim);
         let selections =
             std::iter::once(doc.selection).chain(doc.extra_selections().iter().copied());
         let content = snapshot(doc.text())?;
@@ -343,8 +400,23 @@ impl App {
         }
     }
 
+    /// 文档 `id` 的文件位于 `.git` 目录内时返回其路径，插件不能修改这样的文档。
+    pub(in crate::app) fn code_git_document(&self, id: DocumentId) -> Option<String> {
+        let doc = self.editor.document(id)?;
+        let source = doc.file_source().map(|(path, _)| path);
+        [doc.path.as_deref(), doc.opened_path.as_deref(), source]
+            .into_iter()
+            .flatten()
+            .find(|path| winc_backend::fs::touches_git(path))
+            .map(|path| path.display().to_string())
+    }
+
     /// 执行插件 `plugin` 的 `winc/applyEdit`：全部修改作为一个撤销单元应用，主光标移到按位置
     /// 最后一处修改插入的文字末尾。
+    ///
+    /// 至多一处修改设置了 `snippet`：其余修改按纯文本应用，该处按代码片段展开，光标改为选中
+    /// 第一个制表位，片段随之成为当前的片段会话，其他光标被舍弃。同一位置的纯文本插入排在
+    /// 片段之前。
     ///
     /// 检查都通过之后才用掉用户操作的编辑许可。
     fn code_apply_edit(
@@ -362,22 +434,8 @@ impl App {
         if let Some(reason) = doc.readonly_reason() {
             return Err(Failure::ReadOnly(reason));
         }
-        if let Some(path) = doc
-            .path
-            .as_deref()
-            .filter(|p| winc_backend::fs::touches_git(p))
-            .or_else(|| {
-                doc.opened_path
-                    .as_deref()
-                    .filter(|p| winc_backend::fs::touches_git(p))
-            })
-            .or_else(|| {
-                doc.file_source()
-                    .map(|(p, _)| p)
-                    .filter(|p| winc_backend::fs::touches_git(p))
-            })
-        {
-            return Err(Failure::InGitFolder(path.display().to_string()));
+        if let Some(path) = self.code_git_document(id) {
+            return Err(Failure::InGitFolder(path));
         }
         let process = self
             .plugins
@@ -401,13 +459,48 @@ impl App {
             let start = start.ok_or(Failure::Params(Reason::EditOutside("start")))?;
             let end = offset(content, edit.end);
             let end = end.ok_or(Failure::Params(Reason::EditOutside("end")))?;
-            edits.push((start..end, super::buffers::unify(&edit.text, ending)));
+            edits.push((
+                start..end,
+                winc_editor::normalize_newlines(&edit.text, ending),
+                edit.snippet,
+            ));
         }
         // 同一位置的插入保持请求中的先后。
-        edits.sort_by_key(|(range, _)| (range.start, range.end));
+        edits.sort_by_key(|(range, ..)| (range.start, range.end));
         if (edits.windows(2)).any(|pair| pair[1].0.start < pair[0].0.end) {
             return Err(Failure::Params(Reason::EditsOverlap));
         }
+        if let Some(at) = edits.iter().position(|edit| edit.2) {
+            if content.rope().is_none() || self.editor.active().is_none_or(|doc| doc.id != id) {
+                return Err(Failure::SnippetTarget);
+            }
+            let snippet = Snippet::parse_checked(&edits[at].1);
+            let snippet = snippet.ok_or(Failure::Params(Reason::BadSnippet))?;
+            let (span, ..) = edits.remove(at);
+            // 其他修改从后向前排列，位置均指修改之前的文本。
+            let others: Vec<_> = (edits.iter().rev())
+                .map(|(range, inserted, _)| Change {
+                    start: range.start,
+                    removed: content.substring(range.start, range.end),
+                    inserted: inserted.clone().into_owned(),
+                })
+                .collect();
+            if !receipt.valid() {
+                return Err(Failure::Changed);
+            }
+            process.edit_grant = None;
+            // 片段会话只在焦点位于编辑区时保留。
+            if editor_or_page(self.focus) {
+                self.set_focus(Focus::Editor);
+            }
+            self.insert_snippet_once(&snippet, span, others)
+                .ok_or(Failure::Changed)?;
+            self.reset_blink();
+            return Ok(Json::object([("applied", Json::Bool(true))]));
+        }
+        let edits: Vec<_> = (edits.into_iter())
+            .map(|(range, inserted, _)| (range, inserted))
+            .collect();
         let changes = changes(content, &edits);
         if !receipt.valid() {
             return Err(Failure::Changed);
@@ -491,6 +584,7 @@ mod tests {
                 start: Position { line: 0, column: 0 },
                 end: Position { line: 0, column: 0 },
                 text: "x".into(),
+                snippet: false,
             }],
         };
         let err = app

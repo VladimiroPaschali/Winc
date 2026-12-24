@@ -7,6 +7,7 @@
 //! 文字的一侧。折叠的一段同样用带子连接。
 
 mod blame;
+mod caret;
 mod code_fold;
 pub(super) mod combined;
 mod files;
@@ -32,7 +33,7 @@ use winc_editor::diff_view::{DiffSide, DiffView, LEFT, RIGHT, SideRow};
 use winc_i18n::t;
 
 use super::editor::{
-    caret_bar, draw_extra_caret, draw_glyphs, draw_modal_caret, draw_text_caret,
+    caret_bar, caret_rect, draw_extra_caret, draw_glyphs, draw_modal_caret, draw_text_caret,
     draw_whitespace_mark, whitespace_boundary, whitespace_shown,
 };
 use super::*;
@@ -224,6 +225,7 @@ pub(super) fn draw_diff(app: &mut App, frame: &mut Frame<'_>, index: usize) {
     };
     let mut edit = edit_state(app, &view, scroll, parts.body.h);
     edit.inline_blame = line_blame;
+    edit.slide = caret::slide_key(app, &view, &edit);
     let mut hits = Vec::new();
     // 展开或折叠的过渡：滚动位置改变、该段已不处于展开状态时不再绘制过渡。
     let shift = (app.motion.diff_fold.as_ref())
@@ -235,7 +237,9 @@ pub(super) fn draw_diff(app: &mut App, frame: &mut Frame<'_>, index: usize) {
         });
     let scroll = (scroll, shift.as_ref());
 
-    let drawn = draw_body(app, frame, &mut view, &parts, scroll, pos, &edit, &mut hits);
+    let (drawn, caret) = draw_body(app, frame, &mut view, &parts, scroll, pos, &edit, &mut hits);
+    let caret = caret::Sliding::new(&view, &parts, 0, edit.slide, caret);
+    caret::draw_sliding(app, frame, doc_id, caret, edit.slide.is_some());
     let id = app.editor.documents[index].id;
     let key = |side| crate::app::git::blame::BlameKey::Side(id, side);
     blame::draw(app, frame, (key, &view), &parts, &drawn, &mut hits);
@@ -275,6 +279,8 @@ struct EditState {
     searched: Option<(usize, usize)>,
     /// 当前焦点侧光标行的行尾追溯标注：`(所在侧, 行号, 标注文字)`。
     inline_blame: Option<(usize, usize, String)>,
+    /// 光标播放移动动画时的位置标识，见 [`caret::slide_key`]。
+    slide: Option<usize>,
 }
 
 /// 读取右侧对应文档的光标和选区；多光标只取右侧文档第 `lines` 行（左闭右开）内的部分。
@@ -329,7 +335,10 @@ fn edit_state(app: &App, view: &DiffView, scroll: Scroll, height: f32) -> EditSt
     let primary = source.selection;
     let span = |s: &Selection| (text.pos_to_line_col(s.from()), text.pos_to_line_col(s.to()));
     let mut selections: Vec<_> = extra.clone().filter(|s| !s.is_empty()).map(span).collect();
-    if !primary.is_empty() && primary.to() >= from && primary.from() <= to {
+    let primary_is_match = snapshot == Some(side)
+        && source.extra_selections().is_empty()
+        && app.bars.search.current_match() == Some((primary.from(), primary.to()));
+    if !primary.is_empty() && !primary_is_match && primary.to() >= from && primary.from() <= to {
         let primary = span(&primary);
         let at = selections.partition_point(|s| s.0 < primary.0);
         selections.insert(at, primary);
@@ -347,6 +356,7 @@ fn edit_state(app: &App, view: &DiffView, scroll: Scroll, height: f32) -> EditSt
         modal,
         searched: snapshot.map(|side| (side, 0)),
         inline_blame: None,
+        slide: None,
     }
 }
 
@@ -513,13 +523,15 @@ fn draw_body(
     pos: f64,
     edit: &EditState,
     hits: &mut Vec<(Rect, DiffTarget)>,
-) -> Vec<DrawnRow> {
+) -> (Vec<DrawnRow>, Option<(usize, Rect)>) {
     let p = &*app.palette;
     let lh = app.fonts.line_height;
     let body = parts.body;
     let (ascent, descent) = (app.metrics.mono.ascent, app.metrics.mono.descent);
     let tab_width = app.editor.active_tab_width();
     let mut lsp_hits = Vec::new();
+    // 播放移动动画的光标在行都画完之后绘制，这里只记录目标。
+    let mut sliding = None;
     let diag_doc = view.new.path.as_deref().and_then(|path| {
         app.editor.documents.iter().position(|d| {
             d.diff.is_none() && d.path.as_deref() == Some(path) && d.has_diagnostics()
@@ -1110,9 +1122,14 @@ fn draw_body(
             }
             let col = edit.caret.1;
             if edit.caret.0 == line && breaks.row_of(col) == part && barred(side) {
-                let under = Some((&chars[..], col));
-                let rect = draw_text_caret(app, frame, place(col), under, baseline, pane.text);
-                app.ime.cursor = Some(rect);
+                app.ime.cursor = Some(if edit.slide.is_some() {
+                    let rect = caret_rect(at(col), y, lh);
+                    sliding = Some((side, rect));
+                    rect
+                } else {
+                    let under = Some((&chars[..], col));
+                    draw_text_caret(app, frame, place(col), under, baseline, pane.text)
+                });
             }
         }
         if let Some((caret_side, (caret_line, col), shape)) = modal
@@ -1128,7 +1145,11 @@ fn draw_body(
             && breaks.row_of(col) == part
         {
             let x = at(col);
-            caret_bar(app, frame, x, y, pane.text);
+            if edit.slide.is_some() {
+                sliding = Some((side, caret_rect(x, y, lh)));
+            } else {
+                caret_bar(app, frame, x, y, pane.text);
+            }
         }
     }
 
@@ -1141,13 +1162,12 @@ fn draw_body(
         let y = row_y(side, view.rows[side].len());
         if y >= body.y && y < body.bottom() {
             let pane = parts.panes[side];
-            caret_bar(
-                app,
-                frame,
-                pane.text.x + DIFF_TEXT_PAD - scroll.x,
-                y,
-                pane.text,
-            );
+            let x = pane.text.x + DIFF_TEXT_PAD - scroll.x;
+            if edit.slide.is_some() {
+                sliding = Some((side, caret_rect(x, y, lh)));
+            } else {
+                caret_bar(app, frame, x, y, pane.text);
+            }
         }
     }
 
@@ -1162,9 +1182,13 @@ fn draw_body(
             let x = pane.text.x + DIFF_TEXT_PAD - scroll.x;
             let baseline = baseline_in(band, ascent, descent);
             let place = (x, y, app.metrics.cell);
-            app.ime.cursor = Some(draw_text_caret(
-                app, frame, place, None, baseline, pane.text,
-            ));
+            app.ime.cursor = Some(if edit.slide.is_some() {
+                let rect = caret_rect(x, y, lh);
+                sliding = Some((side, rect));
+                rect
+            } else {
+                draw_text_caret(app, frame, place, None, baseline, pane.text)
+            });
         }
     }
 
@@ -1326,7 +1350,7 @@ fn draw_body(
 
     transfer::draw_arrows(app, frame, view, parts, hits, row_y, hunk_y);
     app.hits.lsp_diagnostics.extend(lsp_hits);
-    drawn
+    (drawn, sliding)
 }
 
 /// 在概览标尺上标出第 `hunk` 段改动：左列为旧行（删除色），右列为新行（新增色）。

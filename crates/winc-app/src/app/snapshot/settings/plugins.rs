@@ -6,6 +6,7 @@ mod code_asks;
 mod code_edit;
 mod code_host;
 mod code_nodes;
+mod code_notes;
 mod commands;
 mod community;
 mod confirm;

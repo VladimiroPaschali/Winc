@@ -156,6 +156,11 @@ impl App {
         self.settings_set_switch(setting, !self.switch_on(setting));
     }
 
+    /// 切换设置中的「大纲」开关。
+    pub(in crate::app) fn toggle_outline_setting(&mut self) {
+        self.settings_set_switch(Setting::Outline, !self.switch_on(Setting::Outline));
+    }
+
     pub(super) fn settings_set_switch(&mut self, setting: Setting, on: bool) {
         if !on && matches!(setting, Setting::PluginsModule) {
             self.after_page_messages(None, None, |app| {

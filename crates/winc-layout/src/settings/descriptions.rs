@@ -171,6 +171,9 @@ impl Setting {
             Setting::ProxyGit => Some(t!("settings-proxy-git-desc")),
             Setting::ProxyAi => Some(t!("settings-proxy-ai-desc")),
             Setting::GitInlineBlame => Some(t!("settings-git-inline-blame-desc")),
+            Setting::GitInlineBlameHoverDelay => {
+                Some(t!("settings-git-inline-blame-hover-delay-desc"))
+            }
             Setting::GitCommitHistory => Some(t!("settings-git-commit-history-desc")),
             Setting::GitLineCounts => Some(t!("settings-git-line-counts-desc")),
             Setting::GitAutoFetch => Some(t!("settings-git-auto-fetch-desc")),

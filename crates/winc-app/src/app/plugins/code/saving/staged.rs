@@ -78,7 +78,7 @@ impl Pending {
                 Err(_) => Some(false),
             };
         }
-        if !app.code_dispatching(&self.plugin, output.generation)
+        if !app.code_process_live(&self.plugin, output.generation)
             || !self.receipt.valid()
             || app.plugin_page_file(self.tab) != Some(&self.file)
         {
@@ -251,7 +251,7 @@ impl App {
         let protected = host::protected(self, &path, Some(req.tab));
         let order = plugins.code.writes.begin(Instant::now(), &path);
         let current = self.plugin_page_file(req.tab) == Some(&req.file)
-            && self.code_dispatching(plugin, output.generation);
+            && self.code_process_live(plugin, output.generation);
         let Some(req) = self
             .plugins
             .as_mut()
@@ -333,7 +333,7 @@ impl App {
         let Some(output) = &req.stage else {
             return true;
         };
-        if !output.sent || !self.code_dispatching(&req.plugin, output.generation) {
+        if !output.sent || !self.code_process_live(&req.plugin, output.generation) {
             return false;
         }
         let Some(page) = self.plugin_page(req.tab) else {

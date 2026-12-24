@@ -9,6 +9,7 @@ workspace-quoted-name = “{ $name }”
 ## File tree and sidebar
 
 workspace-tree-expand-limit = Too many folders. Only the first { $count } were expanded.
+workspace-tree-folder-hidden = This folder isn’t shown in the file tree
 workspace-tree-invalid-name = Invalid name
 workspace-tree-name-taken = An item with this name already exists
 workspace-tree-cannot-rename = This item can’t be renamed
@@ -27,6 +28,7 @@ workspace-tree-tool-locate = Reveal active file
 workspace-sidebar-files = Files
 workspace-sidebar-search = Search
 workspace-outline-title = Outline
+workspace-outline-show = Show Outline
 workspace-open-editors = Open Editors
 workspace-aux-move-bottom = Move to Terminal
 workspace-aux-move-right = Move to Right Panel

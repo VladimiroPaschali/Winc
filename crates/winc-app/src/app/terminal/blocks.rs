@@ -111,7 +111,9 @@ impl App {
         let Some(index) = t.index_of(id) else {
             return;
         };
-        let tab = &mut t.tabs[index];
+        let Some(tab) = t.by_id(id) else {
+            return;
+        };
         // 在运行的一般只有最后那一条。比的是最新知道的块，先到、还没换上的也算。
         let known = tab.early_blocks.as_ref().unwrap_or(&tab.blocks);
         let running: Vec<u32> = known.iter().filter(|b| b.running()).map(|b| b.id).collect();

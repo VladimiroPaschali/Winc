@@ -105,8 +105,9 @@ impl App {
     /// 打开储藏的输入条，储藏 `paths` 中的文件（连同改名文件原来的路径）；说明可以为空。
     pub(super) fn ask_stash_files(&mut self, root: PathBuf, paths: Vec<PathBuf>) {
         let mut all = Vec::new();
+        let wanted: HashSet<&PathBuf> = paths.iter().collect();
         self.status_in(&root, |status| {
-            for entry in status.entries.iter().filter(|e| paths.contains(&e.path)) {
+            for entry in status.entries.iter().filter(|e| wanted.contains(&e.path)) {
                 all.push(entry.path.clone());
                 // 新加入暂存区的文件没有原来的路径。
                 all.extend(

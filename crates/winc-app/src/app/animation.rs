@@ -440,6 +440,7 @@ impl App {
         settle(&mut self.git.panel.motion, |m| m.1);
         settle(&mut self.panels.outline.motion, |m| m.1);
         settle(&mut self.panels.outline.fold, |f| f.clock);
+        self.panels.sections.settle();
         settle(&mut self.preview.markdown.toc_fade, |c| *c);
         settle(&mut self.preview.markdown.toc_close, |c| *c);
         settle(&mut self.preview.markdown.toc_glow, |g| g.1);
@@ -587,6 +588,7 @@ impl App {
             || self.git.panel.motion.is_some()
             || self.panels.outline.motion.is_some()
             || self.panels.outline.fold.is_some()
+            || self.panels.sections.moving()
             || self.preview.markdown.toc_fade.is_some()
             || self.preview.markdown.toc_close.is_some()
             || self.preview.markdown.toc_glow.is_some()
@@ -718,10 +720,20 @@ pub struct Tooltip {
 pub(crate) const TOOLTIP_FADE: Duration = DETAILS_FADE;
 
 impl App {
-    /// 当前悬停目标对应的提示延迟：行尾 Git Blame 卡片更长，普通提示用 [`TOOLTIP_DELAY`]。
+    /// 行尾 Git Blame 悬浮卡片的显示延迟（毫秒，默认 900 ms，可在配置中调整）。
+    pub(crate) fn inline_blame_hover_delay(&self) -> Duration {
+        Duration::from_millis(
+            self.config
+                .git_inline_blame_hover_delay
+                .unwrap_or(winc_config::Config::GIT_INLINE_BLAME_HOVER_DELAY),
+        )
+    }
+
+    /// 当前悬停目标对应的提示延迟：行尾 Git Blame 卡片使用 [`Self::inline_blame_hover_delay`]，
+    /// 普通提示用 [`TOOLTIP_DELAY`]。
     pub(crate) fn tooltip_delay(&self) -> Duration {
         if matches!(self.pointer.hover, Hover::InlineBlame(_)) {
-            winc_theme::BLAME_HOVER_DELAY
+            self.inline_blame_hover_delay()
         } else {
             winc_theme::TOOLTIP_DELAY
         }

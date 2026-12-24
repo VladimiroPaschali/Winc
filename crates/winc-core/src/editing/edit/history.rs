@@ -569,9 +569,14 @@ fn can_merge(last: &Transaction, next: &Transaction) -> bool {
         return single && last.changes.len() == 1 && merge_deletes(prev, change).is_some();
     }
 
-    // 多光标键入：各光标都只插入了不含空白的文字，且选区接在上一次键入之后继续输入。
-    // 修改按顺序应用，直接接在上一次的修改之后即可，不必逐处检查是否相邻。
-    if !last.extra_after.is_empty() || !next.extra_before.is_empty() {
+    // 多光标键入或无 extra 的联动编辑多处键入：各处都只插入了不含空白的文字，且选区接在上一次
+    // 键入之后继续输入。修改按顺序应用，直接接在上一次的修改之后即可，不必逐处检查是否相邻。
+    if !last.extra_after.is_empty()
+        || !next.extra_before.is_empty()
+        || (last.changes.len() > 1
+            && next.changes.len() > 1
+            && last.changes.len().is_multiple_of(next.changes.len()))
+    {
         return last.after == next.before
             && last.extra_after == next.extra_before
             && next
@@ -580,7 +585,7 @@ fn can_merge(last: &Transaction, next: &Transaction) -> bool {
                 .all(|c| c.removed.is_empty() && !c.inserted.contains(char::is_whitespace));
     }
 
-    let (Some(prev), Some(change)) = (last.changes.last(), next.changes.first()) else {
+    let ([prev], [change]) = (last.changes.as_slice(), next.changes.as_slice()) else {
         return false;
     };
 

@@ -92,7 +92,7 @@ impl App {
         self.settings.selected = if !self.plugins_enabled() {
             Setting::PluginsModule
         } else if let Some(index) = index.filter(|index| {
-            self.settings.listed.plugin_filter.is_empty()
+            !self.settings.listed.plugins_filtered()
                 || self.settings.listed.installed_matches.contains(index)
         }) {
             Setting::Plugin(index)
@@ -281,7 +281,11 @@ impl App {
                         return Some(SettingsPart::PluginTab(tab));
                     }
                 }
-                for setting in [Setting::CommunityRefresh, Setting::PluginUpdateAll] {
+                for setting in [
+                    Setting::CommunityRefresh,
+                    Setting::PluginUpdateAll,
+                    Setting::PluginCategory,
+                ] {
                     if let Some(row) = layout.row(setting)
                         && row.control.contains(x, y)
                     {

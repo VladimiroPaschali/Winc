@@ -3,31 +3,47 @@
 //! 每个窗口对每个插件至多运行一个进程。进程在第一次使用页面或主进程动作时才启动，没有使用
 //! 过代码插件的窗口不创建线程，也不占用额外的内存。
 
+mod annotations;
+mod argv;
 mod asks;
 pub(super) mod assets;
+mod badges;
 mod base64;
 mod buffers;
 mod colors;
+mod commands;
 pub(in crate::app) mod completion;
 mod decorations;
+mod diagnostics;
 mod diffs;
 mod documents;
 mod editor;
+mod editor_keys;
 mod events;
+mod files;
+mod folders;
+pub(in crate::app) mod format;
 mod host;
 mod language;
 mod lifetime;
+mod mailbox;
 mod marks;
 pub(in crate::app) mod messages;
 mod navigation;
 pub(in crate::app::plugins) mod nodes;
+mod page_size;
 mod place;
 mod process;
+mod projects;
 mod saving;
 pub(super) mod scope;
+mod secrets;
+mod selection;
 mod spec;
 mod status;
+mod symbols;
 mod targets;
+mod terminals;
 pub(in crate::app::plugins) mod user_files;
 pub(crate) mod views;
 mod workspace;
@@ -41,9 +57,12 @@ use winc_lsp::Peer;
 use super::pages::{PageEvent, PageNode, PageState, PageTree};
 use super::*;
 
+pub(crate) use annotations::{Note, NoteKey, ShownNotes};
 pub(crate) use asks::{FilesAsk, PluginPick};
+pub(in crate::app::plugins) use page_size::SentSize;
 pub(crate) use process::{CodeStarted, launching_plugins, wait_plugin_launches};
 pub(crate) use saving::PageLimit;
+pub(in crate::app::plugins) use secrets::SecretRead;
 pub(in crate::app::plugins) use spec::PageIcon;
 pub(in crate::app) use spec::{Blocked, CodeLaunch, CodePage, CodePlugin, CodeTarget, resolve};
 pub(super) use targets::opened_params;
@@ -74,8 +93,21 @@ const IGNORED_LIMIT: u32 = 1000;
 const INTERACTION_WINDOW: Duration = Duration::from_secs(5);
 /// 用户操作插件之后，`winc/applyEdit` 在这段时间内有效（30 秒）。
 const EDIT_WINDOW: Duration = Duration::from_secs(30);
-/// `winc/getEditor` 每个插件每秒至多读取的字节数。
+/// `winc/getEditor` 与 `winc/getSymbols` 每个插件每秒至多读取的字节数。
 const READ_RATE: u64 = 32 << 20;
+
+/// 当前焦点是否位于文本编辑区或插件页面（含页面内输入框）。
+fn editor_or_page(focus: Focus) -> bool {
+    matches!(
+        focus,
+        Focus::Editor
+            | Focus::SidebarPage
+            | Focus::PanelPage
+            | Focus::DockPage
+            | Focus::SectionPage(_)
+            | Focus::PageField
+    )
+}
 
 /// 进程所处的阶段。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,6 +136,8 @@ struct Followed {
     sent: VecDeque<(u64, usize)>,
     /// 清空行标记后仍保留已接收的版本。
     marked: Option<u64>,
+    /// 清空标注后仍保留已接收的版本。
+    annotated: Option<u64>,
     /// 缓存被回收后，在文档再次显示时发送完整快照。
     refresh: decorations::Refresh,
 }
@@ -155,7 +189,7 @@ struct Process {
     interaction: Option<Instant>,
     /// 最近一次操作的时刻与当时可编辑的文档，成功修改后清空。
     edit_grant: Option<(Instant, Vec<DocumentId>)>,
-    /// 下一次`winc/getEditor` 可以处理的时刻，见 [`READ_RATE`]。
+    /// 下一次读取文档的请求可以处理的时刻，见 [`READ_RATE`]。
     read_ready: Instant,
     /// 等待 `read_ready` 的消息，按收到的顺序排列。不为空时后来的消息也排在这里。
     backlog: VecDeque<messages::Parsed>,
@@ -184,17 +218,33 @@ struct Process {
     transfers: host::Transfers,
     /// 进程在状态栏上显示的文字项。
     status: Vec<status::StatusEntry>,
+    /// 侧栏页面图标上的提示点，键为页面标识。
+    badges: BTreeMap<String, badges::Badge>,
+    /// 开启了 `winc/selectionChanged` 时的发送记录。
+    selection: Option<selection::Watch>,
+    /// 开启了 `winc/projectsChanged` 时的发送记录。
+    projects: Option<projects::Watch>,
+    /// 开启了 `winc/filesChanged` 时要告知的文件。
+    watching: Option<winc_editor::PathFilter>,
+    /// 进程为各文件报告的问题。
+    problems: diagnostics::Reported,
+    /// 正在等待结果的 `winc/getSecret` 请求数。
+    secrets: usize,
     /// 正在等待用户选择或输入的请求。
     asking: Option<asks::Asking>,
     /// 用户放下或选中的、进程可以读取的文件。
     files: user_files::UserFiles,
     /// 最近告知进程的当前文本文档，尚未告知过时为 `None`。
     active: Option<events::Active>,
+    /// 最近告知进程的 `winc/modeChanged` 参数，尚未告知过时为 `None`。
+    mode: Option<Json>,
     building: Option<marks::Building>,
     /// 进程打开的差异标签和正在准备的差异。
     diffs: diffs::Diffs,
     /// 进程用 `winc/putImage` 送来的图片，进程停止时清空。
     assets: assets::Assets,
+    /// 进程打开的终端。
+    terminals: terminals::Terminals,
     /// 测试用：没有连接时发给进程的消息。
     #[cfg(test)]
     sent: Vec<String>,
@@ -247,12 +297,20 @@ impl Process {
             reply_wait: false,
             transfers: host::Transfers::default(),
             status: Vec::new(),
+            badges: BTreeMap::new(),
+            selection: None,
+            projects: None,
+            watching: None,
+            problems: diagnostics::Reported::default(),
+            secrets: 0,
             asking: None,
             files: user_files::UserFiles::default(),
             active: None,
+            mode: None,
             building: None,
             diffs: diffs::Diffs::default(),
             assets: assets::Assets::default(),
+            terminals: terminals::Terminals::default(),
             #[cfg(test)]
             sent: Vec::new(),
         }
@@ -314,12 +372,19 @@ impl Process {
             && self.actions.is_empty()
             && !self.reply_wait
             && self.status.is_empty()
+            && self.badges.is_empty()
+            && self.problems.is_empty()
+            && self.secrets == 0
+            && self.selection.is_none()
+            && self.projects.is_none()
+            && self.watching.is_none()
             && self.jobs.is_empty()
             && self.lsp.is_empty()
             && self.opening.is_empty()
             && self.writing.is_empty()
             && self.asking.is_none()
             && !self.diffs.pending()
+            && self.terminals.idle()
             && self.building.is_none()
             && self.broadcast.is_none()
             && self.parked.is_empty()
@@ -385,6 +450,18 @@ impl Process {
         self.send_or_defer(bytes, encode)
     }
 
+    /// 进程是否在启动中或运行中（且对端尚未结束）。
+    fn live(&self) -> bool {
+        matches!(self.phase, Phase::Starting | Phase::Running)
+            && !self.peer.as_ref().is_some_and(Peer::ended)
+    }
+
+    /// 延后发送队列是否还能容纳 `bytes` 字节的一条消息。
+    fn can_defer(&self, bytes: usize) -> bool {
+        let (count, limit) = Peer::<messages::Parsed>::OUTBOX_LIMITS;
+        self.outgoing.len() < count && bytes <= limit.saturating_sub(self.deferred_bytes)
+    }
+
     fn send_or_defer(
         &mut self,
         bytes: usize,
@@ -396,8 +473,7 @@ impl Process {
         if self.ready(bytes) {
             return self.write(bytes, encode);
         }
-        let (count, limit) = Peer::<messages::Parsed>::OUTBOX_LIMITS;
-        if self.outgoing.len() == count || bytes > limit.saturating_sub(self.deferred_bytes) {
+        if !self.can_defer(bytes) {
             self.phase = Phase::Failed;
             return false;
         }
@@ -407,6 +483,18 @@ impl Process {
             encode: Box::new(encode),
         });
         true
+    }
+
+    /// 是否还能收下 `bytes` 字节的非必要消息。这类消息至多占用等待队列的一半。
+    fn has_room(&self, bytes: usize) -> bool {
+        if self.phase == Phase::Starting || !self.reopen.is_empty() || !self.queue.is_empty() {
+            return self.queue.len() + self.actions.len() < MAX_QUEUED / 2
+                && bytes <= (STARTUP_BYTES / 2).saturating_sub(self.queued_bytes);
+        }
+        let (count, limit) = Peer::<messages::Parsed>::OUTBOX_LIMITS;
+        self.ready(bytes)
+            || self.outgoing.len() < count / 2
+                && bytes <= (limit / 2).saturating_sub(self.deferred_bytes)
     }
 
     fn can_write(&self, bytes: usize) -> bool {
@@ -501,28 +589,42 @@ pub(crate) struct CodeProcesses {
     crashes: VecDeque<(String, Instant)>,
     /// 已确认可执行文件缺失的插件，避免自动激活每分钟重复弹通知。
     missing_programs: std::collections::HashSet<String>,
-    /// 等待项目设置生效后再打开的页面所属插件。
+    /// 等待项目设置生效或目录操作结束后恢复页面和文档订阅的插件。
     suspended: Vec<String>,
     documents: documents::Subscriptions,
     /// 插件为跟踪的文档给出的颜色，每个文档按插件分开保存。
     colors: HashMap<DocumentId, Vec<colors::Colors>>,
     /// 插件为跟踪的文档给出的行标记，每个插件各自更新。
     line_marks: HashMap<DocumentId, marks::LineMarks>,
+    /// 插件为跟踪的文档给出的行尾文字与行号栏图标。
+    notes: HashMap<DocumentId, annotations::Notes>,
+    /// 已经用过的标注序号。
+    note_serial: u64,
     /// 进程退出后使已合并的行标记失效。
     mark_epoch: u64,
     decorations: decorations::Budget,
     /// 仅登记提供文件标记的进程，按插件标识确定优先顺序。
     file_marks: BTreeMap<String, marks::FileMarks>,
+    /// 等待发出的 `winc/worktreeCreated` 的参数。
+    worktrees: Vec<Json>,
     /// 最近告知进程的工作区目录。
     workspace: Option<PathBuf>,
+    /// 最近告知进程的附加目录。
+    folders: Vec<PathBuf>,
     source: workspace::Workspace,
     /// 最近告知进程的工作区所在远端主机及其连接状况。
     connection: Option<(winc_backend::Target, workspace::Link)>,
     connection_epoch: u64,
     /// 已经用过的状态栏文字项序号。
     status_serial: u64,
-    /// 最近一次检查时各进程的状态栏文字项总数，变化时重绘状态栏。
+    /// 最近一次检查时各进程的状态栏文字项和侧栏提示点的总数，变化时重绘。
     status_count: usize,
+    /// 是否有获准读取按键的插件的进程，按键路径只检查这一项。
+    keys: bool,
+    /// 是否正在把 `winc/sendKeys` 的按键交给 Vim 层。
+    sending: bool,
+    /// 最近一次发出 `winc/keymapChanged` 时 Vim 模式是否开启，及其前导键与映射。
+    vim_keys: Option<(bool, Option<String>, Vec<winc_config::VimMapping>)>,
 }
 
 impl CodeProcesses {
@@ -814,7 +916,11 @@ impl App {
     fn code_fake_entry(&mut self, plugin: &str) -> Option<&mut Process> {
         let code = &mut self.plugins.as_mut()?.code;
         if !code.running.contains_key(plugin) {
-            code.begin(self.editor.root(), plugin, Process::new(Instant::now()));
+            code.begin(
+                (self.editor.root(), Vec::new()),
+                plugin,
+                Process::new(Instant::now()),
+            );
         }
         code.running.get_mut(plugin)
     }
@@ -840,8 +946,12 @@ impl App {
                     },
                     pages: Vec::new(),
                     settings: Json::Object(BTreeMap::new()),
+                    secrets: Vec::new(),
                     documents: Vec::new(),
                     completion: None,
+                    formatting: None,
+                    worktrees: false,
+                    messages: false,
                 }),
         )
     }

@@ -137,6 +137,7 @@ fn item(line: usize, start: usize, last: usize, end: usize, message: &str) -> Di
         source: None,
         code: None,
         tags: Default::default(),
+        data: None,
     }
 }
 

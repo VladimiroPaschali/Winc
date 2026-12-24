@@ -229,6 +229,7 @@ impl App {
         if let Some(pane) = self.background_pane_at(x, y) {
             self.with_pane(pane, |app| app.scroll_by_wheel(delta, false));
             self.request_redraw();
+            self.pace_wheel_frame();
         } else if let Some(group) = self.terminal_group_at(x, y) {
             self.with_terminal_group(group, |app| {
                 if let Some(at) = app.terminal_pane_at(x, y) {
@@ -238,6 +239,7 @@ impl App {
                 }
             });
             self.request_redraw();
+            self.pace_wheel_frame();
         } else {
             self.scroll_by_wheel(delta, false);
         }

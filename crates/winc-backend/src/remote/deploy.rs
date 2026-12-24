@@ -13,8 +13,8 @@
 //! 上用 Git Bash 等登录时运行原来的脚本，系统名归为 `Windows-<架构>`。
 //!
 //! 服务进程保存在 `<上传目录>/<内容摘要>/winc-server`（Windows 主机上加 `.exe`）：不同版本、不同
-//! 架构的程序摘要不同，互不覆盖。每次连接只保留用上的这一个版本，其余的随即删除。上传中断（例如
-//! 连接被结束）留下的临时文件也在连接时删除。
+//! 架构的程序摘要不同，互不覆盖。每次连接只保留用上的这一个版本，其余的随即删除（macOS 和
+//! Windows 主机上仍在运行的除外）。上传中断（例如连接被结束）留下的临时文件也在连接时删除。
 //!
 //! 登录阶段没有时限（可能在等待用户输入密码）；远端要求上传之后，长时间没有进展就结束连接并
 //! 报告超时（见 [`UPLOAD_STALL`]）。
@@ -36,9 +36,12 @@ use crate::Target;
 /// 读走。输出的每一行以 `winc:` 开头，与登录脚本的输出区分；先报告主机的系统。上传的内容先写入
 /// 临时文件 `winc-server.<进程号>`，字节数相符后才改名；已有程序的字节数与本机的不符时重新
 /// 上传。上传时只让用户自己访问文件，之后恢复原来的 `umask`，服务进程启动的终端和命令沿用它。
+/// 主目录不可用时上传到 `/tmp` 中名字固定的目录，任何用户都可能先建好它：不属于用户自己或是
+/// 符号链接时不使用，直接失败。
 /// 启动前清理上传目录中名字是小写十六进制摘要的子目录，其余内容不动：删除其中进程号已不
 /// 存在的临时文件（正在进行的上传不受影响）；其他版本的子目录中只有服务进程时删除它，再删除变空
-/// 的子目录。只删文件和空目录，不递归。
+/// 的子目录。只删文件和空目录，不递归。macOS 上保留正在运行的其他版本，服务进程要用自己的程序
+/// 文件再次启动自身，那里没有 Linux 的 `/proc` 可以代替已删除的文件。
 const SCRIPT: &str = concat!(
     "dir=$1; shift; sys=$(uname -s)-$(uname -m); digest=; x=; ",
     "case $sys in MINGW*|MSYS*|CYGWIN*) sys=Windows-$(uname -m); x=.exe ;; esac; ",
@@ -48,7 +51,10 @@ const SCRIPT: &str = concat!(
     "done; ",
     "if [ -z \"$digest\" ]; then echo \"winc:unsupported $sys\"; exit 0; fi; ",
     "case $dir in ",
-    "\"\") if [ -n \"$HOME\" ] && [ \"$HOME\" != \"/\" ] && [ -w \"$HOME\" ]; then dir=$HOME/.winc-server; else dir=/tmp/.winc-server-$(id -u); fi ;; ",
+    "\"\") if [ -n \"$HOME\" ] && [ \"$HOME\" != \"/\" ] && [ -w \"$HOME\" ]; then dir=$HOME/.winc-server; else dir=/tmp/.winc-server-$(id -u); ",
+    "mkdir -m 700 \"$dir\" 2>/dev/null; ",
+    "if [ -L \"$dir\" ] || [ ! -d \"$dir\" ] || [ ! -O \"$dir\" ] || ! chmod 700 \"$dir\"; then ",
+    "echo \"$dir is not a directory of the current user\" >&2; echo \"winc:failed\"; exit 1; fi; fi ;; ",
     "\"~/\"*) dir=$HOME/${dir#\"~/\"} ;; ",
     "esac; ",
     "bin=$dir/$digest/winc-server$x; ",
@@ -66,6 +72,7 @@ const SCRIPT: &str = concat!(
     "kill -0 \"$pid\" || rm -f \"$tmp\"; ",
     "done; ",
     "[ \"$name\" = \"$digest\" ] && continue; ",
+    "case $sys in Darwin-*) ps -Axwwo comm= | grep -qxF \"$old/winc-server\" && continue ;; esac; ",
     "[ \"$(ls -A \"$old\")\" = winc-server$x ] && rm -f \"$old/winc-server$x\"; ",
     "rmdir \"$old\"; ",
     "done 2>/dev/null; ",

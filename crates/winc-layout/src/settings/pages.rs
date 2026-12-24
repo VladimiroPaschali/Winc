@@ -469,6 +469,7 @@ impl SettingsPage {
                             S::DiffCollapse,
                             S::DiffIndentHeuristic,
                             S::GitInlineBlame,
+                            S::GitInlineBlameHoverDelay,
                         ],
                     ),
                     group(
@@ -799,6 +800,7 @@ impl Setting {
             | S::DiffIndentHeuristic => SettingsPage::Git,
             S::GitCombinedDiff | S::GitScanDepth => SettingsPage::Git,
             S::GitInlineBlame
+            | S::GitInlineBlameHoverDelay
             | S::GitPullMode
             | S::GitConfirmPush
             | S::GitAutoFetch
@@ -823,6 +825,7 @@ impl Setting {
             S::OpenConfig | S::ExportSettings | S::ImportSettings => SettingsPage::General,
             S::InstallPlugin
             | S::PluginSearch
+            | S::PluginCategory
             | S::PluginUpdateAll
             | S::PluginCheckUpdates
             | S::GithubToken

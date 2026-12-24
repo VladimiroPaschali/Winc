@@ -109,6 +109,8 @@ pub enum Action {
     FocusTab7,
     FocusTab8,
     FocusTab9,
+    /// 切到当前窗格的最后一个标签页。
+    SelectLastTab,
     /// 按最近使用的顺序切换标签页（见 `App::switch_tab`）。
     SwitchTab,
     /// 按最近使用的顺序反向切换标签页。

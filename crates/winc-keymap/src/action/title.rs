@@ -75,6 +75,7 @@ impl Action {
             FocusTab7 => t!("cmd-tab-7"),
             FocusTab8 => t!("cmd-tab-8"),
             FocusTab9 => t!("cmd-tab-9"),
+            SelectLastTab => t!("cmd-tab-last"),
             SwitchTab => t!("cmd-switch-tab"),
             SwitchTabBack => t!("cmd-switch-tab-back"),
             SplitRight => t!("cmd-split-right"),

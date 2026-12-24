@@ -580,10 +580,10 @@ impl Cx<'_, '_> {
         let heights: Vec<f32> = titles.iter().map(|t| t.h).collect();
         // 横线段排不开的空隙加高后重新布局一次：各点的横坐标不变，轨道的分配也不变。
         let mut plan = layout(flow, sizes, &edge_labels, &heights, s, flow.dir, &[]);
-        let (mut squared, room) = square_routes(&plan, flow, sizes, s, Ports::Spread);
+        let (mut squared, room) = square_routes(&plan, flow, sizes, &edge_labels, s, Ports::Spread);
         if room.iter().any(|&more| more > 0.5) {
             plan = layout(flow, sizes, &edge_labels, &heights, s, flow.dir, &room);
-            squared = square_routes(&plan, flow, sizes, s, Ports::Spread).0;
+            squared = square_routes(&plan, flow, sizes, &edge_labels, s, Ports::Spread).0;
         }
         let rects: Vec<Rect> = plan
             .centers
@@ -825,10 +825,10 @@ impl Cx<'_, '_> {
             .collect();
         let heights: Vec<f32> = titles.iter().map(|t| t.h).collect();
         let mut plan = layout(f, &sizes, &edge_labels, &heights, s, f.dir, &[]);
-        let (mut squared, room) = square_routes(&plan, f, &sizes, s, Ports::Shared);
+        let (mut squared, room) = square_routes(&plan, f, &sizes, &edge_labels, s, Ports::Shared);
         if room.iter().any(|&more| more > 0.5) {
             plan = layout(f, &sizes, &edge_labels, &heights, s, f.dir, &room);
-            squared = square_routes(&plan, f, &sizes, s, Ports::Shared).0;
+            squared = square_routes(&plan, f, &sizes, &edge_labels, s, Ports::Shared).0;
         }
         let place = |p: (f32, f32)| plan.place(p, f.dir);
         let (w, h) = if vertical {

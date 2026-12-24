@@ -251,6 +251,7 @@ impl App {
         self.reset_plugin_pages(plugin, |page| {
             page.view.near_end = None;
             page.view.reveal = None;
+            page.size = SentSize::default();
             PageState::Starting
         });
         for (doc, title) in titles {
@@ -259,10 +260,15 @@ impl App {
             }
         }
         process.reopen.extend(reopen);
+        let folders = (self.editor.workspace.as_ref())
+            .map_or_else(Vec::new, |ws| ws.extra_folders().to_vec());
         let Some(plugins) = self.plugins.as_mut() else {
             return Err(unavailable());
         };
-        plugins.code.begin(self.editor.root(), plugin, process);
+        plugins
+            .code
+            .begin((self.editor.root(), folders), plugin, process);
+        plugins.watch_keys();
         let source = plugins.code.source.clone();
         let started = t!("plugin-log-code-started", command = command);
         self.start_plugin_log(plugin, generation, &started);
@@ -403,6 +409,8 @@ impl App {
         let name = self.plugin_display_name(&plugin);
         let root = self.editor.root();
         let workspace = place::place(root);
+        let folders = workspace::folder_list(&self.extra_folders());
+        let window = projects::window_number(self.link.key);
         // 工作区所在主机的连接不正常时，紧接着 `winc/initialize` 告知进程。
         let link = (root.and_then(winc_backend::locate))
             .map(|at| (workspace::Link::of(&at.target), at.target))
@@ -430,6 +438,8 @@ impl App {
                     ),
                     ("settings", settings.clone()),
                     ("workspace", workspace),
+                    ("folders", folders),
+                    ("window", window),
                 ]);
                 let hello = messages::notification("winc/initialize", hello);
                 let ready = peer.send(hello)
@@ -650,6 +660,12 @@ impl App {
                     request: Ok(Request::Buffers(request)),
                     ..
                 } if request.reads()
+            ) || matches!(
+                &parsed.inbound,
+                Inbound::Call {
+                    request: Ok(Request::Language(request)),
+                    ..
+                } if request.reads()
             );
             if process.building.is_some()
                 || process.broadcast.is_some()
@@ -785,6 +801,10 @@ impl App {
                         job.cancel_request(&id);
                     }
                     process.diffs.cancel_request(&id);
+                    if process.terminals.cancel(&id) {
+                        let (code, message) = host::cancelled();
+                        process.send(messages::error_response(id.clone(), code, &message), now);
+                    }
                     if process.asking.as_ref().is_some_and(|a| a.id == id) {
                         process.asking = None;
                         let (code, message) = host::cancelled();
@@ -850,6 +870,7 @@ impl App {
             ),
             Inbound::PageReply { id, success, body } => {
                 if !self.code_completion_reply(plugin, id, Some(&body))
+                    && !self.code_format_reply(plugin, id, Some(&body))
                     && !self.view_reply(plugin, id, Some(body.clone()))
                     && !self.staged_reply(plugin, id, body, received)
                 {
@@ -857,8 +878,19 @@ impl App {
                 }
             }
             Inbound::SetStatus(update) => self.code_set_status(plugin, update),
+            Inbound::SetBadge(update) => self.code_set_badge(plugin, update),
+            Inbound::PostMessage(post) => self.code_post_message(plugin, post),
+            Inbound::WatchSelection(enabled) => self.code_watch_selection(plugin, enabled),
             Inbound::SetFileMarks(update) => self.code_set_file_marks(plugin, update),
             Inbound::SetLineMarks(update) => self.code_set_line_marks(plugin, update),
+            Inbound::SetDecorations(update) => self.code_set_decorations(plugin, update),
+            Inbound::SetDiagnostics(update) => {
+                if (self.plugins.as_ref())
+                    .is_some_and(|p| receipt.current(&p.code, self.editor.root()))
+                {
+                    self.code_set_diagnostics(plugin, update);
+                }
+            }
             Inbound::SetColors {
                 document,
                 revision,
@@ -903,7 +935,9 @@ impl App {
                     plugin,
                     &t!("plugin-log-code-invalid", reason = reason.text()),
                 );
-                if self.code_completion_reply(plugin, id, None) || self.view_reply(plugin, id, None)
+                if self.code_completion_reply(plugin, id, None)
+                    || self.code_format_reply(plugin, id, None)
+                    || self.view_reply(plugin, id, None)
                 {
                     return;
                 }
@@ -1056,8 +1090,7 @@ impl App {
             Ok(None) => {}
         }
         if !self.may_be_file(&path) {
-            let shown =
-                winc_backend::display(&path).unwrap_or_else(|| path.to_string_lossy().into_owned());
+            let shown = place::shown(&path);
             let text = t!("plugin-log-code-not-file", target = shown);
             self.code_log(plugin, &text);
             return;
@@ -1097,10 +1130,7 @@ impl App {
         if changed.is_empty() {
             return;
         }
-        let visible = [self.shown_sidebar_page(), self.shown_panel_page()]
-            .into_iter()
-            .flatten()
-            .any(|doc| changed.contains(&doc))
+        let visible = (self.shown_docked_pages().into_iter()).any(|doc| changed.contains(&doc))
             || self.plugins.as_ref().is_some_and(|p| {
                 p.previews
                     .visible(&self.editor)
@@ -1232,8 +1262,14 @@ impl App {
         let views = self.document_tick(now);
         let saving = self.page_save_tick(now);
         self.code_watch_host();
+        self.code_worktrees_tick(now);
+        self.sections_tick();
         self.code_active_tick();
+        self.code_mode_tick();
         self.code_status_tick();
+        let selected = self.code_selection_tick(now);
+        let listed = self.code_projects_tick(now);
+        let resized = self.page_size_tick(now);
         let composing = self.composing_page();
         let plugins: &mut Plugins = self.plugins.as_mut()?;
         let mut wake = playing
@@ -1242,6 +1278,9 @@ impl App {
             .chain(views)
             .chain(saving)
             .chain(cleanup)
+            .chain(resized)
+            .chain(selected)
+            .chain(listed)
             .min();
         let mut failed = Vec::new();
         let mut actions = Vec::new();

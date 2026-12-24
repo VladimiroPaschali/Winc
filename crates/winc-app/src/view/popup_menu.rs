@@ -446,8 +446,7 @@ fn draw_level(
                 let icon = if *dir {
                     MenuIcon::Folder
                 } else {
-                    let (glyph, colors) = winc_theme::file_kind(name);
-                    MenuIcon::File(glyph, colors)
+                    app.file_menu_icon(name)
                 };
                 (
                     name.as_str(),

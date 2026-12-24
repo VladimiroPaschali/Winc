@@ -244,6 +244,41 @@ fn regexes_with_newlines_match_across_lines_in_every_file() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// 文件和指向它的符号链接都在结果中时，每处匹配只替换一次，已打开的文件不写盘。写入之后，另一个
+/// 路径的旧结果不再替换。
+#[cfg(unix)]
+#[test]
+fn replaces_a_file_and_its_link_once() {
+    let dir = scratch("replace-link");
+    write(&dir, "a.md", b"foo and foo\n");
+    std::os::unix::fs::symlink("a.md", dir.join("b.md")).unwrap();
+    let query = query("foo");
+    let files = || {
+        let found = search(&dir, &query).results.into_iter();
+        found.map(|file| (file.path, file.matches)).collect()
+    };
+
+    let old = files();
+    let opened = replace_targets(files(), &[dir.join("a.md")], &[]);
+    assert!(opened.0.is_empty());
+    for target in replace_targets(files(), &[], &[]).0 {
+        let path = &target.paths[0];
+        assert_eq!(
+            replace_in_file(path, &query, "foobar", &target.matches),
+            Ok(2)
+        );
+    }
+    let text = fs::read_to_string(dir.join("a.md")).unwrap();
+    assert_eq!(text, "foobar and foobar\n");
+    let replaced = ReplacedFiles::new(vec![dir.join("a.md")]);
+    replaced.finish(&[&dir.join("a.md")]);
+    let (targets, stale) = replace_targets(old, &[], &[Arc::new(replaced)]);
+    assert_eq!((targets.len(), stale), (1, 2));
+    assert_eq!(targets[0].paths, [dir.join("a.md")]);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
 #[cfg(unix)]
 #[test]
 fn searches_symlinked_files_and_directories_and_skips_cycles() {

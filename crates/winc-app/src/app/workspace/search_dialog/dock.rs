@@ -285,9 +285,12 @@ impl App {
         })
     }
 
-    /// 返回辅助栏的「搜索」标签中 (`x`, `y`) 处的部位；没有显示或不在其中时返回 `None`。列出的是
-    /// 位置浮窗放进来的条目时，顶部一行只是标题，没有查询框和搜索选项。
+    /// 返回辅助栏的「搜索」标签中 (`x`, `y`) 处的部位。没有显示、不在其中或被最大化的 Git 面板
+    /// 盖住时返回 `None`。列出的是位置浮窗放进来的条目时，顶部一行只是标题，没有查询框和搜索选项。
     pub(crate) fn docked_part_at(&self, x: f32, y: f32) -> Option<DialogPart> {
+        if self.git.panel.full && self.in_git_panel(x, y) {
+            return None;
+        }
         let dock = self.docked_parts()?;
         let card = self.results_card();
         if !card.contains(x, y) || y < dock.summary.y {

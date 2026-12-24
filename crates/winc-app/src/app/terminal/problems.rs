@@ -267,6 +267,7 @@ impl App {
                     source: source.clone(),
                     code: None,
                     tags: Default::default(),
+                    data: None,
                 },
             });
             if spots.len() == SPOT_LIMIT {

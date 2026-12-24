@@ -159,7 +159,10 @@ impl App {
                 None => self.markdown_html_paste(&text),
             };
             match markdown {
-                Some(markdown) => self.run(Command::Insert(markdown)),
+                Some(markdown) => {
+                    self.vim_record_paste(false);
+                    self.run(Command::Insert(markdown));
+                }
                 None => self.paste_text(text),
             }
         } else if let Some(png) = self.clipboard_png() {

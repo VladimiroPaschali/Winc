@@ -150,6 +150,8 @@ pub struct Workspace {
     alias: Option<String>,
     /// 这组目录所属的项目文件；见 [`Workspace::set_project`]。
     project: Option<PathBuf>,
+    /// 项目文件或会话列出而无法打开的文件夹，以及它们的序号，见 [`Workspace::listed_folders`]。
+    unavailable: Vec<(usize, PathBuf)>,
     /// 附加的文件夹（写法同 [`Self::root`]），按添加的顺序；见 [`Workspace::add_folder`]。
     extra: Vec<PathBuf>,
     /// 写法与真实路径不同的文件夹。
@@ -267,6 +269,7 @@ impl Workspace {
             name,
             alias: None,
             project: None,
+            unavailable: Vec::new(),
             extra: Vec::new(),
             links: FolderLinks(Vec::from_iter(real.map(|real| (real, root.clone())))),
             selected: None,
@@ -839,21 +842,30 @@ impl Workspace {
     /// 在 `from` 已于磁盘上移动到 `to` 之后更新文件树：展开状态随之迁移，重新读取树，
     /// 展开到新位置并选中它。
     pub fn relocated(&mut self, from: &Path, to: &Path) {
-        let moved: Vec<PathBuf> = self
-            .expanded
-            .iter()
-            .filter(|p| p.starts_with(from))
-            .cloned()
-            .collect();
-        for old in moved {
-            self.expanded.remove(&old);
-            if let Ok(rest) = old.strip_prefix(from) {
-                self.expanded.insert(to.join(rest));
+        self.relocated_all(&[(from.to_path_buf(), to.to_path_buf())]);
+    }
+
+    /// 同 [`Workspace::relocated`]，一次处理移到同一目录的多项 `(原路径, 新路径)`，只重新读取
+    /// 一次树，选中最后一项。
+    pub fn relocated_all(&mut self, pairs: &[(PathBuf, PathBuf)]) {
+        let Some((_, last)) = pairs.last() else {
+            return;
+        };
+        for (from, to) in pairs {
+            let moved: Vec<PathBuf> = (self.expanded.iter())
+                .filter(|p| p.starts_with(from))
+                .cloned()
+                .collect();
+            for old in moved {
+                self.expanded.remove(&old);
+                if let Ok(rest) = old.strip_prefix(from) {
+                    self.expanded.insert(to.join(rest));
+                }
             }
         }
 
         self.refresh();
-        self.reveal(to);
+        self.reveal(last);
     }
 
     /// 按展开状态重新拍平可见行。
@@ -1125,7 +1137,12 @@ pub fn create_at(
             if let Some(parent) = path.parent() {
                 winc_backend::fs::create_dir_all(parent)?;
             }
-            winc_backend::fs::create_new(&path, contents)?;
+            winc_backend::fs::create_new(&path, contents).map_err(|error| match error.kind() {
+                io::ErrorKind::InvalidInput => {
+                    io::Error::new(error.kind(), t!("workspace-tree-invalid-name"))
+                }
+                _ => error,
+            })?;
         }
     }
     Ok(path)
@@ -1245,7 +1262,8 @@ pub fn move_at(root: &Path, path: &Path, dir: &Path) -> io::Result<winc_backend:
 /// 只改大小写的改名：先改成同一目录下的临时名字，再改成 `target`。
 ///
 /// 不区分大小写的文件系统上，有的环境（部分网络位置、Wine）把只改大小写的改名当作改成自己，
-/// 名字不变也不报错。临时名字换不成 `target` 时改回原来的名字。
+/// 名字不变也不报错。临时名字换不成 `target` 时改回原来的名字。改成临时名字后 `target` 仍在，说明它
+/// 是另一项（区分大小写的目录中的另一个文件，或同一文件的另一个硬链接），按名字已被占用处理。
 fn rename_case(
     path: &Path,
     target: PathBuf,
@@ -1257,9 +1275,18 @@ fn rename_case(
         .unwrap_or_default();
     let temp = path.with_file_name(format!(".{name}.{}.rename", std::process::id()));
     winc_backend::fs::rename(path, &temp)?;
-    winc_backend::fs::Destination::rename(&temp, target, resolve).inspect_err(|_| {
+    let renamed = if occupied(&target) {
+        Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            t!("workspace-tree-name-taken"),
+        ))
+    } else {
+        winc_backend::fs::Destination::rename(&temp, target, resolve)
+    };
+    if renamed.is_err() {
         let _ = winc_backend::fs::rename(&temp, path);
-    })
+    }
+    renamed
 }
 
 /// 是否 `path` 上已有任何条目。
@@ -1326,20 +1353,16 @@ fn free_name(dir: &Path, name: &Path) -> PathBuf {
 
 /// 是否两个路径指向磁盘上的同一项：不区分大小写的文件系统上，`a` 和 `A` 就是同一项。
 ///
-/// 区分大小写的文件系统上它们是两个文件，把其中一个改成另一个的名字会覆盖对方。
-#[cfg(unix)]
+/// 区分大小写的文件系统上它们是两个文件，把其中一个改成另一个的名字会覆盖对方。没有
+/// 设备号和文件号可比时只比较名字，只有大小写不同就返回 `true`，由 [`rename_case`] 再确认。
 fn same_entry(a: &Path, b: &Path) -> bool {
-    let identity = |path: &Path| {
-        let unix = winc_backend::fs::symlink_metadata(path).ok()?.unix?;
-        Some((unix.dev, unix.ino))
+    let metadata = winc_backend::fs::symlink_metadata;
+    let (Ok(x), Ok(y)) = (metadata(a), metadata(b)) else {
+        return false;
     };
-    identity(a).is_some_and(|a| Some(a) == identity(b))
-}
-
-/// 是否两个路径指向同一项：非 Unix 平台（即 Windows）按文件系统不区分大小写处理，
-/// 名字只有大小写不同的两个路径视为同一项。
-#[cfg(not(unix))]
-fn same_entry(a: &Path, b: &Path) -> bool {
+    if let (Some(x), Some(y)) = (x.unix, y.unix) {
+        return (x.dev, x.ino) == (y.dev, y.ino);
+    }
     let lower = |p: &Path| p.file_name().map(|n| n.to_string_lossy().to_lowercase());
     a.parent() == b.parent() && lower(a) == lower(b)
 }

@@ -87,6 +87,18 @@ impl Filter {
         })
     }
 
+    /// 只有「包含」的规则：`patterns` 中的每一项是一个模式，其中的逗号不作分隔。
+    ///
+    /// # Errors
+    ///
+    /// 某个 glob 语法有误时返回 [`GlobError`]。
+    pub fn including(root: &Path, patterns: &[String]) -> Result<Self, GlobError> {
+        Ok(Self {
+            include: Arc::new(compile(root, patterns.iter().map(String::as_str), false)?),
+            exclude: Arc::new(Override::empty()),
+        })
+    }
+
     /// 遍历目录时用的规则：剪掉「排除」的目录和文件。
     pub fn pruning(&self) -> Override {
         Override::clone(&self.exclude)
@@ -111,13 +123,22 @@ impl Filter {
 ///
 /// 某个 glob 语法有误时返回 [`GlobError`]。
 fn globs(root: &Path, text: &str, exclude: bool) -> Result<Override, GlobError> {
+    compile(root, patterns(text), exclude)
+}
+
+/// 把 `patterns` 编译为规则，规则与 [`globs`] 相同，空白的模式略去。
+fn compile<'a>(
+    root: &Path,
+    patterns: impl Iterator<Item = &'a str>,
+    exclude: bool,
+) -> Result<Override, GlobError> {
     let error = |e: ignore::Error| GlobError {
         exclude,
         message: e.to_string(),
     };
     let prefix = if exclude { "!" } else { "" };
     let mut builder = OverrideBuilder::new(root);
-    for pattern in patterns(text).filter(|p| !p.is_empty()) {
+    for pattern in patterns.map(str::trim).filter(|p| !p.is_empty()) {
         let pattern = separators(pattern);
         let pattern = pattern.trim_end_matches('/');
         let anchored = pattern.starts_with("./") || pattern.starts_with('/');

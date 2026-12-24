@@ -65,6 +65,7 @@ use winc_editor::{DocumentId, LARGE_FILE};
 use winc_i18n::t;
 use winit::keyboard::{Key, NamedKey};
 
+use super::branch::run_switch;
 use super::unusable;
 use crate::app::input::context_menu::{MenuCommand, MenuTarget};
 use crate::app::{App, Focus, UserEvent};
@@ -1210,14 +1211,7 @@ impl App {
                 let target = name.clone();
                 self.git_operate(
                     t!("git-op-checkout", name = target.as_str()),
-                    move |git, root| {
-                        let args: &[&str] = if is_remote {
-                            &["switch", "--track", "--end-of-options", &target]
-                        } else {
-                            &["switch", "--end-of-options", &target]
-                        };
-                        git.operate(root, args)
-                    },
+                    move |git, root| run_switch(git, root, &target, &target, is_remote),
                 );
             }
             Ref::Tag(name) => {

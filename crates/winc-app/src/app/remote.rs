@@ -531,6 +531,7 @@ fn connect(
     if deploy.programs.is_empty() {
         return Err(t!("workspace-remote-no-server").to_owned());
     }
+    let _connecting = remote::Connecting::begin(target);
     let askpass = target
         .ssh_target()
         .and_then(|_| listener.and_then(Listener::askpass));
@@ -923,6 +924,13 @@ impl App {
         else {
             return;
         };
+        // 同时只进行一次连接：没有开始的连接不显示为「正在连接」。
+        if let Some(busy) = &self.remote.connecting {
+            let message = t!("workspace-remote-connecting", host = busy.display_name());
+            dialog.error = Some(message);
+            self.request_redraw();
+            return;
+        }
         dialog.running = Some(CONNECTING);
         dialog.error = None;
         // 密钥文件按主机记下：此后经最近的目录、重新连接和终端登录这台主机时都用它。
@@ -975,21 +983,23 @@ impl App {
         self.remote.stepping = matches!(shown, Some(FormKind::Connect));
     }
 
-    /// 连接对话框关闭时调用。用户取消（关闭按钮、`Esc`、「取消」）时中止正在进行的连接，回到
-    /// 主机面板；程序自己关闭时不做任何事。
+    /// 连接对话框关闭时调用。用户取消（关闭按钮、`Esc`、「取消」）时中止它的主机正在进行的连接，
+    /// 回到主机面板。程序自己关闭时不做任何事。
     pub(in crate::app) fn connect_dialog_closed(&mut self) {
         if std::mem::take(&mut self.remote.stepping) {
             return;
         }
+        if self.dialog_connecting() {
+            self.cancel_remote();
+        }
         self.remote.form = None;
-        self.cancel_remote();
         match self.remote.dialog_after {
             After::Terminal => self.open_terminal_host_picker(),
             _ => self.open_remote_picker(),
         }
     }
 
-    /// 询问答复之后回到连接对话框：连接仍在进行时按「正在连接」显示。
+    /// 询问答复之后回到连接对话框：它的主机仍在连接时按「正在连接」显示。
     pub(in crate::app) fn restore_connect_dialog(&mut self) {
         let Some((host, port)) = self.remote.form.clone() else {
             return;
@@ -997,9 +1007,10 @@ impl App {
         if self.remote.connecting.is_none() {
             return;
         }
+        let running = self.dialog_connecting().then_some(CONNECTING);
         self.open_connect_dialog(&host, &port, false);
         if let Some(dialog) = &mut self.overlays.form_dialog {
-            dialog.running = Some(CONNECTING);
+            dialog.running = running;
         }
         self.turn_card(Card::Dialog);
     }
@@ -1057,6 +1068,13 @@ impl App {
             self.notify(NoticeKind::Warning, t!("workspace-remote-disabled"));
         }
         true
+    }
+
+    /// 远端主机上的项目文件 `path` 在后台读取并打开，返回是否为这样的文件。
+    pub(crate) fn opens_remote_project(&mut self, path: &Path) -> bool {
+        winc_backend::is_remote(path)
+            && crate::app::workspace::project::opens_on_host(path)
+            && self.reopen_remote(path)
     }
 
     /// 是否为远端主机的窗口：开着远端主机上的目录，或没有目录、正在连接远端主机。
@@ -1131,7 +1149,10 @@ impl App {
         let quiet = after == After::Restore;
         // 用户自己发起的连接解除「不再自动重试」。
         self.remote.paused &= quiet;
-        remote::set_identity(&target, self.state.remote_key(target.as_str()));
+        // 容器经它所在的主机登录，密钥文件按主机记录。
+        if let Some(host) = target.ssh_target() {
+            remote::set_identity(&host, self.state.remote_key(host.as_str()));
+        }
         let stage = Arc::clone(&self.remote.stage);
         *stage.lock().unwrap_or_else(PoisonError::into_inner) = None;
         let progress = Arc::clone(&self.remote.download_progress);
@@ -1285,11 +1306,12 @@ impl App {
                 );
                 if let Some((target, folder, after)) = self.remote.retry_after_import.take() {
                     // 若连接对话框仍开着则切回「连接中」状态，否则清除 form 让右上角显示进度提示。
+                    let own = self.dialog_is_for(&target);
                     if let Some(dialog) = self
                         .overlays
                         .form_dialog
                         .as_mut()
-                        .filter(|d| matches!(d.kind, FormKind::Connect))
+                        .filter(|d| own && matches!(d.kind, FormKind::Connect))
                     {
                         dialog.error = None;
                         dialog.running = Some(CONNECTING);
@@ -1339,8 +1361,12 @@ impl App {
         }
         // 连接的提示到此为止；它的按钮已经没有可取消的对象。
         self.dismiss_notice(NoticeKey::Connect);
+        self.return_connect_dialog(&target);
         // 经对话框连接：失败的原因写在对话框里（用户取消了询问时不写），改了可以再连。
-        if let (Err(error), Some((host, port))) = (&outcome, self.remote.form.clone()) {
+        let form = self.remote.form.clone();
+        if let (Err(error), Some((host, port))) =
+            (&outcome, form.filter(|_| self.dialog_is_for(&target)))
+        {
             let declined = std::mem::take(&mut self.remote.declined);
             self.open_connect_dialog(&host, &port, false);
             if let Some(dialog) = &mut self.overlays.form_dialog {

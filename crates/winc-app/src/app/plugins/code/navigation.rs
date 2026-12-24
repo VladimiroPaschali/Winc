@@ -47,11 +47,7 @@ impl App {
     }
 
     fn page_with_keyboard(&self) -> Option<DocumentId> {
-        if !matches!(
-            self.focus,
-            Focus::PageField | Focus::Editor | Focus::SidebarPage | Focus::PanelPage
-        ) || self.page_covered()
-        {
+        if !editor_or_page(self.focus) || self.page_covered() {
             return None;
         }
         self.keyboard_page()
@@ -134,6 +130,8 @@ impl App {
             || pane.is_some_and(|pane| pane != self.editor.panes.focused)
             || page.sidebar && (!self.sidebar_open() || self.shown_sidebar_page() != Some(doc))
             || page.panel && self.shown_panel_page() != Some(doc)
+            || page.dock && self.shown_dock_page() != Some(doc)
+            || page.section && !self.section_page_shown(doc)
             || tree.visible(&id, &page.view).is_none()
         {
             return Err(Failure::PageDenied);
@@ -266,10 +264,7 @@ impl App {
     }
 
     fn page_control(&self) -> Option<(DocumentId, Arc<str>)> {
-        if !matches!(
-            self.focus,
-            Focus::Editor | Focus::PageField | Focus::SidebarPage | Focus::PanelPage
-        ) {
+        if !editor_or_page(self.focus) {
             return None;
         }
         let doc = self.keyboard_page()?;

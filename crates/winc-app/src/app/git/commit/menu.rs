@@ -272,6 +272,12 @@ impl App {
 
     /// 提交，成功以后推送（`sync` 时同步）。
     pub(super) fn git_commit_then(&mut self, sync: bool) {
+        if self.commit_follow_up_blocked() {
+            if !self.git.commit.pending() {
+                self.git.commit.drop_push_intent();
+            }
+            return;
+        }
         // 并入历史提交时提交以后要变基，不推送。
         let push = self.git.commit.into.is_none();
         self.git.commit.push_after = push;

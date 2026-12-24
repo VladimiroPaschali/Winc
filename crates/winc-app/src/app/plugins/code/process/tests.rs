@@ -928,7 +928,7 @@ fn queued_run_cannot_move_to_local_host() {
     code.running.clear();
     let mut peer = Process::new(Instant::now());
     peer.phase = Phase::Running;
-    code.begin(Some(&root), ID, peer);
+    code.begin((Some(&root), Vec::new()), ID, peer);
     let request = messages::decode(
         r#"{"jsonrpc":"2.0","id":1,"method":"winc/run","params":{"argv":["unused"]}}"#.into(),
         &code.source,

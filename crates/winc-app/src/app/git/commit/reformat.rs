@@ -136,8 +136,19 @@ impl App {
                 if broke || !touched {
                     continue;
                 }
-                match winc_backend::fs::write(&path, rope.to_string()) {
-                    Ok(()) => changed.push((path, repo)),
+                // 整理期间文件又保存过：保留新的内容，照原样提交。
+                if !winc_backend::fs::read(&path).is_ok_and(|now| now == text.as_bytes()) {
+                    failed += 1;
+                    continue;
+                }
+                // 尽量经临时文件替换，写入中途失败时通常不影响原文件。
+                let options = winc_backend::fs::SaveOptions {
+                    in_memory: true,
+                    ..Default::default()
+                };
+                let write = |out: &mut dyn std::io::Write| rope.write_to(out);
+                match winc_backend::fs::save(&path, &options, write) {
+                    Ok(_) => changed.push((path, repo)),
                     Err(_) => failed += 1,
                 }
             }
@@ -167,11 +178,11 @@ impl App {
     /// 提交前的整理做完了：说明整理了 `count` 个文件、`failed` 个没能整理而照原样提交，随后提交；
     /// `tasks` 是做了的几步（修复、格式化），说明中写明。
     pub(super) fn reformatted(&mut self, count: usize, failed: usize, tasks: &[Task], root: &Path) {
-        self.git.commit.busy = false;
+        // 换过仓库：进行中的提交和推送的意图属于当前仓库，不改动。
         if self.git.root.as_deref() != Some(root) {
-            self.git.commit.drop_push_intent();
             return;
         }
+        self.git.commit.busy = false;
         // 用提示而不是状态栏：状态栏随后会换成提交完成的消息。
         let (fix, format) = (tasks.contains(&Task::Fix), tasks.contains(&Task::Format));
         if failed > 0 {

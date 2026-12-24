@@ -147,6 +147,18 @@ fn renaming_onto_a_different_file_that_differs_only_in_case_is_refused() {
 }
 
 #[test]
+fn a_case_only_rename_does_not_replace_another_entry() {
+    let root = crate::test_util::scratch("ws-case-other");
+    let (from, other) = (root.join("a"), root.join("b"));
+    fs::write(&from, "from").unwrap();
+    fs::write(&other, "other").unwrap();
+    assert!(rename_case(&from, other.clone(), false).is_err());
+    assert_eq!(fs::read_to_string(&from).unwrap(), "from");
+    assert_eq!(fs::read_to_string(&other).unwrap(), "other");
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
 fn lazy_expand_cache_and_reveal() {
     let root = crate::test_util::scratch("ws");
     fs::create_dir_all(root.join("src/deep")).unwrap();

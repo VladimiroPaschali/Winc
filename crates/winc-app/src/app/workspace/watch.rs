@@ -9,8 +9,10 @@
 use std::sync::{PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
+use winc_editor::diff_view::DiffView;
 use winc_editor::{
-    Changes, DirListing, DiskChange, DiskRead, DiskSync, DiskTaken, EncodingRead, Watcher,
+    Changes, DirListing, DiskChange, DiskRead, DiskSync, DiskTaken, EncodingRead, OpenError,
+    Watcher,
 };
 
 use super::*;
@@ -35,6 +37,9 @@ pub(crate) enum DiskBack {
     Reencoded(EncodingRead),
     /// 「使用磁盘版本」读到的内容和比较结果，交给 `Document::finish_take_disk_version`。
     Taken(DiskTaken),
+    /// 冲突的文档与磁盘版本比较的结果，以及比较时的文档版本，交给
+    /// [`App::finish_compare_with_disk`]。
+    Compared(u64, Result<Box<DiffView>, OpenError>),
 }
 
 /// 在后台检查、重读被其他程序修改过的文件。
@@ -46,7 +51,7 @@ pub(crate) enum DiskBack {
 pub(crate) struct Rereads {
     /// 各文档最近一次发出的检查或重读：同一个文件连续被修改时只采用最后一次。
     pub(in crate::app) tickets: Tickets<DocumentId>,
-    /// 各文档最近一次由用户发起的读取：「通过编码重新打开」和「使用磁盘版本」。
+    /// 各文档最近一次由用户发起的读取：「通过编码重新打开」、「使用磁盘版本」和「比较」。
     ///
     /// 与 `tickets` 分开：确认框关闭后窗口重新获得焦点，会对所有文档发出检查，共用读取代号时
     /// 这次检查会使用户发起的读取作废。
@@ -93,6 +98,8 @@ pub(crate) struct TreeScans {
     reveals: u64,
     /// 定位的路径还在等目录读好，读好选中后要滚到那里。
     scroll_to_revealed: bool,
+    /// 定位的路径选中之后要在其中新建文件的目录，为 `None` 时只定位。
+    new_file: Option<PathBuf>,
 }
 
 /// 后台为展开、定位读好的目录：要继续做的事的编号和读到的内容。
@@ -106,6 +113,7 @@ impl TreeScans {
     pub(in crate::app) fn forget_follow_ups(&mut self) {
         self.after.clear();
         self.then.clear();
+        self.new_file = None;
     }
 }
 
@@ -120,6 +128,7 @@ impl Default for TreeScans {
             then: Vec::new(),
             reveals: 0,
             scroll_to_revealed: false,
+            new_file: None,
         }
     }
 }
@@ -154,21 +163,25 @@ impl App {
         self.index_folder();
     }
 
-    /// 发行版内的监视程序监视过后退出了、发行版已恢复时重新启动监视；开始监视后程序要求重新扫描。
+    /// 发行版内的监视程序监视过后退出了、发行版已恢复时重新启动监视，附加的目录也一样。开始监视后
+    /// 程序要求重新扫描。
     pub(in crate::app) fn restart_exited_watcher(&mut self) {
-        let root = (self.disk.watcher.as_ref())
-            .filter(|watcher| watcher.exited())
-            .map(|watcher| watcher.root().to_path_buf());
-        let Some(root) = root.filter(|_| self.link.proxy.is_some()) else {
+        if self.link.proxy.is_none() {
             return;
-        };
+        }
         // 远端的监视随连接中断而结束：连接恢复后重新启动。
-        let reachable = match winc_backend::locate(&root) {
-            Some(at) => winc_backend::remote::is_connected(&at.target),
-            None => true,
+        let restarts = |watcher: &Watcher| {
+            watcher.exited()
+                && winc_backend::locate(watcher.root())
+                    .is_none_or(|at| winc_backend::remote::is_connected(&at.target))
         };
-        if reachable {
-            self.disk.watcher = None;
+        let main = self.disk.watcher.take_if(|watcher| restarts(watcher));
+        let extra = self.disk.extra_watchers.extract_if(.., |w| restarts(w));
+        // 先移除再启动：同一目录已有监视时，新启动的会被丢弃。
+        let roots: Vec<PathBuf> = (main.into_iter().chain(extra))
+            .map(|watcher| watcher.root().to_path_buf())
+            .collect();
+        for root in roots {
             self.start_watcher(root);
         }
     }
@@ -390,6 +403,7 @@ impl App {
             self.load_project_plugins();
         }
         self.snippet_paths_changed(root_rescan, &changes.paths);
+        self.code_files_changed(changes.rescan, &changes.paths, origin);
         let icon_changed = self.editor.root().is_some_and(|root| {
             root_rescan
                 || changes
@@ -531,6 +545,7 @@ impl App {
         let scans = &mut self.panels.tree.scans;
         scans.reveals += 1;
         scans.scroll_to_revealed = false;
+        scans.new_file = None;
         scans.reveals
     }
 
@@ -542,6 +557,16 @@ impl App {
     /// 定位的路径所在的目录读好、选中它之后滚到那里。
     pub(in crate::app) fn scroll_once_revealed(&mut self) {
         self.panels.tree.scans.scroll_to_revealed = true;
+    }
+
+    /// 最近一次定位选中路径之后，在目录 `dir` 中新建文件（[`App::take_revealed_new_file`]）。
+    pub(in crate::app) fn new_file_once_revealed(&mut self, dir: PathBuf) {
+        self.panels.tree.scans.new_file = Some(dir);
+    }
+
+    /// 取走定位之后要在其中新建文件的目录。
+    pub(in crate::app) fn take_revealed_new_file(&mut self) -> Option<PathBuf> {
+        self.panels.tree.scans.new_file.take()
     }
 
     /// 收取后台重读完成的目录（见 [`TreeScans`]）并换入文件树；之后又发出过重读的目录不换。
@@ -592,6 +617,7 @@ impl App {
         }
         if revealed && std::mem::take(&mut self.panels.tree.scans.scroll_to_revealed) {
             self.scroll_to_selected_row();
+            self.start_revealed_new_file();
         }
         self.poll_tree_fetches();
     }
@@ -616,12 +642,15 @@ impl App {
         let mut rereads = Vec::new();
         let mut reencoded = Vec::new();
         let mut taken = Vec::new();
+        let mut compared = Vec::new();
         let mut reloaded = Vec::new();
         let active = self.editor.active().map(|d| d.id);
 
         while let Ok((id, ticket, back)) = self.disk.rereads.results.1.try_recv() {
             let tickets = match back {
-                DiskBack::Reencoded(_) | DiskBack::Taken(_) => &mut self.disk.rereads.reencodes,
+                DiskBack::Reencoded(_) | DiskBack::Taken(_) | DiskBack::Compared(..) => {
+                    &mut self.disk.rereads.reencodes
+                }
                 _ => &mut self.disk.rereads.tickets,
             };
             if !tickets.redeem(&id, ticket) || self.disk.saves.running.contains(&id) {
@@ -671,6 +700,10 @@ impl App {
                     taken.push((id, read));
                     continue;
                 }
+                DiskBack::Compared(revision, view) => {
+                    compared.push((id, revision, view));
+                    continue;
+                }
             };
             if !read.applies_to(doc) {
                 recheck.extend(doc.path.clone());
@@ -712,6 +745,9 @@ impl App {
         }
         for (id, read) in taken {
             self.finish_take_disk_version(id, read);
+        }
+        for (id, revision, view) in compared {
+            self.finish_compare_with_disk(id, revision, view);
         }
         // 重读的内容正是命令看到的那一版时（命令自己改写了文件），装回它的报错。
         for id in reloaded {

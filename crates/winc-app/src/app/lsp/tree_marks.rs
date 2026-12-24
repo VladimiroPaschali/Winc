@@ -160,7 +160,10 @@ impl App {
         drop(hub);
 
         // 3. 未打开文件的插件与终端运行命令诊断。
-        for (path, item) in self.plugin_problem_items().chain(self.run_problem_items()) {
+        let unopened = (self.plugin_problem_items())
+            .chain(self.code_problem_items())
+            .chain(self.run_problem_items());
+        for (path, item) in unopened {
             if !open_paths.contains(path) {
                 record_all(&mut files, path, std::iter::once(item));
             }

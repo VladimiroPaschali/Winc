@@ -152,6 +152,17 @@ impl App {
         self.show_plugin_tab(winc_layout::PluginTab::Marketplace);
     }
 
+    /// 在插件市场中搜索 `query`，不按分类筛选。
+    pub(in crate::app) fn search_community_plugins(&mut self, query: &str) {
+        if !self.plugins_enabled() {
+            return;
+        }
+        self.settings.plugin_query.set_text(query);
+        self.settings.listed.plugin_category = None;
+        self.plugin_search_changed();
+        self.browse_community_plugins();
+    }
+
     pub(in crate::app) fn allow_community_plugins(&mut self) {
         if self.plugins_enabled() {
             self.update_state(|state| state.community_plugins_allowed = true);
@@ -223,8 +234,9 @@ impl App {
         let CommunityView::Loaded(rows) = &listed.community else {
             return;
         };
+        let filtered = listed.plugins_filtered();
         let selected = &mut listed.selected_community;
-        if listed.plugin_filter.is_empty() {
+        if !filtered {
             if *selected >= rows.len() {
                 *selected = 0;
             }
@@ -263,6 +275,7 @@ impl App {
                         ),
                         version: item.version.clone(),
                         official: item.official,
+                        categories: item.categories.clone(),
                         pushed_at: item.date.clone(),
                         action: self.community_action(item),
                     })
@@ -302,6 +315,9 @@ impl App {
 
     /// 同 ID 的本地或手动 Git 插件只能显式替换，不能借用市场的更新按钮。
     fn community_action(&self, item: &Entry) -> CommunityAction {
+        if self.downloading_registry_plugin() == Some(item.id.as_str()) {
+            return CommunityAction::Downloading;
+        }
         let Some(catalog) = self.plugins.as_ref().and_then(|p| p.catalog.as_ref()) else {
             return CommunityAction::Install;
         };
@@ -368,16 +384,28 @@ impl App {
         }
     }
 
-    /// 执行前重新检查来源，避免插件目录刷新后沿用旧的安装序号。
+    /// 执行前重新检查来源，避免插件目录刷新后沿用旧的安装序号。正在下载该插件时再次点击即取消。
     pub(in crate::app) fn run_community_plugin_button(&mut self, index: usize) {
         let Some(item) = self.community_plugin_at(index) else {
             return;
         };
         let plugin = match self.community_action(item) {
+            CommunityAction::Downloading => {
+                self.cancel_plugin_git();
+                return;
+            }
             CommunityAction::Install | CommunityAction::Replace => {
+                if self.downloading_registry_plugin().is_some() {
+                    return;
+                }
                 return self.install_community_plugin(index);
             }
-            CommunityAction::Update(plugin) => return self.update_plugin_at(plugin),
+            CommunityAction::Update(plugin) => {
+                if self.downloading_registry_plugin().is_some() {
+                    return;
+                }
+                return self.update_plugin_at(plugin);
+            }
             CommunityAction::Open(plugin) => plugin,
         };
         self.settings.listed.selected_installed = plugin;

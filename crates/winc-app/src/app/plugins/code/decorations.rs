@@ -1,4 +1,4 @@
-//! 窗口内的颜色和行标记共用字节限额，优先回收最早更新的不可见文档。
+//! 窗口内的颜色、行标记和标注共用字节限额，优先回收最早更新的不可见文档。
 
 use super::*;
 
@@ -38,7 +38,8 @@ impl CodeProcesses {
         let bytes = self.colors.get(&id).map_or(0, |list| {
             list.capacity() * size_of::<colors::Colors>()
                 + list.iter().map(colors::Colors::bytes).sum::<usize>()
-        }) + self.line_marks.get(&id).map_or(0, marks::LineMarks::bytes);
+        }) + self.line_marks.get(&id).map_or(0, marks::LineMarks::bytes)
+            + self.notes.get(&id).map_or(0, annotations::Notes::bytes);
         if bytes != 0 {
             b.serial += 1;
             b.charges.insert(id, (b.serial, bytes + 512));
@@ -76,11 +77,13 @@ impl CodeProcesses {
             b.release(victim);
             let colors = self.colors.remove(&victim);
             let marks = self.line_marks.remove(&victim);
+            let notes = self.notes.remove(&victim);
             for (name, process) in &mut self.running {
                 if (colors
                     .as_ref()
                     .is_some_and(|list| list.iter().any(|c| c.belongs(name)))
-                    || marks.as_ref().is_some_and(|m| m.contains(name)))
+                    || marks.as_ref().is_some_and(|m| m.contains(name))
+                    || notes.as_ref().is_some_and(|n| n.contains(name)))
                     && let Some(followed) = process.followed.get_mut(&victim)
                 {
                     followed.refresh = Refresh::Evicted;

@@ -486,6 +486,16 @@ impl App {
         }
     }
 
+    /// 开始调试之前的构建所在的终端已关闭或断开时，不再等待它退出。
+    pub(in crate::app) fn drop_lost_debug_build(&mut self) {
+        if let Some((entry, name)) = &self.debug.building
+            && !self.run_tab_pending(&entry.folder, name)
+        {
+            self.debug.building = None;
+            self.request_redraw();
+        }
+    }
+
     /// 启动适配器，打开调试面板。
     fn open_debug_session(&mut self, entry: DebugEntry) {
         let Some(adapter) = self

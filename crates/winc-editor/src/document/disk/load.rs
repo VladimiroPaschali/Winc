@@ -16,7 +16,8 @@ pub(super) fn load_as(
     progress: Option<&ReadProgress>,
     observe: impl FnOnce(&[u8]),
 ) -> Result<Loaded, OpenError> {
-    let mut opened = winc_backend::fs::open(path, 0)?;
+    // 开头两个字节用来判断有没有 UTF-16 的 BOM。
+    let mut opened = winc_backend::fs::open(path, 2)?;
     let mtime = opened.metadata.modified;
     if opened.metadata.len > OPEN_LIMIT
         && (!cfg!(target_pointer_width = "64") || winc_backend::is_remote(path))
@@ -30,7 +31,7 @@ pub(super) fn load_as(
         if let Some(progress) = progress {
             progress.begin(opened.metadata.len);
         }
-        return load_large(path, opened, Some(encoding), progress);
+        return load_large(path, opened, Some(encoding), false, progress);
     }
     // 读取期间文件可能继续增长，不按小文件的方式无限读入。
     let mut bytes = Vec::new();
@@ -321,14 +322,14 @@ fn load_with(
         return Err(OpenError::Binary(size));
     }
 
-    // 与下面的普通文件相同：重读时沿用上次识别出的旧式编码，不再重新识别。
+    // 与下面的普通文件相同：重读时沿用上次识别出的旧式编码，不再重新识别，合法的 UTF-8 除外。
     if large {
         let chosen = match prefer {
             _ if binary => Some(Encoding::Binary),
             Encoding::Legacy(_) => Some(prefer),
             _ => None,
         };
-        return load_large(path, opened, chosen, progress);
+        return load_large(path, opened, chosen, !binary, progress);
     }
 
     // 合法的 UTF-8 边读边建 rope，内存中不会同时存在整个文件的另一份副本；BOM 的处理与
@@ -394,16 +395,18 @@ fn load_with(
     })
 }
 
-/// 建立大文件的行索引，按所选或检测到的字符编码分块解码。
+/// 建立大文件的行索引，按所选或检测到的字符编码分块解码。`detected` 见 [`read_large`]。
 fn load_large(
     path: &Path,
     opened: winc_backend::fs::Opened,
     chosen: Option<Encoding>,
+    detected: bool,
     progress: Option<&ReadProgress>,
 ) -> Result<Loaded, OpenError> {
     let (len, mtime) = (opened.metadata.len, opened.metadata.modified);
     let source = Some(loaded::Source::opened(&opened));
-    let (large, encoding) = read_large(path, opened, chosen, progress)?;
+    let utf16_bom = charset::utf16_bom(&opened.head);
+    let (large, encoding) = read_large(path, opened, chosen, detected, progress)?;
     Ok(Loaded {
         source,
         line_ending: if large.is_crlf() {
@@ -413,17 +416,20 @@ fn load_large(
         },
         text: Content::Large(Box::new(large)),
         encoding,
-        utf16_bom: true,
+        utf16_bom,
         mtime,
         len,
         origin: None,
     })
 }
 
+/// 打开大文件并按 `chosen` 解码，没有时识别编码。`detected` 为真时 `chosen` 是上次识别出的编码，
+/// 不是用户选的：内容是合法的 UTF-8 时不用它。
 pub(super) fn read_large(
     path: &Path,
     opened: winc_backend::fs::Opened,
     chosen: Option<Encoding>,
+    detected: bool,
     progress: Option<&ReadProgress>,
 ) -> io::Result<(LargeText, Encoding)> {
     let wide = utf16_text(&opened.head);
@@ -432,6 +438,7 @@ pub(super) fn read_large(
     } else {
         LargeText::open_counting(opened.into_handle(), progress)?
     };
+    let chosen = chosen.filter(|_| !detected || wide || !raw.is_utf8());
     match chosen {
         Some(Encoding::Binary) => Ok((raw, Encoding::Binary)),
         Some(Encoding::Utf8) if raw.has_bom() => raw.decode_file(chosen, progress),

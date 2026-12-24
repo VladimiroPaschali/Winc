@@ -13,7 +13,7 @@ use super::issue::{
     Expected, Issue, Reason, Report, optional_bool, optional_choice, required, text_field,
     unknown_keys,
 };
-use super::keys::{COMPLETION_FIELDS, MAIN_FIELDS, PAGE_FIELDS, PAGE_PLACES};
+use super::keys::{COMPLETION_FIELDS, FORMATTING_FIELDS, MAIN_FIELDS, PAGE_FIELDS, PAGE_PLACES};
 use super::scope::Scope;
 use super::snippets::split_owned;
 use super::{
@@ -51,6 +51,20 @@ pub struct MainProcess {
     pub binaries: Vec<BinaryEntry>,
     /// 进程参与补全列表的声明，没有声明时为 `None`。
     pub completion: Option<CompletionSpec>,
+    /// 进程格式化文档的声明，没有声明时为 `None`。
+    pub formatting: Option<FormattingSpec>,
+    /// 编辑器新建工作树后是否启动进程来通知它。
+    pub worktrees: bool,
+    /// 同一插件在其他窗口发来消息时是否启动进程来接收。
+    pub messages: bool,
+}
+
+/// 主进程格式化文档的方式。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FormattingSpec {
+    /// 由进程格式化的文档语言标识，`*` 表示所有语言。进程同时跟踪这些文档，与写在
+    /// `documents` 中相同。
+    pub languages: Vec<String>,
 }
 
 /// 主进程对补全列表的参与方式。
@@ -87,8 +101,12 @@ pub struct Page {
     pub preview: Option<Preview>,
     /// 是否显示在侧栏。
     pub sidebar: bool,
+    /// 是否作为收缩栏显示在文件视图底部。
+    pub section: bool,
     /// 是否显示在编辑区右边的面板。
     pub panel: bool,
+    /// 是否作为标签显示在终端所在的停靠栏中。
+    pub dock: bool,
     /// 侧栏视图切换中的图标。
     pub icon: Option<ButtonIcon>,
 }
@@ -172,6 +190,18 @@ impl MainProcess {
                 ]),
             ));
         }
+        if let Some(formatting) = &self.formatting {
+            fields.push((
+                "formatting",
+                Json::object([("languages", patterns(&formatting.languages))]),
+            ));
+        }
+        if self.worktrees {
+            fields.push(("worktrees", Json::Bool(true)));
+        }
+        if self.messages {
+            fields.push(("messages", Json::Bool(true)));
+        }
         if !auto_pages.is_empty() {
             fields.push(("pages", Json::object(auto_pages)));
         }
@@ -232,6 +262,9 @@ impl MainProcess {
         let documents = read_documents(item).map_err(|issue| issue.at("documents"))?;
         let binaries = binaries::read(item, platforms, notes).map_err(|i| i.at("binaries"))?;
         let completion = read_completion(item, notes).map_err(|i| i.at("completion"))?;
+        let formatting = read_formatting(item, notes).map_err(|i| i.at("formatting"))?;
+        let worktrees = optional_bool(item, "worktrees")?.unwrap_or_default();
+        let messages = optional_bool(item, "messages")?.unwrap_or_default();
         if let Some(spec) = &completion
             && !documents.iter().any(|lang| lang == "*")
             && let Some((index, missing)) = spec
@@ -253,6 +286,9 @@ impl MainProcess {
             documents,
             binaries,
             completion,
+            formatting,
+            worktrees,
+            messages,
         })
     }
 
@@ -317,24 +353,39 @@ fn read_languages(value: &Json) -> Result<Vec<String>, Issue> {
     Ok(languages)
 }
 
-/// 读取 `main.completion`，没有时为 `None`。`languages` 必须写出且不为空。
-fn read_completion(item: &Json, notes: &mut Vec<Issue>) -> Result<Option<CompletionSpec>, Issue> {
-    let Some(value) = item.get("completion") else {
+/// 读取声明了非空 `languages` 的 `main.<key>` 对象，没有时返回 `None`。
+fn read_language_section<'a>(
+    item: &'a Json,
+    key: &'static str,
+    fields: &'static [&'static str],
+    notes: &mut Vec<Issue>,
+) -> Result<Option<(&'a Json, Vec<String>)>, Issue> {
+    let Some(value) = item.get(key) else {
         return Ok(None);
     };
     if value.as_object().is_none() {
         return Err(Reason::Type(Expected::Object).into());
     }
     notes.extend(
-        unknown_keys(value, COMPLETION_FIELDS)
+        unknown_keys(value, fields)
             .into_iter()
-            .map(|issue| issue.at("completion")),
+            .map(|issue| issue.at(key)),
     );
     let languages =
         read_languages(required(value, "languages")?).map_err(|issue| issue.at("languages"))?;
     if languages.is_empty() {
         return Err(Issue::from(Reason::Empty).at("languages"));
     }
+    Ok(Some((value, languages)))
+}
+
+/// 读取 `main.completion`，没有时为 `None`。`languages` 必须写出且不为空。
+fn read_completion(item: &Json, notes: &mut Vec<Issue>) -> Result<Option<CompletionSpec>, Issue> {
+    let Some((value, languages)) =
+        read_language_section(item, "completion", COMPLETION_FIELDS, notes)?
+    else {
+        return Ok(None);
+    };
     let trigger_characters = read_triggers(value).map_err(|issue| issue.at("triggerCharacters"))?;
     let transform = optional_bool(value, "transform")?.unwrap_or_default();
     Ok(Some(CompletionSpec {
@@ -342,6 +393,15 @@ fn read_completion(item: &Json, notes: &mut Vec<Issue>) -> Result<Option<Complet
         trigger_characters,
         transform,
     }))
+}
+
+/// 读取 `main.formatting`，没有时为 `None`。`languages` 必须写出且不为空。
+fn read_formatting(item: &Json, notes: &mut Vec<Issue>) -> Result<Option<FormattingSpec>, Issue> {
+    let Some((_, languages)) = read_language_section(item, "formatting", FORMATTING_FIELDS, notes)?
+    else {
+        return Ok(None);
+    };
+    Ok(Some(FormattingSpec { languages }))
 }
 
 /// 读取 `main.completion.triggerCharacters`：每项恰为一个字符，重复的项只保留一次。没有时为空。
@@ -582,7 +642,9 @@ impl Page {
         let opens = read_patterns(item, "opens").map_err(|issue| issue.at("opens"))?;
         let place = optional_choice(item, "where", PAGE_PLACES)?;
         let sidebar = place == Some("sidebar");
+        let section = place == Some("section");
         let panel = place == Some("panel");
+        let dock = place == Some("dock");
         let preview = match (place, item.get("preview")) {
             (Some("preview"), Some(value)) => {
                 Some(read_preview(value, notes).map_err(|i| i.at("preview"))?)
@@ -591,7 +653,7 @@ impl Page {
             (_, Some(_)) => return Err(Issue::from(Reason::Exclusive("where")).at("preview")),
             _ => None,
         };
-        if (sidebar || panel || preview.is_some()) && !opens.is_empty() {
+        if (sidebar || section || panel || dock || preview.is_some()) && !opens.is_empty() {
             return Err(Issue::from(Reason::Exclusive("where")).at("opens"));
         }
         let icon = (item.get("icon").map(button_icon).transpose()).map_err(|i| i.at("icon"))?;
@@ -601,7 +663,9 @@ impl Page {
             opens,
             preview,
             sidebar,
+            section,
             panel,
+            dock,
             icon,
         })
     }

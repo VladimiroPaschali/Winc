@@ -4,8 +4,10 @@
 //! 片段表写出并替换原文件，界面线程上可以继续编辑。写完时期间没有再改就改为引用刚写好的文件；
 //! 期间又改过则继续引用原文件（已被改名替换，打开着的文件句柄仍指向原来的内容）。
 //!
-//! 远端主机上的普通文档：发起时复制文本（与文档共用，不复制内容），后台先确认远端的文件自上次
-//! 读写后没有被其他程序修改，再写出。界面线程上不能等待远端的应答，这项检查因此放在这里。
+//! 远端主机上的普通文档：发起时复制文本（与文档共用，不复制内容），在后台写出。
+//!
+//! 远端主机上的文件，后台写出前先确认它自上次读写后没有被其他程序修改。界面线程上不能等待远端的
+//! 应答，这项检查因此放在这里。
 
 use super::*;
 
@@ -20,26 +22,27 @@ pub struct SaveJob {
     target: PathBuf,
     /// 发起时的内容。
     text: Snapshot,
+    /// 发起时记录的上次读写时文件的修改时间和大小。
+    known: (Option<Stamp>, u64),
     /// 发起时的撤销版本，即 [`winc_core::History::seal`] 的返回值。
     version: u64,
     /// 发起时的文档版本号（`revision`）。
     revision: u64,
     private: bool,
+    /// 远端的文件已被删除时不重新创建。
+    keep_deleted: bool,
 }
 
 /// 发起保存时的内容。
 enum Snapshot {
-    /// 大文件的片段表副本和写出编码。
+    /// 大文件的片段表副本、写出编码，以及 UTF-16 是否带 BOM。
     Large {
         text: Box<LargeText>,
         encoding: Encoding,
+        utf16_bom: bool,
     },
-    /// 普通文档的文本、编码，以及上次读写时文件的修改时间和大小。
-    Rope {
-        rope: Rope,
-        format: SaveFormat,
-        known: (Option<Stamp>, u64),
-    },
+    /// 普通文档的文本和编码。
+    Rope { rope: Rope, format: SaveFormat },
 }
 
 /// 后台保存的结果，交给 [`Document::finish_save`]。
@@ -50,6 +53,8 @@ pub struct Saved {
     result: io::Result<Written>,
     /// 文件已被其他程序修改而没有写入时，文件当前的修改时间和大小。
     changed: Option<(Option<Stamp>, u64)>,
+    /// 文件已被删除而没有写入。
+    deleted: bool,
 }
 
 impl Saved {
@@ -91,6 +96,7 @@ impl HandedSave {
             revision: self.revision,
             result,
             changed: None,
+            deleted: false,
         }
     }
 }
@@ -109,23 +115,43 @@ impl SaveJob {
         self.private = true;
     }
 
+    /// 远端的文件自上次读写后已被删除时不写入，用于自动保存。
+    pub fn keep_deleted(&mut self) {
+        self.keep_deleted = true;
+    }
+
     /// 写出并改名替换原文件（在后台线程上调用）。大文件随后打开写好的文件并建好行索引，耗时
     /// 和文件大小成正比。
     pub fn run(self) -> Saved {
-        let mut changed = None;
+        let found =
+            winc_backend::is_remote(&self.target).then(|| winc_backend::fs::metadata(&self.target));
+        let deleted = self.keep_deleted
+            && self.known.0.is_some()
+            && matches!(&found, Some(Err(e)) if winc_backend::fs::is_absent(e));
+        let changed = (found.and_then(Result::ok))
+            .map(|metadata| (metadata.modified, metadata.len))
+            .filter(|found| *found != self.known);
         let result = match &self.text {
+            _ if deleted => Err(io::ErrorKind::NotFound.into()),
+            _ if changed.is_some() => Err(io::Error::other(t!("editor-original-changed"))),
             // 片段引用原文件的字节范围，不用原地写入（会先截断原文件）。
-            Snapshot::Large { text, encoding } => write_atomic(
+            Snapshot::Large {
+                text,
+                encoding,
+                utf16_bom,
+            } => write_atomic(
                 &self.target,
                 *encoding == Encoding::Utf8Bom,
                 false,
                 self.private,
-                |out| text.write_as(out, *encoding),
+                |out| text.write_as(out, *encoding, *utf16_bom),
             )
             .map(|(written, remote)| Written {
                 remote,
                 fresh: winc_backend::fs::open(&self.target, 0)
-                    .and_then(|opened| read_large(&self.target, opened, Some(*encoding), None))
+                    .and_then(|opened| {
+                        read_large(&self.target, opened, Some(*encoding), false, None)
+                    })
                     .inspect_err(|e| {
                         eprintln!(
                             "winc: 无法为保存后的文件 {} 重建索引（{e}）",
@@ -136,25 +162,14 @@ impl SaveJob {
                     .and_then(|(text, found)| (found == *encoding).then_some(text)),
                 metadata: written,
             }),
-            Snapshot::Rope {
-                rope,
-                format,
-                known,
-            } => {
-                let found = winc_backend::fs::metadata(&self.target).ok();
-                let found = found.map(|metadata| (metadata.modified, metadata.len));
-                if found.is_some_and(|found| found != *known) {
-                    changed = found;
-                    Err(io::Error::other(t!("editor-original-changed")))
-                } else {
-                    write_rope(&self.target, rope, format, self.private, None, None, |_| {}).map(
-                        |(written, remote)| Written {
-                            remote,
-                            fresh: None,
-                            metadata: written,
-                        },
-                    )
-                }
+            Snapshot::Rope { rope, format } => {
+                write_rope(&self.target, rope, format, self.private, None, None, |_| {}).map(
+                    |(written, remote)| Written {
+                        remote,
+                        fresh: None,
+                        metadata: written,
+                    },
+                )
             }
         };
         Saved {
@@ -163,6 +178,7 @@ impl SaveJob {
             revision: self.revision,
             result,
             changed,
+            deleted,
         }
     }
 }
@@ -192,7 +208,6 @@ impl Document {
             Content::Rope(rope) => Snapshot::Rope {
                 rope: rope.clone(),
                 format: self.save_format(),
-                known: (self.disk_mtime, self.disk_len),
             },
             Content::Large(large) if large.original_changed() => {
                 return Err(io::Error::other(t!("editor-original-changed")));
@@ -200,15 +215,18 @@ impl Document {
             Content::Large(large) => Snapshot::Large {
                 text: Box::new(large.try_clone()?),
                 encoding: self.encoding,
+                utf16_bom: self.utf16_bom,
             },
         };
         Ok(Some(SaveJob {
             path: path.clone(),
             target: winc_config::files::canonicalize(path).unwrap_or_else(|_| path.clone()),
             text,
+            known: (self.disk_mtime, self.disk_len),
             version: self.history.seal(),
             revision: self.revision,
             private: false,
+            keep_deleted: false,
         }))
     }
 
@@ -254,6 +272,9 @@ impl Document {
             (self.disk_mtime, self.disk_len) = found;
             self.conflict = true;
         }
+        if saved.deleted && self.path.as_deref() == Some(saved.path.as_path()) {
+            self.deleted_on_disk = true;
+        }
         let written = saved.result?;
         if self.path.as_deref() != Some(saved.path.as_path()) {
             return Err(io::Error::other(t!("editor-moved-while-saving")));
@@ -283,7 +304,7 @@ impl Document {
 ///
 /// `bom` 为 `true` 时先写入 UTF-8 BOM；`in_memory` 为 `true` 时写出的内容全部在内存中，改名替换
 /// 不可行或会改变文件属性的情况改为原地写入。WSL 发行版中的文件经 Windows 改名替换会丢失 Linux
-/// 权限和属主：内存中的内容原地写入，大文件由发行版把权限复制到临时文件。
+/// 权限和属主，内存中的内容因此原地写入。
 ///
 /// # Errors
 ///
@@ -307,7 +328,8 @@ fn write_checked(
     bounded: Option<(&Path, bool)>,
     write: impl FnOnce(&mut dyn Write) -> io::Result<()>,
 ) -> io::Result<(Metadata, Option<PathBuf>)> {
-    with_save_options(bom, in_memory, private, expected, |options| {
+    let in_distro = crate::wsl::locate_here(path).is_some();
+    with_save_options(bom, in_memory, private, in_distro, expected, |options| {
         if let Some((root, allow_git)) = bounded {
             winc_backend::fs::save_bounded(path, root, allow_git, options, write)
                 .map(|metadata| (metadata, None))
@@ -321,6 +343,7 @@ fn with_save_options<T>(
     bom: bool,
     in_memory: bool,
     private: bool,
+    prefer_in_place: bool,
     expected: Option<&Option<Metadata>>,
     save: impl FnOnce(&SaveOptions<'_>) -> Result<T, SaveError>,
 ) -> io::Result<T> {
@@ -328,7 +351,7 @@ fn with_save_options<T>(
         bom,
         in_memory,
         private,
-        prefer_in_place: false,
+        prefer_in_place,
         before_replace: None,
         expected,
     };
@@ -422,6 +445,7 @@ impl SaveFormat {
             self.encoding == Encoding::Utf8Bom,
             true,
             private,
+            false,
             Some(&Some(expected)),
             |options| {
                 StagedSave::prepare_bounded(path, root, allow_git, options, |out| {

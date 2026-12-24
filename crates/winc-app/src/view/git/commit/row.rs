@@ -488,7 +488,7 @@ fn draw_file_row(
         icons::folder(frame, (icon_x, (cy - 6.0).round()), false, p.folder, list);
     } else {
         let inset = (icons::FOLDER_WIDTH - icons::FILE_WIDTH) / 2.0;
-        draw_file_icon(frame, p, (icon_x + inset, cy), &name, list);
+        draw_file_icon(frame, app, (icon_x + inset, cy), &name, list);
     }
     if let Some(home) = actions {
         let strip = r.strip(app, home, text_x + view.width);

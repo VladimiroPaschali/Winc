@@ -85,12 +85,7 @@ impl App {
         }
         let size = views::wire::input_size(Some(&disk));
         let Some(room) = code.reserve_stage(size) else {
-            return self.code_answer(
-                plugin,
-                id,
-                method,
-                Err((BUSY, t!("plugin-log-code-busy", count = MAX_JOBS))),
-            );
+            return self.code_answer(plugin, id, method, Err(busy(MAX_JOBS)));
         };
         let state = Content {
             bound: bound.clone(),
@@ -130,9 +125,7 @@ impl App {
                             (TOO_LARGE, t!("plugin-log-code-file-too-large").to_owned())
                         }
                         io::ErrorKind::PermissionDenied => denied(),
-                        io::ErrorKind::WouldBlock => {
-                            (BUSY, t!("plugin-log-code-busy", count = MAX_JOBS))
-                        }
+                        io::ErrorKind::WouldBlock => busy(MAX_JOBS),
                         io::ErrorKind::AlreadyExists => write_conflict(),
                         _ => (FAILED, t!("plugin-view-failed").to_owned()),
                     })?;

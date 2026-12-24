@@ -150,23 +150,37 @@ impl KeyCode {
     }
 }
 
+fn is_shortcut_mods(m: ModifiersState) -> bool {
+    let altgr = cfg!(windows) && m.control_key() && m.alt_key();
+    (m.control_key() || m.alt_key() || m.super_key()) && !altgr
+}
+
 /// 返回按键不含修饰键时输入的字符 `plain`（小写），快捷键按它识别：按住 Ctrl、Alt 或 ⌘ 时
 /// 按物理键位 `physical` 换成美式键盘上的字符（见 [`latin`]），俄文、希腊文等键盘上 Ctrl+A
 /// 所在的键输入的是「ф」，按住修饰键时仍是 Ctrl+A。
 ///
 /// Windows 上同时按住 Ctrl 和 Alt 时不换：`AltGr` 在那里报告为 Ctrl+Alt，是在输入键上的另一个
-/// 字符。`plain` 不是字符时返回空字符串。
+/// 字符。死键（如美式国际键盘上的 `` ` ``）或无法识别的逻辑键在按住快捷键修饰键时同样按物理
+/// 键位回退。
 pub fn base_of(plain: &Key, physical: PhysicalKey, m: ModifiersState) -> String {
-    let Key::Character(text) = plain else {
-        return String::new();
-    };
-    let text = text.to_lowercase();
-    let altgr = cfg!(windows) && m.control_key() && m.alt_key();
-    let shortcut = (m.control_key() || m.alt_key() || m.super_key()) && !altgr;
-    let mut chars = text.chars();
-    match (chars.next(), chars.next()) {
-        (Some(c), None) if shortcut => latin(c, physical).to_string(),
-        _ => text,
+    let shortcut = is_shortcut_mods(m);
+    match plain {
+        Key::Character(text) => {
+            let text = text.to_lowercase();
+            let mut chars = text.chars();
+            match (chars.next(), chars.next()) {
+                (Some(c), None) if shortcut => latin(c, physical).to_string(),
+                _ => text,
+            }
+        }
+        Key::Dead(ch) if shortcut => ch
+            .filter(|c| c.is_ascii())
+            .or_else(|| us_char(physical))
+            .map_or_else(String::new, |c| c.to_string()),
+        Key::Unidentified(_) if shortcut => {
+            us_char(physical).map_or_else(String::new, |c| c.to_string())
+        }
+        _ => String::new(),
     }
 }
 
@@ -305,7 +319,7 @@ impl Stroke {
                 NamedKey::Home => KeyCode::Home,
                 NamedKey::End => KeyCode::End,
                 NamedKey::Insert => KeyCode::Insert,
-                NamedKey::Process if m.control_key() => KeyCode::Char(us_char(physical)?),
+                NamedKey::Process if is_shortcut_mods(m) => KeyCode::Char(us_char(physical)?),
                 named => {
                     let n = function_key(named)?;
                     KeyCode::F(n)
@@ -313,10 +327,11 @@ impl Stroke {
             },
             _ => {
                 let mut chars = base.chars();
-                let c = chars.next()?;
-                if chars.next().is_some() {
-                    return None;
-                }
+                let c = match (chars.next(), chars.next()) {
+                    (Some(c), None) => c,
+                    (None, None) if is_shortcut_mods(m) => us_char(physical)?,
+                    _ => return None,
+                };
                 match c {
                     ' ' => KeyCode::Space,
                     c if location == KeyLocation::Numpad => KeyCode::Numpad(c),
